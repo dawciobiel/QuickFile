@@ -23,6 +23,16 @@
 
 ## Fixed
 
+### Icons (2026-11-29)
+
+- **Toolbar and menu action icons were invisible**: `utils.icon_manager.get_colorized_icon`
+  built the icon with `QPixmap.loadFromData(..., "svg")`, which needs the Qt SVG
+  image-format plugin. That plugin is absent from the Nix Qt build, so every action icon
+  (Refresh, Go Up, Copy, the task-queue buttons and the editor/viewer toolbars) was empty
+  even though the SVG files were valid. The helper now renders the recoloured SVG with
+  `QSvgRenderer` at 16, 24, 32 and 48 px. Covered by `tests/unit/test_icon_manager.py`,
+  which renders every bundled action icon.
+
 ### Editor (2026-11-16)
 
 - **The built-in editor had no minimise/maximise buttons and blocked the app**:
