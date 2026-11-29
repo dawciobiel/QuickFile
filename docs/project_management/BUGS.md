@@ -32,6 +32,11 @@
   even though the SVG files were valid. The helper now renders the recoloured SVG with
   `QSvgRenderer` at 16, 24, 32 and 48 px. Covered by `tests/unit/test_icon_manager.py`,
   which renders every bundled action icon.
+- **Compare, Exit and Help had no icon**: `file.compare` and `file.exit` were missing
+  from `MenuPanel`'s icon map, and the F1 Help button had no icon at all. Added the
+  `join` icon for Compare, a new `exit` icon and a new `help` icon for the function-key
+  bar. `MenuPanel` and `FunctionKeyPanel` now recolour their icons on `theme_changed`;
+  before that they kept the black colour captured before the theme was applied.
 
 ### Editor (2026-11-16)
 

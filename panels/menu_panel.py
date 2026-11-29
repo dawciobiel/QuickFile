@@ -27,14 +27,30 @@ class MenuPanel:
         self.theme_manager = theme_manager
         self.actions = {}
         self.icon_map = self._create_icon_map()
+        self._plugin_action_icons = []
         theme_data = self.theme_manager.get_current_theme_data()
         self.icon_color = theme_data.get("icon_color", theme_data.get("foreground", "#000000"))
+        self.theme_manager.theme_changed.connect(self._refresh_icons)
+
+    def _refresh_icons(self, _theme_name=None):
+        theme_data = self.theme_manager.get_current_theme_data()
+        self.icon_color = theme_data.get("icon_color", theme_data.get("foreground", "#000000"))
+
+        for action_id, action in self.actions.items():
+            icon_path = self.icon_map.get(action_id)
+            if icon_path:
+                action.setIcon(get_colorized_icon(icon_path, self.icon_color))
+
+        for action, icon_path in self._plugin_action_icons:
+            action.setIcon(get_colorized_icon(icon_path, self.icon_color))
 
 
     def _create_icon_map(self):
         base_path = "resources/icons/fonts.google.com"
         
         return {
+            "file.compare": get_resource_path(os.path.join(base_path, "join.svg")),
+            "file.exit": get_resource_path(os.path.join(base_path, "exit.svg")),
             "view.refresh": get_resource_path(os.path.join(base_path, "refresh.svg")),
             "toolbar.go_up": get_resource_path(os.path.join(base_path, "go_up.svg")),
             "operations.view": get_resource_path(os.path.join(base_path, "view.svg")),
@@ -271,7 +287,9 @@ class MenuPanel:
                             action.triggered.connect(action_info["callback"])
                             
                         if "icon_path" in action_info:
-                            action.setIcon(get_colorized_icon(action_info["icon_path"], self.icon_color))
+                            icon_path = action_info["icon_path"]
+                            action.setIcon(get_colorized_icon(icon_path, self.icon_color))
+                            self._plugin_action_icons.append((action, icon_path))
                         plugin_actions_by_menu[target_menu_name].append(action)
 
         # --- Finalize File Menu ---
