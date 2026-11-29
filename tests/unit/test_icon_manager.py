@@ -12,7 +12,11 @@ through ``QSvgRenderer`` and cover every bundled action icon.
 
 import os
 from pathlib import Path
+from unittest.mock import MagicMock
 
+from PyQt6.QtGui import QAction
+
+from panels.function_key_panel import FunctionKeyPanel
 from panels.menu_panel import MenuPanel
 from utils.icon_manager import get_colorized_icon
 from utils.resource_path import get_resource_path
@@ -80,3 +84,78 @@ def test_a_missing_icon_is_empty(qapp, tmp_path):
     icon = get_colorized_icon(str(tmp_path / "missing.svg"), "#ffffff")
 
     assert icon.isNull()
+
+
+def test_menu_icon_map_covers_compare_and_exit(qapp):
+    icon_map = MenuPanel.__new__(MenuPanel)._create_icon_map()
+
+    assert "file.compare" in icon_map
+    assert "file.exit" in icon_map
+
+
+def test_function_key_help_button_has_an_icon(qapp):
+    main_window = MagicMock()
+    main_window.theme_manager.get_current_theme_data.return_value = {
+        "icon_color": "#ffffff"
+    }
+
+    panel = FunctionKeyPanel(main_window, {})
+    help_button = panel.layout.itemAt(0).widget()
+
+    assert not help_button.icon().isNull()
+
+
+def test_function_key_compare_and_exit_buttons_use_the_action_icons(qapp):
+    main_window = MagicMock()
+    main_window.theme_manager.get_current_theme_data.return_value = {
+        "icon_color": "#ffffff"
+    }
+    compare = QAction("Compare")
+    compare.setIcon(
+        get_colorized_icon(
+            get_resource_path("icons/fonts.google.com/join.svg"), "#ffffff"
+        )
+    )
+    exit_action = QAction("Exit")
+    exit_action.setIcon(
+        get_colorized_icon(
+            get_resource_path("icons/fonts.google.com/exit.svg"), "#ffffff"
+        )
+    )
+
+    panel = FunctionKeyPanel(
+        main_window, {"file.compare": compare, "file.exit": exit_action}
+    )
+    buttons = [
+        panel.layout.itemAt(index).widget()
+        for index in range(panel.layout.count())
+    ]
+
+    assert not buttons[-2].icon().isNull()
+    assert not buttons[-1].icon().isNull()
+
+
+def test_action_icons_follow_the_theme(main_window, qapp):
+    window, _env = main_window
+    window.theme_manager.apply_theme("dark")
+
+    colours = visible_pixels(window.menu_panel.actions["view.refresh"].icon())
+
+    assert colours
+    assert all(colour.lightness() > 180 for colour in colours)
+
+
+def test_function_key_icons_follow_the_theme(main_window, qapp):
+    window, _env = main_window
+    window.theme_manager.apply_theme("dark")
+
+    panel = window.function_keys_panel
+    buttons = [
+        panel.layout.itemAt(index).widget()
+        for index in range(panel.layout.count())
+    ]
+
+    for button in (buttons[0], buttons[-2], buttons[-1]):
+        colours = visible_pixels(button.icon())
+        assert colours
+        assert all(colour.lightness() > 180 for colour in colours)

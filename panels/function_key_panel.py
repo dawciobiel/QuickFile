@@ -2,8 +2,12 @@
 # This file is part of QuickFile and is licensed under the GPLv3.
 # See LICENSE file for details.
 
+import os
+
 from PyQt6.QtWidgets import QWidget, QPushButton, QHBoxLayout
 from app.translation_manager import translation_manager
+from utils.icon_manager import get_colorized_icon
+from utils.resource_path import get_resource_path
 
 class FunctionKeyPanel(QWidget):
     def __init__(self, main_window, menu_actions):
@@ -14,7 +18,40 @@ class FunctionKeyPanel(QWidget):
         self.layout.setContentsMargins(0, 0, 0, 0)
         self.layout.setSpacing(2)
 
+        self._icon_buttons = []
+        self._theme_manager = getattr(main_window, "theme_manager", None)
+        if self._theme_manager:
+            self._theme_manager.theme_changed.connect(self._refresh_icons)
+
         self._create_function_buttons()
+
+    def _icon_color(self):
+        if not self._theme_manager:
+            return "#000000"
+        theme_data = self._theme_manager.get_current_theme_data()
+        return theme_data.get(
+            "icon_color", theme_data.get("foreground", "#000000")
+        )
+
+    def _refresh_icons(self, _theme_name=None):
+        icon_color = self._icon_color()
+        for button, icon_name, action in self._icon_buttons:
+            if action is not None:
+                button.setIcon(action.icon())
+            else:
+                icon_path = get_resource_path(
+                    os.path.join("icons/fonts.google.com", f"{icon_name}.svg")
+                )
+                button.setIcon(get_colorized_icon(icon_path, icon_color))
+
+    def _create_icon_button(self, icon_name, text, tooltip):
+        icon_path = get_resource_path(
+            os.path.join("icons/fonts.google.com", f"{icon_name}.svg")
+        )
+        btn = QPushButton(get_colorized_icon(icon_path, self._icon_color()), text)
+        btn.setToolTip(tooltip)
+        self._icon_buttons.append((btn, icon_name, None))
+        return btn
 
     def _create_function_buttons(self):
         # Helper to create a button from a menu action
@@ -24,6 +61,7 @@ class FunctionKeyPanel(QWidget):
                 btn = QPushButton(action.icon(), default_text)
                 btn.setToolTip(tooltip)
                 btn.clicked.connect(action.trigger)
+                self._icon_buttons.append((btn, None, action))
                 return btn
             else:
                 # Fallback for actions not in menu (like F1 Help)
@@ -32,8 +70,13 @@ class FunctionKeyPanel(QWidget):
                 return btn
 
         # F1 - Help (placeholder, no central action)
-        btn_f1 = QPushButton(translation_manager.translate("FunctionKeyPanel", "F1 Help"))
-        btn_f1.setToolTip(translation_manager.translate("FunctionKeyPanel", "Show help (not implemented)"))
+        btn_f1 = self._create_icon_button(
+            "help",
+            translation_manager.translate("FunctionKeyPanel", "F1 Help"),
+            translation_manager.translate(
+                "FunctionKeyPanel", "Show help (not implemented)"
+            ),
+        )
         btn_f1.clicked.connect(lambda: self.main_window.statusBar().showMessage(translation_manager.translate("KeyboardEventManager", "F1: Help (not implemented)")))
         self.layout.addWidget(btn_f1)
 
