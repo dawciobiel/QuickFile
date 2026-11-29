@@ -135,6 +135,18 @@ def test_function_key_compare_and_exit_buttons_use_the_action_icons(qapp):
     assert not buttons[-1].icon().isNull()
 
 
+def test_every_menu_action_has_an_icon(main_window, qapp):
+    window, _env = main_window
+
+    missing = [
+        action_id
+        for action_id, action in window.menu_panel.actions.items()
+        if action.icon().isNull()
+    ]
+
+    assert missing == []
+
+
 def test_action_icons_follow_the_theme(main_window, qapp):
     window, _env = main_window
     window.theme_manager.apply_theme("dark")
