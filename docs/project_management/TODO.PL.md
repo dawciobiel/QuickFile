@@ -11,7 +11,7 @@
     która niezależnie dla konkretnego pakietu określa bibliotekę i jej konkretną wersje. Pluginy nie mogą używać wspólnego środowiska `.venv` czy `devShell`.
     Eliminuje się też w ten sposób problem kiedy różne pakiety używają tej samej biblioteki ale innej jej wersji.
 
-- [ ] **Feature: Ikony katalogów i plików**:
+- [x] **Feature: Ikony katalogów i plików**:
     - Można dodać implementacje aby ikona pliku na liście była zależna od grupy do której należy typ tego pliku. Np.:
         - pliki testowe
         - dokumenty
@@ -21,7 +21,9 @@
         - multimedia: video
         - multimedia: audio
         - inne.
-    - Grupy typów plików są już zdefiniowane w `config/default_file_associations.json` i są wykorzystywane przez wewnętrzny podgląd (viewer) do wyboru odpowiedniego trybu wyświetlania. Można by rozszerzyć tę konfigurację o definicje ikon dla każdej grupy.
+    - Zaimplementowano katalog `file_type_groups.json` w pluginie `flat_view` 1.0.5 z grupami `tests`, `code`, `documents`, `images`, `video`, `audio`, `archives`, `binaries`, `other` oraz `folder`.
+    - Ikony SVG są tintowane kolorem `icon_color` (lub `foreground`) motywu, a przy braku pliku używany jest `QFileIconProvider`.
+    - Testy: `tests/unit/test_flat_view_icons.py`; specyfikacja: `docs/architecture/file-browser/file-icons.md`.
 
 - [x] **Feature: Tło i obramowanie otwartego menu**:
     - Tło rozwiniętego menu programu powinno mieć inny (jaśniejszy) kolor niż tło głównego okna aplikacji, czyli górne paski (toolbar) oraz tło paneli plików. Dzięki temu zawartość otwartego menu będzie wyraźnie widoczna.

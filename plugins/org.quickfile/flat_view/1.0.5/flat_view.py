@@ -10,9 +10,10 @@ import pwd
 
 from PyQt6.QtCore import pyqtSignal, Qt, QModelIndex, QDir
 from PyQt6.QtGui import QColor, QFont, QAction
-from PyQt6.QtWidgets import QTableView, QHeaderView, QAbstractItemView, QFileIconProvider, QMenu
+from PyQt6.QtWidgets import QTableView, QHeaderView, QAbstractItemView, QMenu
 
 from app.settings_manager import SettingsManager
+from file_icons import FileTypeIconProvider
 from app.translation_manager import translation_manager
 from plugins.base import AbstractFileSystemModel, AbstractFileView, FileStyleDelegate, FileStyleRole
 from utils.dialogs import show_error_message
@@ -25,7 +26,7 @@ class FlatFileSystemModel(AbstractFileSystemModel):
         self.parent_widget = parent
         self._current_path = os.path.expanduser("~")
         self._items = []
-        self._icon_provider = QFileIconProvider()
+        self._icon_provider = FileTypeIconProvider()
         self._show_dot_files = show_dot_files
         self._file_permissions_display_mode = file_permissions_display_mode
         self._show_uid_column = show_uid_column
@@ -59,6 +60,9 @@ class FlatFileSystemModel(AbstractFileSystemModel):
 
         self._file_styles = theme_data.get("file_styles", {})
         self._special_type_styles = theme_data.get("special_types", {})
+        icon_color = theme_data.get("icon_color") or theme_data.get("foreground")
+        if icon_color:
+            self._icon_provider.set_color(icon_color)
         logging.info(f"Loaded file styles. Special types: {list(self._special_type_styles.keys())}")
         self.layoutChanged.emit()
 
@@ -292,12 +296,7 @@ class FlatFileSystemModel(AbstractFileSystemModel):
 
         elif role == Qt.ItemDataRole.DecorationRole:
             if index.column() == 0:
-                if item_name == "..":
-                    return self._icon_provider.icon(QFileIconProvider.IconType.Folder)
-                if is_dir:
-                    return self._icon_provider.icon(QFileIconProvider.IconType.Folder)
-                else:
-                    return self._icon_provider.icon(QFileIconProvider.IconType.File)
+                return self._icon_provider.icon_for(item_name, is_dir=is_dir)
             return None
         
         elif role == Qt.ItemDataRole.UserRole:

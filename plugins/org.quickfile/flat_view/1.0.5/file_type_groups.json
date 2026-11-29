@@ -1,0 +1,89 @@
+{
+  "version": 1,
+  "folder": {
+    "name": "folder",
+    "icon": "folder"
+  },
+  "default": {
+    "name": "other",
+    "icon": "other"
+  },
+  "groups": [
+    {
+      "name": "tests",
+      "patterns": ["test_*", "*_test.*", "*_spec.*", "test.*"],
+      "extensions": [
+        "py", "pyw", "js", "jsx", "ts", "tsx", "rb", "go", "java", "kt",
+        "c", "h", "cpp", "hpp", "cs", "php", "rs", "swift", "sh", "json",
+        "yaml", "yml", "toml", "ini", "csv", "txt", "md"
+      ],
+      "icon": "test"
+    },
+    {
+      "name": "code",
+      "names": [
+        "makefile", "dockerfile", "cmakelists.txt", "gemfile", "rakefile",
+        "procfile", "justfile"
+      ],
+      "extensions": [
+        "py", "pyw", "js", "jsx", "ts", "tsx", "c", "h", "cpp", "hpp",
+        "cc", "cxx", "cs", "java", "kt", "kts", "go", "rs", "rb", "php",
+        "swift", "m", "mm", "lua", "pl", "r", "scala", "sh", "bash", "zsh",
+        "fish", "bat", "cmd", "ps1", "html", "htm", "css", "scss", "sass",
+        "less", "vue", "svelte", "sql", "json", "xml", "yml", "yaml",
+        "toml", "ini", "conf", "cfg", "mk", "cmake", "gradle"
+      ],
+      "icon": "code"
+    },
+    {
+      "name": "documents",
+      "names": ["license", "readme", "changelog", "authors", "notice"],
+      "extensions": [
+        "txt", "md", "markdown", "rst", "adoc", "org", "pdf", "doc",
+        "docx", "odt", "rtf", "xls", "xlsx", "ods", "ppt", "pptx", "odp",
+        "csv", "tsv", "epub", "mobi"
+      ],
+      "icon": "document"
+    },
+    {
+      "name": "images",
+      "extensions": [
+        "jpg", "jpeg", "png", "gif", "bmp", "svg", "ico", "webp", "tif",
+        "tiff", "heic", "heif", "avif", "psd", "xcf"
+      ],
+      "icon": "image"
+    },
+    {
+      "name": "video",
+      "extensions": [
+        "mp4", "mkv", "avi", "mov", "webm", "flv", "m4v", "wmv", "mpg",
+        "mpeg", "3gp", "ogv", "m2ts"
+      ],
+      "icon": "video"
+    },
+    {
+      "name": "audio",
+      "extensions": [
+        "mp3", "wav", "flac", "ogg", "oga", "m4a", "aac", "wma", "opus",
+        "mid", "midi", "aiff", "alac"
+      ],
+      "icon": "audio"
+    },
+    {
+      "name": "archives",
+      "extensions": [
+        "zip", "tar", "gz", "tgz", "bz2", "tbz2", "xz", "txz", "7z",
+        "rar", "iso", "jar", "war", "deb", "rpm", "pkg", "dmg", "apk"
+      ],
+      "icon": "archive"
+    },
+    {
+      "name": "binaries",
+      "extensions": [
+        "exe", "dll", "so", "dylib", "bin", "o", "obj", "a", "lib",
+        "class", "pyc", "pyo", "wasm", "elf", "msi"
+      ],
+      "icon": "binary"
+    }
+  ]
+}
