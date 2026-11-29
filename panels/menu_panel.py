@@ -50,8 +50,18 @@ class MenuPanel:
         
         return {
             "file.compare": get_resource_path(os.path.join(base_path, "join.svg")),
+            "file.create_archive": get_resource_path(os.path.join(base_path, "create_archive.svg")),
+            "file.extract_archive": get_resource_path(os.path.join(base_path, "extract_archive.svg")),
+            "file.calculate_checksum": get_resource_path(os.path.join(base_path, "checksum.svg")),
+            "file.create_link": get_resource_path(os.path.join(base_path, "create_link.svg")),
+            "file.modify_link": get_resource_path(os.path.join(base_path, "modify_link.svg")),
             "file.exit": get_resource_path(os.path.join(base_path, "exit.svg")),
+            "selection.select_by_pattern": get_resource_path(os.path.join(base_path, "select_pattern.svg")),
             "view.refresh": get_resource_path(os.path.join(base_path, "refresh.svg")),
+            "view.show_toolbar": get_resource_path(os.path.join(base_path, "show_toolbar.svg")),
+            "view.focus_path": get_resource_path(os.path.join(base_path, "focus_path.svg")),
+            "options.shortcuts": get_resource_path(os.path.join(base_path, "shortcuts.svg")),
+            "help.about": get_resource_path(os.path.join(base_path, "about.svg")),
             "toolbar.go_up": get_resource_path(os.path.join(base_path, "go_up.svg")),
             "operations.view": get_resource_path(os.path.join(base_path, "view.svg")),
             "operations.edit": get_resource_path(os.path.join(base_path, "edit.svg")),

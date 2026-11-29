@@ -37,6 +37,11 @@
   `join` icon for Compare, a new `exit` icon and a new `help` icon for the function-key
   bar. `MenuPanel` and `FunctionKeyPanel` now recolour their icons on `theme_changed`;
   before that they kept the black colour captured before the theme was applied.
+- **Most menu actions still had no icon**: only 24 of the 34 menu actions were in
+  `MenuPanel`'s icon map. Added icons for Create/Extract Archive, Calculate Checksum,
+  Create Link, Modify Symbolic Link, Select by Pattern, Show Toolbar, Focus Path Edit,
+  Shortcuts and About. A new test fails if any action in `MenuPanel.actions` has an
+  empty icon, so future actions cannot silently ship without one.
 
 ### Editor (2026-11-16)
 
