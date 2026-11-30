@@ -32,7 +32,8 @@ class MenuActionPlugin(FileOperationPlugin):
             'menu': 'tools',  # Target menu (e.g., 'file', 'tools', 'help')
             'text': 'My Custom Action',
             'callback': self.my_callback_function,
-            'icon_path': 'path/to/icon.svg' # Optional
+            'icon_path': 'path/to/icon.svg',  # Optional
+            'icon_name': 'split_file'  # Optional bundled icon name
         }
         """
         pass

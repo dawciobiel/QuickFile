@@ -42,6 +42,12 @@
   Create Link, Modify Symbolic Link, Select by Pattern, Show Toolbar, Focus Path Edit,
   Shortcuts and About. A new test fails if any action in `MenuPanel.actions` has an
   empty icon, so future actions cannot silently ship without one.
+- **Split File and Join Files had no icon**: plugin menu actions only received an icon
+  when the plugin returned an `icon_path`, and `org.quickfile.file_splitter` returned
+  none. `MenuPanel` now resolves an optional `icon_name` from the bundled icon set, and
+  falls back to a mapping from well-known action ids (`split_file`, `join_files`). Added
+  a scissors icon for Split File and a two-documents-plus icon for Join Files. Covered by
+  `test_plugin_menu_actions_have_icons`.
 
 ### Editor (2026-11-16)
 
