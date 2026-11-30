@@ -17,6 +17,16 @@ from app.translation_manager import task_queued_message, translation_manager
 from utils.icon_manager import get_colorized_icon
 from utils.resource_path import get_resource_path
 
+ICON_DIR = "resources/icons/fonts.google.com"
+
+# Bundled plugin actions can request an icon by name. Without a name, the
+# action id is used, so the well-known bundled plugins get an icon even though
+# they do not ship one themselves.
+PLUGIN_ACTION_ICON_NAMES = {
+    "split_file": "split_file",
+    "join_files": "join_files",
+}
+
 
 class MenuPanel:
     def __init__(self, main_window, toolbar, app_logic_handler, shortcuts_manager, theme_manager):
@@ -46,7 +56,7 @@ class MenuPanel:
 
 
     def _create_icon_map(self):
-        base_path = "resources/icons/fonts.google.com"
+        base_path = ICON_DIR
         
         return {
             "file.compare": get_resource_path(os.path.join(base_path, "join.svg")),
@@ -267,6 +277,8 @@ class MenuPanel:
 
     def _add_plugin_actions(self):
         menu_plugins = self.app_logic_handler.task_queue_manager.plugin_manager.get_menu_action_plugins()
+        if not hasattr(self, "_plugin_action_icons"):
+            self._plugin_action_icons = []
         
         menus = {
             "file": self.file_menu,
@@ -296,8 +308,16 @@ class MenuPanel:
                         else:
                             action.triggered.connect(action_info["callback"])
                             
-                        if "icon_path" in action_info:
-                            icon_path = action_info["icon_path"]
+                        icon_path = action_info.get("icon_path")
+                        if not icon_path:
+                            icon_name = action_info.get("icon_name") or PLUGIN_ACTION_ICON_NAMES.get(
+                                action_info.get("action_id")
+                            )
+                            if icon_name:
+                                icon_path = get_resource_path(
+                                    os.path.join(ICON_DIR, f"{icon_name}.svg")
+                                )
+                        if icon_path:
                             action.setIcon(get_colorized_icon(icon_path, self.icon_color))
                             self._plugin_action_icons.append((action, icon_path))
                         plugin_actions_by_menu[target_menu_name].append(action)

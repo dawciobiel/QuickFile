@@ -147,6 +147,19 @@ def test_every_menu_action_has_an_icon(main_window, qapp):
     assert missing == []
 
 
+def test_plugin_menu_actions_have_icons(main_window, qapp):
+    window, _env = main_window
+
+    by_text = {
+        action.text(): action
+        for action in window.menu_panel.file_menu.actions()
+    }
+
+    for text in ("Split File...", "Join Files..."):
+        assert text in by_text, sorted(by_text)
+        assert not by_text[text].icon().isNull(), text
+
+
 def test_action_icons_follow_the_theme(main_window, qapp):
     window, _env = main_window
     window.theme_manager.apply_theme("dark")
