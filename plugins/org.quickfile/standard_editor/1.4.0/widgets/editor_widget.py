@@ -21,7 +21,7 @@ from PyQt6.QtGui import (
     QTextDocument,
     QTextFormat,
 )
-from PyQt6.QtCore import Qt, QRect, pyqtSignal
+from PyQt6.QtCore import Qt, QRect, QRegularExpression, pyqtSignal
 
 from .highlighter import PygmentsHighlighter
 from .line_number_area import LineNumberArea
@@ -52,6 +52,7 @@ class EditorWidget(QWidget):
         self.encoding = DEFAULT_ENCODING
         self.load_failed = False
         self._find_replace_dialog = None
+        self._search_range = None
         self.icon_color = self.theme_manager.get_current_theme_data().get("foreground", "#000000")
         
         self.editor = QPlainTextEdit()
@@ -181,6 +182,7 @@ class EditorWidget(QWidget):
         from .find_replace_dialog import FindReplaceDialog
 
         if self._find_replace_dialog is None:
+            self.reset_search_range()
             self._find_replace_dialog = FindReplaceDialog(self, self)
             self._find_replace_dialog.finished.connect(
                 self._forget_find_replace_dialog
@@ -197,58 +199,216 @@ class EditorWidget(QWidget):
         self.show_find_replace_dialog()
 
     @staticmethod
-    def _find_flags(case_sensitive):
+    def _find_flags(case_sensitive, whole_words=False):
         flags = QTextDocument.FindFlag(0)
         if case_sensitive:
             flags |= QTextDocument.FindFlag.FindCaseSensitively
+        if whole_words:
+            flags |= QTextDocument.FindFlag.FindWholeWords
         return flags
 
-    def find_next(self, query=None, case_sensitive=False):
+    @staticmethod
+    def _search_pattern(query, case_sensitive, regex):
+        """Return a string or a ``QRegularExpression`` for the search."""
+        if not regex:
+            return query
+        options = QRegularExpression.PatternOption.NoPatternOption
+        if not case_sensitive:
+            options |= QRegularExpression.PatternOption.CaseInsensitiveOption
+        return QRegularExpression(query, options)
+
+    def reset_search_range(self):
+        """Forget the selection captured for an "in selection" search."""
+        self._search_range = None
+
+    def _selection_search_range(self):
+        cursor = self.editor.textCursor()
+        if not cursor.hasSelection():
+            return None
+        start = cursor.selectionStart()
+        end = cursor.selectionEnd()
+        if start == end:
+            return None
+        return start, end
+
+    def _active_search_range(self, in_selection):
+        if not in_selection:
+            self._search_range = None
+            return None
+        if self._search_range is None:
+            self._search_range = self._selection_search_range()
+        return self._search_range
+
+    @staticmethod
+    def _match_within(match, search_range):
+        if match is None or match.isNull():
+            return False
+        start, end = search_range
+        return match.selectionStart() >= start and match.selectionEnd() <= end
+
+    def _find_in_range(self, query, flags, search_range, from_position):
+        start, end = search_range
+        document = self.editor.document()
+        cursor = QTextCursor(document)
+        cursor.setPosition(max(start, min(from_position, end)))
+        match = document.find(query, cursor, flags)
+        if self._match_within(match, search_range):
+            return match
+
+        # Wrap around and search from the start of the selection once.
+        cursor.setPosition(start)
+        match = document.find(query, cursor, flags)
+        if self._match_within(match, search_range):
+            return match
+        return None
+
+    @staticmethod
+    def _selection_matches(selected, query, case_sensitive, regex):
+        if not selected:
+            return False
+        if regex:
+            options = QRegularExpression.PatternOption.NoPatternOption
+            if not case_sensitive:
+                options |= (
+                    QRegularExpression.PatternOption.CaseInsensitiveOption
+                )
+            match = QRegularExpression(query, options).match(selected)
+            return (
+                match.hasMatch()
+                and match.capturedStart() == 0
+                and match.capturedEnd() == len(selected)
+            )
+        if case_sensitive:
+            return selected == query
+        return selected.casefold() == query.casefold()
+
+    def find_next(
+        self,
+        query=None,
+        case_sensitive=False,
+        whole_words=False,
+        regex=False,
+        in_selection=False,
+    ):
         if query is not None:
             self.last_search_query = query
         if not self.last_search_query:
             return False
-        return self.editor.find(
-            self.last_search_query, self._find_flags(case_sensitive)
-        )
 
-    def replace_next(self, query, replacement, case_sensitive=False):
+        flags = self._find_flags(case_sensitive and not regex, whole_words)
+        pattern = self._search_pattern(
+            self.last_search_query, case_sensitive, regex
+        )
+        search_range = self._active_search_range(in_selection)
+        if search_range is None:
+            return self.editor.find(pattern, flags)
+
+        match = self._find_in_range(
+            pattern,
+            flags,
+            search_range,
+            self.editor.textCursor().position(),
+        )
+        if match is None:
+            return False
+        self.editor.setTextCursor(match)
+        return True
+
+    def replace_next(
+        self,
+        query,
+        replacement,
+        case_sensitive=False,
+        whole_words=False,
+        regex=False,
+        in_selection=False,
+    ):
         """Replace the current match and select the next one."""
         if not query:
             return False
         self.last_search_query = query
-        flags = self._find_flags(case_sensitive)
+        flags = self._find_flags(case_sensitive and not regex, whole_words)
+        pattern = self._search_pattern(query, case_sensitive, regex)
+        search_range = self._active_search_range(in_selection)
 
         cursor = self.editor.textCursor()
         selected = cursor.selectedText()
-        matches = (
-            selected == query
-            if case_sensitive
-            else selected.casefold() == query.casefold()
-        )
         replaced = False
-        if matches:
+        if self._selection_matches(
+            selected, query, case_sensitive, regex
+        ) and (
+            search_range is None
+            or (
+                cursor.selectionStart() >= search_range[0]
+                and cursor.selectionEnd() <= search_range[1]
+            )
+        ):
             cursor.insertText(replacement)
             self.editor.setTextCursor(cursor)
             replaced = True
 
-        found = self.editor.find(query, flags)
+        if search_range is None:
+            found = self.editor.find(pattern, flags)
+        else:
+            match = self._find_in_range(
+                pattern,
+                flags,
+                search_range,
+                self.editor.textCursor().position(),
+            )
+            found = match is not None
+            if found:
+                self.editor.setTextCursor(match)
         return replaced or found
 
-    def replace_all(self, query, replacement, case_sensitive=False):
+    def replace_all(
+        self,
+        query,
+        replacement,
+        case_sensitive=False,
+        whole_words=False,
+        regex=False,
+        in_selection=False,
+    ):
         """Replace every match and return how many were replaced."""
         if not query:
             return 0
         self.last_search_query = query
-        flags = self._find_flags(case_sensitive)
+        flags = self._find_flags(case_sensitive and not regex, whole_words)
+        pattern = self._search_pattern(query, case_sensitive, regex)
+        search_range = self._active_search_range(in_selection)
         document = self.editor.document()
         cursor = QTextCursor(document)
+        end_shift = 0
+        if search_range is not None:
+            cursor.setPosition(search_range[0])
+
         count = 0
         while True:
-            match = document.find(query, cursor, flags)
+            match = document.find(pattern, cursor, flags)
             if match.isNull():
                 break
+            if search_range is not None:
+                start, end = search_range
+                if match.selectionStart() < start:
+                    break
+                if match.selectionEnd() > end + end_shift:
+                    break
+
+            match_start = match.selectionStart()
+            match_end = match.selectionEnd()
+            if match_start == match_end and not replacement:
+                # A regex such as "^" matches an empty string. Inserting an
+                # empty replacement would leave the cursor in place forever.
+                cursor = match
+                if not cursor.movePosition(
+                    QTextCursor.MoveOperation.NextCharacter
+                ):
+                    break
+                continue
+
             match.insertText(replacement)
+            end_shift += len(replacement) - (match_end - match_start)
             cursor = match
             count += 1
         return count

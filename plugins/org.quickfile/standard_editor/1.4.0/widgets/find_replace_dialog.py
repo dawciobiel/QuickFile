@@ -2,6 +2,7 @@
 # This file is part of QuickFile and is licensed under the GPLv3.
 # See LICENSE file for details.
 
+from PyQt6.QtCore import QRegularExpression
 from PyQt6.QtWidgets import (
     QCheckBox,
     QDialog,
@@ -33,6 +34,18 @@ class FindReplaceDialog(QDialog):
         self.case_checkbox = QCheckBox(
             translation_manager.translate("StandardEditor", "Match case"), self
         )
+        self.whole_words_checkbox = QCheckBox(
+            translation_manager.translate("StandardEditor", "Whole words"), self
+        )
+        self.regex_checkbox = QCheckBox(
+            translation_manager.translate(
+                "StandardEditor", "Regular expression"
+            ),
+            self,
+        )
+        self.selection_checkbox = QCheckBox(
+            translation_manager.translate("StandardEditor", "In selection"), self
+        )
         self.status_label = QLabel("", self)
 
         self.find_button = QPushButton(
@@ -63,7 +76,14 @@ class FindReplaceDialog(QDialog):
             0,
         )
         form.addWidget(self.replace_edit, 1, 1, 1, 3)
-        form.addWidget(self.case_checkbox, 2, 1, 1, 3)
+
+        options = QHBoxLayout()
+        options.addWidget(self.case_checkbox)
+        options.addWidget(self.whole_words_checkbox)
+        options.addWidget(self.regex_checkbox)
+        options.addWidget(self.selection_checkbox)
+        options.addStretch(1)
+        form.addLayout(options, 2, 1, 1, 3)
 
         buttons = QHBoxLayout()
         buttons.addWidget(self.find_button)
@@ -83,6 +103,9 @@ class FindReplaceDialog(QDialog):
         self.close_button.clicked.connect(self.close)
         self.find_edit.returnPressed.connect(self.find_next)
         self.replace_edit.returnPressed.connect(self.replace)
+        self.selection_checkbox.toggled.connect(
+            lambda _checked: self.editor_widget.reset_search_range()
+        )
 
     def focus_field(self, replace=False):
         if replace:
@@ -92,13 +115,33 @@ class FindReplaceDialog(QDialog):
             self.find_edit.setFocus()
             self.find_edit.selectAll()
 
+    def _search_options(self):
+        return {
+            "case_sensitive": self.case_checkbox.isChecked(),
+            "whole_words": self.whole_words_checkbox.isChecked(),
+            "regex": self.regex_checkbox.isChecked(),
+            "in_selection": self.selection_checkbox.isChecked(),
+        }
+
+    def _validate_regex(self, query):
+        if not self.regex_checkbox.isChecked():
+            return True
+        if QRegularExpression(query).isValid():
+            return True
+        self.status_label.setText(
+            translation_manager.translate(
+                "StandardEditor", "Invalid regular expression."
+            )
+        )
+        return False
+
     def find_next(self):
         query = self.find_edit.text()
         if not query:
             return False
-        found = self.editor_widget.find_next(
-            query, self.case_checkbox.isChecked()
-        )
+        if not self._validate_regex(query):
+            return False
+        found = self.editor_widget.find_next(query, **self._search_options())
         self.status_label.setText(
             ""
             if found
@@ -110,10 +153,12 @@ class FindReplaceDialog(QDialog):
         query = self.find_edit.text()
         if not query:
             return False
+        if not self._validate_regex(query):
+            return False
         replaced = self.editor_widget.replace_next(
             query,
             self.replace_edit.text(),
-            self.case_checkbox.isChecked(),
+            **self._search_options(),
         )
         self.status_label.setText(
             ""
@@ -126,10 +171,12 @@ class FindReplaceDialog(QDialog):
         query = self.find_edit.text()
         if not query:
             return 0
+        if not self._validate_regex(query):
+            return 0
         count = self.editor_widget.replace_all(
             query,
             self.replace_edit.text(),
-            self.case_checkbox.isChecked(),
+            **self._search_options(),
         )
         self.status_label.setText(
             translation_manager.translate(
