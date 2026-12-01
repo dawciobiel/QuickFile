@@ -16,20 +16,23 @@
   `install_qt_translations`. The test also rejects a `translate` key built from an f-string
   (such a key never matches JSON). No known untranslated visible string remains.
 - **Windows**: Compatibility issues, especially with file paths and permissions.
-- **Viewer**: the view-mode buttons are enabled by file extension. Known
-  extensions such as `.txt`, `.pas` and `.md` get the matching modes, but an
-  extension the viewer does not know (for example `.md2`) leaves only `Text`
-  enabled. The `Markdown` button is disabled, so a Markdown file with an unknown
-  extension cannot be switched between `Text` and `Markdown`, even though the
-  content is valid Markdown. The same gating hides `Code` for files whose
-  extension is not recognised by Pygments. Opening the file still works; only
-  the manual mode switch is unavailable.
 - **Error message**: During launching application under Garuda occur error message: 
   `/run/media/dawciobiel/4cb3e6fb-e74b-4ce8-b6db-d2f6943a2697/home/dawciobiel/PyCharmProjects/QuickFile`
   Application is located on NixOS partition:
   `Permission denied to access directory: /home/dawciobiel/PycharmProjects/QuickFile/resources/icons`
 
 ## Fixed
+
+### Viewer (2026-12-01)
+
+- **View modes were locked to the file extension**: `FileViewerWindow._load_file`
+  disabled `Markdown` and `Code` unless the extension was recognised, so a
+  Markdown file named `.md2` could not be switched from `Text` to `Markdown`,
+  and `.md`/`.txt` could not be switched to `Code`. `Text`, `Markdown` and
+  `Code` are now always available; the extension only chooses the initial mode.
+  `Code` without a Pygments lexer shows plain text, and `Picture` stays disabled
+  until a valid image is decoded. Covered by
+  `tests/unit/test_standard_viewer_window.py`.
 
 ### Editor (2026-12-01)
 

@@ -249,10 +249,11 @@ class FileViewerWindow(QMainWindow):
 
         self._auto_detect_encoding()
 
-        # Disable all special modes initially
+        # Text, Markdown and Code stay available for every file: the
+        # extension only chooses the initial mode, and the user can switch
+        # modes by hand. Picture needs a decodable image, so it stays disabled
+        # until one is loaded.
         self.picture_mode_action.setEnabled(False)
-        self.markdown_mode_action.setEnabled(False)
-        self.code_mode_action.setEnabled(False)
 
         if file_extension in self.IMAGE_EXTENSIONS:
             self.original_pixmap = QPixmap(self.file_path)

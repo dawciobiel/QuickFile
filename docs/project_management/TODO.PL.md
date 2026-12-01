@@ -122,6 +122,7 @@
     - Zaimplementowano dynamiczne dopasowanie tła podglądu kodu do motywu aplikacji (jasny/ciemny).
     - Dodano możliwość przełączania między widokiem sformatowanym a surowym tekstem.
     - Dodano zamykanie okna podglądu klawiszem `Esc`.
+    - Tryby `Text`, `Markdown` i `Code` są dostępne niezależnie od rozszerzenia pliku; rozszerzenie wybiera tylko tryb początkowy.
     - Zintegrowano podgląd z oknem "Właściwości" i poprawiono błędy związane z fokusem okna.
 
 - [x] **Refactor: System skrótów klawiszowych**:
