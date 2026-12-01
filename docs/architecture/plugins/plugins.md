@@ -505,6 +505,10 @@ kodowanie jest ustawiane w liście wyboru i pokazywane w pasku statusu.
 Ręczna zmiana kodowania ponownie dekoduje te same bajty. Widok Markdown
 korzysta z wykrytego kodowania, a nie wyłącznie z UTF-8.
 
+Klawisz `Esc` zamyka okno przeglądarki niezależnie od tego, czy fokus jest
+w oknie, w polu tekstowym, czy w widoku Markdown/Kod. Zamknięcie emituje
+sygnał `closed`, więc wtyczka usuwa okno z rejestru `open_viewers`.
+
 ### `org.quickfile.standard_editor`
 
 Wbudowany edytor (F4) otwiera plik w **niemieszającym** oknie `EditorWindow`,
