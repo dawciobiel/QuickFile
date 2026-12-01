@@ -123,3 +123,86 @@ def test_escape_removes_the_viewer_from_the_plugin_registry(
     qapp.processEvents()
 
     assert str(path) not in plugin.open_viewers
+
+
+def test_text_markdown_and_code_are_available_for_an_unknown_extension(
+    open_viewer, tmp_path, qapp
+):
+    path = tmp_path / "note.md2"
+    path.write_text("# Title", encoding="utf-8")
+    viewer = open_viewer(path)
+    qapp.processEvents()
+
+    assert viewer.current_view_mode == "text"
+    assert viewer.text_mode_action.isEnabled()
+    assert viewer.markdown_mode_action.isEnabled()
+    assert viewer.code_mode_action.isEnabled()
+
+    viewer.markdown_mode_action.trigger()
+    qapp.processEvents()
+
+    assert viewer.current_view_mode == "markdown"
+    assert "Title" in viewer.rich_text_browser.toPlainText()
+
+
+def test_markdown_can_be_selected_for_a_text_file(open_viewer, tmp_path, qapp):
+    path = tmp_path / "note.txt"
+    path.write_text("# Title", encoding="utf-8")
+    viewer = open_viewer(path)
+    qapp.processEvents()
+
+    assert viewer.current_view_mode == "text"
+    assert viewer.markdown_mode_action.isEnabled()
+
+    viewer.markdown_mode_action.trigger()
+    qapp.processEvents()
+
+    assert viewer.current_view_mode == "markdown"
+    assert "Title" in viewer.rich_text_browser.toPlainText()
+
+
+def test_markdown_can_be_selected_for_a_source_file(open_viewer, tmp_path, qapp):
+    path = tmp_path / "program.pas"
+    path.write_text("# Title", encoding="utf-8")
+    viewer = open_viewer(path)
+    qapp.processEvents()
+
+    assert viewer.current_view_mode == "code"
+    assert viewer.markdown_mode_action.isEnabled()
+
+    viewer.markdown_mode_action.trigger()
+    qapp.processEvents()
+
+    assert viewer.current_view_mode == "markdown"
+    assert "Title" in viewer.rich_text_browser.toPlainText()
+
+
+def test_code_can_be_selected_for_a_markdown_file(open_viewer, tmp_path, qapp):
+    path = tmp_path / "note.md"
+    path.write_text("# Title", encoding="utf-8")
+    viewer = open_viewer(path)
+    qapp.processEvents()
+
+    assert viewer.current_view_mode == "markdown"
+    assert viewer.code_mode_action.isEnabled()
+
+    viewer.code_mode_action.trigger()
+    qapp.processEvents()
+
+    assert viewer.current_view_mode == "code"
+    assert "# Title" in viewer.rich_text_browser.toPlainText()
+
+
+def test_code_mode_without_a_lexer_falls_back_to_plain_text(
+    open_viewer, tmp_path, qapp
+):
+    path = tmp_path / "note.md2"
+    path.write_text("# Title", encoding="utf-8")
+    viewer = open_viewer(path)
+    qapp.processEvents()
+
+    viewer.code_mode_action.trigger()
+    qapp.processEvents()
+
+    assert viewer.current_view_mode == "code"
+    assert "# Title" in viewer.rich_text_browser.toPlainText()

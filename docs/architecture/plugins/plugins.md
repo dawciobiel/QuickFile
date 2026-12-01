@@ -509,6 +509,14 @@ Klawisz `Esc` zamyka okno przeglądarki niezależnie od tego, czy fokus jest
 w oknie, w polu tekstowym, czy w widoku Markdown/Kod. Zamknięcie emituje
 sygnał `closed`, więc wtyczka usuwa okno z rejestru `open_viewers`.
 
+Tryby `Text`, `Markdown` i `Code` są zawsze dostępne, a rozszerzenie pliku
+wybiera tylko tryb początkowy: obraz trafia do `Picture`, `.md`/`.markdown`
+do `Markdown`, `.txt` do `Text`, a rozpoznany przez Pygments język do `Code`.
+Nieznane rozszerzenie (np. `.md2`) otwiera się w `Text`, ale użytkownik może
+ręcznie przełączyć plik na `Markdown` lub `Code`; `Code` bez leksera pokazuje
+zwykły tekst. Tryb `Picture` pozostaje zablokowany, dopóki plik nie zostanie
+zdekodowany jako poprawny obraz.
+
 ### `org.quickfile.standard_editor`
 
 Wbudowany edytor (F4) otwiera plik w **niemieszającym** oknie `EditorWindow`,
