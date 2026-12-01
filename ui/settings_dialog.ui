@@ -6,7 +6,7 @@
    <rect>
     <x>0</x>
     <y>0</y>
-    <width>600</width>
+    <width>850</width>
     <height>550</height>
    </rect>
   </property>
@@ -22,7 +22,7 @@
      <widget class="QTreeView" name="category_tree">
       <property name="maximumSize">
        <size>
-        <width>150</width>
+        <width>200</width>
         <height>16777215</height>
        </size>
       </property>
