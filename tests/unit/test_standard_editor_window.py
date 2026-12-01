@@ -70,6 +70,11 @@ def _open_editor(plugin_module, path, theme_manager):
     return plugin, window
 
 
+def _close_without_prompt(window):
+    window.editor_widget.editor.document().setModified(False)
+    window.close()
+
+
 def test_editor_opens_as_a_non_modal_window_with_window_controls(
     editor_modules, theme_manager, tmp_path, qapp
 ):
@@ -362,3 +367,153 @@ def test_conversion_rejects_unrepresentable_characters(
     warning.assert_called_once()
 
     window.close()
+
+
+def test_find_next_selects_the_query(
+    editor_modules, theme_manager, tmp_path, qapp
+):
+    plugin_module, _editor_window = editor_modules
+    path = tmp_path / "note.txt"
+    path.write_text("alpha beta alpha", encoding="utf-8")
+
+    _plugin, window = _open_editor(plugin_module, path, theme_manager)
+    qapp.processEvents()
+
+    assert window.editor_widget.find_next("alpha") is True
+    assert window.editor_widget.editor.textCursor().selectedText() == "alpha"
+
+    window.close()
+
+
+def test_replace_next_replaces_the_selected_match_and_selects_the_next(
+    editor_modules, theme_manager, tmp_path, qapp
+):
+    plugin_module, _editor_window = editor_modules
+    path = tmp_path / "note.txt"
+    path.write_text("alpha beta alpha", encoding="utf-8")
+
+    _plugin, window = _open_editor(plugin_module, path, theme_manager)
+    qapp.processEvents()
+    widget = window.editor_widget
+
+    assert widget.replace_next("alpha", "gamma") is True
+    assert widget.editor.toPlainText() == "alpha beta alpha"
+
+    assert widget.replace_next("alpha", "gamma") is True
+    assert widget.editor.toPlainText() == "gamma beta alpha"
+
+    assert widget.replace_next("alpha", "gamma") is True
+    assert widget.editor.toPlainText() == "gamma beta gamma"
+
+    _close_without_prompt(window)
+
+
+def test_replace_all_replaces_every_match_and_returns_the_count(
+    editor_modules, theme_manager, tmp_path, qapp
+):
+    plugin_module, _editor_window = editor_modules
+    path = tmp_path / "note.txt"
+    path.write_text("alpha beta alpha", encoding="utf-8")
+
+    _plugin, window = _open_editor(plugin_module, path, theme_manager)
+    qapp.processEvents()
+
+    count = window.editor_widget.replace_all("alpha", "x")
+
+    assert count == 2
+    assert window.editor_widget.editor.toPlainText() == "x beta x"
+
+    _close_without_prompt(window)
+
+
+def test_replace_all_can_be_case_sensitive(
+    editor_modules, theme_manager, tmp_path, qapp
+):
+    plugin_module, _editor_window = editor_modules
+    path = tmp_path / "note.txt"
+    path.write_text("Alpha alpha ALPHA", encoding="utf-8")
+
+    _plugin, window = _open_editor(plugin_module, path, theme_manager)
+    qapp.processEvents()
+
+    count = window.editor_widget.replace_all("alpha", "x", case_sensitive=True)
+
+    assert count == 1
+    assert window.editor_widget.editor.toPlainText() == "Alpha x ALPHA"
+
+    _close_without_prompt(window)
+
+
+def test_save_as_writes_a_new_file_and_adopts_the_path(
+    editor_modules, theme_manager, tmp_path, qapp
+):
+    plugin_module, _editor_window = editor_modules
+    path = tmp_path / "note.txt"
+    path.write_text("original", encoding="utf-8")
+    new_path = tmp_path / "renamed.py"
+
+    plugin, window = _open_editor(plugin_module, path, theme_manager)
+    qapp.processEvents()
+    _type_at_end(window, " changed")
+
+    assert window.editor_widget.save_file_as(str(new_path)) is True
+
+    assert new_path.read_text(encoding="utf-8") == "original changed"
+    assert path.read_text(encoding="utf-8") == "original"
+    assert window.editor_widget.file_path == str(new_path)
+    assert window.file_path == str(new_path)
+    assert not window.editor_widget.has_unsaved_changes()
+    assert "renamed.py" in window.windowTitle()
+    assert plugin.open_editors[str(new_path)] is window
+    assert str(path) not in plugin.open_editors
+    assert window.editor_widget.highlighter.lexer.name == "Python"
+
+    window.close()
+    assert str(new_path) not in plugin.open_editors
+
+
+def test_save_as_asks_for_a_path(
+    editor_modules, theme_manager, tmp_path, qapp, mocker
+):
+    plugin_module, _editor_window = editor_modules
+    path = tmp_path / "note.txt"
+    path.write_text("original", encoding="utf-8")
+    new_path = tmp_path / "asked.txt"
+    mocker.patch(
+        "PyQt6.QtWidgets.QFileDialog.getSaveFileName",
+        return_value=(str(new_path), ""),
+    )
+
+    _plugin, window = _open_editor(plugin_module, path, theme_manager)
+    qapp.processEvents()
+
+    assert window.editor_widget.save_file_as() is True
+    assert new_path.read_text(encoding="utf-8") == "original"
+
+    window.close()
+
+
+def test_find_replace_dialog_replaces_all_and_reports_the_count(
+    editor_modules, theme_manager, tmp_path, qapp
+):
+    plugin_module, _editor_window = editor_modules
+    path = tmp_path / "note.txt"
+    path.write_text("one two one", encoding="utf-8")
+
+    _plugin, window = _open_editor(plugin_module, path, theme_manager)
+    qapp.processEvents()
+
+    window.editor_widget.show_find_replace_dialog()
+    dialog = window.editor_widget._find_replace_dialog
+    try:
+        dialog.find_edit.setText("one")
+        dialog.replace_edit.setText("three")
+
+        assert dialog.replace_all() == 2
+
+        assert window.editor_widget.editor.toPlainText() == "three two three"
+        assert "2" in dialog.status_label.text()
+    finally:
+        dialog.close()
+
+    _close_without_prompt(window)

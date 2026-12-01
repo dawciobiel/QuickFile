@@ -5,6 +5,7 @@
 import os
 
 from PyQt6.QtCore import Qt, pyqtSignal
+from PyQt6.QtGui import QKeySequence, QShortcut
 from PyQt6.QtWidgets import (
     QDialogButtonBox,
     QMainWindow,
@@ -26,15 +27,12 @@ class EditorWindow(QMainWindow):
     """
 
     closed = pyqtSignal()
+    file_path_changed = pyqtSignal(str, str)
 
     def __init__(self, file_path, theme_manager, parent=None):
         super().__init__(parent)
         self.file_path = file_path
-        self.setWindowTitle(
-            translation_manager.translate("StandardEditor", "Editor - {name}").format(
-                name=os.path.basename(file_path)
-            )
-        )
+        self._update_window_title()
         self.setWindowFlags(
             Qt.WindowType.Window
             | Qt.WindowType.WindowMinMaxButtonsHint
@@ -43,6 +41,14 @@ class EditorWindow(QMainWindow):
         self.resize(800, 600)
 
         self.editor_widget = EditorWidget(file_path, theme_manager, self)
+        self.editor_widget.file_path_changed.connect(
+            self._on_editor_file_path_changed
+        )
+
+        self.replace_shortcut = QShortcut(QKeySequence("Ctrl+H"), self)
+        self.replace_shortcut.activated.connect(
+            lambda: self.editor_widget.show_find_replace_dialog(focus_replace=True)
+        )
 
         self.button_box = QDialogButtonBox(
             QDialogButtonBox.StandardButton.Save
@@ -56,6 +62,18 @@ class EditorWindow(QMainWindow):
         layout.addWidget(self.editor_widget)
         layout.addWidget(self.button_box)
         self.setCentralWidget(central)
+
+    def _update_window_title(self):
+        self.setWindowTitle(
+            translation_manager.translate("StandardEditor", "Editor - {name}").format(
+                name=os.path.basename(self.file_path)
+            )
+        )
+
+    def _on_editor_file_path_changed(self, old_path, new_path):
+        self.file_path = new_path
+        self._update_window_title()
+        self.file_path_changed.emit(old_path, new_path)
 
     def save_and_close(self):
         if self.editor_widget.save_file():
@@ -91,8 +109,11 @@ class EditorWindow(QMainWindow):
         super().closeEvent(event)
 
     def keyPressEvent(self, event):
-        if event.key() == Qt.Key.Key_F and event.modifiers() == Qt.KeyboardModifier.ControlModifier:
-            self.editor_widget.find_text()
+        if (
+            event.key() == Qt.Key.Key_F
+            and event.modifiers() == Qt.KeyboardModifier.ControlModifier
+        ):
+            self.editor_widget.show_find_replace_dialog()
             event.accept()
         elif event.key() == Qt.Key.Key_F3:
             self.editor_widget.find_next()
