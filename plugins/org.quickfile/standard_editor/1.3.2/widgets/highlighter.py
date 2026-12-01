@@ -24,7 +24,7 @@ class PygmentsHighlighter(QSyntaxHighlighter):
             self.lexer = guess_lexer_for_filename(file_path, file_content)
             logging.debug(f"PygmentsHighlighter: Using lexer: {self.lexer.name}")
         except Exception as e:
-            logging.warning(f"PygmentsHighlighter: Could not guess lexer for {file_path}, falling back to text. Error: {e}")
+            logging.debug(f"PygmentsHighlighter: Could not guess lexer for {file_path}, falling back to text. Error: {e}")
             self.lexer = get_lexer_by_name("text")
 
         self.update_styles()
@@ -35,7 +35,7 @@ class PygmentsHighlighter(QSyntaxHighlighter):
             self.lexer = guess_lexer_for_filename(file_path, file_content)
             logging.debug(f"PygmentsHighlighter: Using lexer: {self.lexer.name}")
         except Exception as e:
-            logging.warning(
+            logging.debug(
                 f"PygmentsHighlighter: Could not guess lexer for {file_path}, "
                 f"falling back to text. Error: {e}"
             )
