@@ -23,6 +23,15 @@
 
 ## Fixed
 
+### Editor (2026-12-01)
+
+- **Save As from the toolbar crashed with `TypeError: expected str, bytes or
+  os.PathLike object, not bool`**: `QAction.triggered` emits a `checked` bool, and
+  `save_file_as` was connected directly, so the bool arrived as `file_path` and
+  `os.path.abspath(False)` raised. Toolbar actions now connect through a lambda
+  that drops the bool. Covered by
+  `test_save_as_toolbar_action_opens_the_file_dialog`.
+
 ### Icons (2026-11-29)
 
 - **Toolbar and menu action icons were invisible**: `utils.icon_manager.get_colorized_icon`

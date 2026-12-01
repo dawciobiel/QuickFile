@@ -98,7 +98,11 @@ class EditorWidget(QWidget):
         def create_action(icon_name, text, slot, shortcut=None):
             icon_path = os.path.join(icons_path, icon_name)
             action = self.toolbar.addAction(get_colorized_icon(icon_path, self.icon_color), text)
-            action.triggered.connect(slot)
+            # QAction.triggered carries a ``checked`` bool. Drop it, otherwise
+            # save_file_as(False) would treat the bool as a file path.
+            action.triggered.connect(
+                lambda _checked=False, handler=slot: handler()
+            )
             if shortcut is not None:
                 action.setShortcut(shortcut)
             return action
