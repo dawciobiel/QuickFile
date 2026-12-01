@@ -9,6 +9,7 @@ Specification: ``docs/architecture/plugins/plugins.md``
 """
 
 import importlib
+import logging
 import sys
 from unittest.mock import MagicMock
 
@@ -545,5 +546,54 @@ def test_save_as_toolbar_action_opens_the_file_dialog(
     action.trigger()
 
     assert new_path.read_text(encoding="utf-8") == "original"
+
+    window.close()
+
+
+def test_unknown_extension_falls_back_to_text_without_a_warning(
+    editor_modules, theme_manager, tmp_path, qapp, caplog
+):
+    plugin_module, _editor_window = editor_modules
+    path = tmp_path / "file.md2"
+    path.write_text("plain text", encoding="utf-8")
+
+    with caplog.at_level(logging.DEBUG):
+        _plugin, window = _open_editor(plugin_module, path, theme_manager)
+        qapp.processEvents()
+
+    lexer_records = [
+        record
+        for record in caplog.records
+        if "Could not guess lexer" in record.getMessage()
+    ]
+    assert window.editor_widget.highlighter.lexer.name == "Text only"
+    assert lexer_records
+    assert all(record.levelno < logging.WARNING for record in lexer_records)
+
+    window.close()
+
+
+def test_save_as_to_an_unknown_extension_does_not_warn(
+    editor_modules, theme_manager, tmp_path, qapp, caplog
+):
+    plugin_module, _editor_window = editor_modules
+    path = tmp_path / "note.txt"
+    path.write_text("plain text", encoding="utf-8")
+    new_path = tmp_path / "file.md2"
+
+    _plugin, window = _open_editor(plugin_module, path, theme_manager)
+    qapp.processEvents()
+
+    with caplog.at_level(logging.DEBUG):
+        assert window.editor_widget.save_file_as(str(new_path)) is True
+
+    lexer_records = [
+        record
+        for record in caplog.records
+        if "Could not guess lexer" in record.getMessage()
+    ]
+    assert window.editor_widget.highlighter.lexer.name == "Text only"
+    assert lexer_records
+    assert all(record.levelno < logging.WARNING for record in lexer_records)
 
     window.close()

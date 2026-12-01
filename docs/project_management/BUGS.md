@@ -25,6 +25,12 @@
 
 ### Editor (2026-12-01)
 
+- **An unknown extension logged a warning when the editor fell back to plain text**:
+  opening or saving a file such as `file.md2` made Pygments raise `ClassNotFound`
+  and `PygmentsHighlighter` logged it with `logging.warning`, even though the text
+  fallback is expected. The fallback message is now logged at `debug` level.
+  Covered by `test_unknown_extension_falls_back_to_text_without_a_warning` and
+  `test_save_as_to_an_unknown_extension_does_not_warn`.
 - **Save As from the toolbar crashed with `TypeError: expected str, bytes or
   os.PathLike object, not bool`**: `QAction.triggered` emits a `checked` bool, and
   `save_file_as` was connected directly, so the bool arrived as `file_path` and
