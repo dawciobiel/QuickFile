@@ -537,6 +537,17 @@ czyli `QMainWindow` z flagami `WindowMinMaxButtonsHint` i
   konwersję i zapis z ostrzeżeniem, zamiast cichego podstawiania `?`.
 * Nieudane wczytanie pliku (błąd wejścia/wyjścia lub dekodowania) pokazuje
   przetłumaczony komunikat i otwiera edytor w trybie tylko do odczytu.
+* **Wyszukiwanie i zamiana**: `Ctrl+F` oraz przycisk na pasku narzędzi otwierają
+  niemodalny panel `FindReplaceDialog` z polami `Find:` i `Replace with:`,
+  opcją `Match case` oraz przyciskami `Find Next`, `Replace`, `Replace All` i
+  `Close`. `Ctrl+H` otwiera ten sam panel z fokusem w polu zamiany. Zamiana
+  działa na `QTextDocument`, więc obejmuje cały dokument, a nie tylko widoczny
+  fragment.
+* **Zapisz jako**: `Ctrl+Shift+S` lub akcja `Save As...` zapisuje tekst pod
+  nową ścieżką (z zachowaniem aktualnego kodowania), przyjmuje ją jako nową
+  ścieżkę dokumentu, aktualizuje tytuł okna oraz wpis w rejestrze otwartych
+  edytorów wtyczki i ponownie dobiera lekser podświetlania do rozszerzenia.
+  `Ctrl+S` zapisuje bez zamykania okna.
 
 ## Zarządzanie Wtyczkami (`PluginManager`)
 

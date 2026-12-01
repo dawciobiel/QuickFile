@@ -29,6 +29,19 @@ class PygmentsHighlighter(QSyntaxHighlighter):
 
         self.update_styles()
 
+    def set_file_path(self, file_path, file_content=""):
+        """Use the lexer for ``file_path`` after a Save As."""
+        try:
+            self.lexer = guess_lexer_for_filename(file_path, file_content)
+            logging.debug(f"PygmentsHighlighter: Using lexer: {self.lexer.name}")
+        except Exception as e:
+            logging.warning(
+                f"PygmentsHighlighter: Could not guess lexer for {file_path}, "
+                f"falling back to text. Error: {e}"
+            )
+            self.lexer = get_lexer_by_name("text")
+        self.rehighlight()
+
     def update_styles(self, styles=None):
         if styles is None and self.theme_manager:
             theme_data = self.theme_manager.get_current_theme_data()

@@ -3,6 +3,7 @@ import locale
 import os
 from PyQt6.QtWidgets import (
     QComboBox,
+    QFileDialog,
     QInputDialog,
     QMessageBox,
     QPlainTextEdit,
@@ -12,8 +13,15 @@ from PyQt6.QtWidgets import (
     QVBoxLayout,
     QToolBar,
 )
-from PyQt6.QtGui import QColor, QPainter, QTextFormat
-from PyQt6.QtCore import Qt, QRect
+from PyQt6.QtGui import (
+    QColor,
+    QKeySequence,
+    QPainter,
+    QTextCursor,
+    QTextDocument,
+    QTextFormat,
+)
+from PyQt6.QtCore import Qt, QRect, pyqtSignal
 
 from .highlighter import PygmentsHighlighter
 from .line_number_area import LineNumberArea
@@ -34,6 +42,8 @@ OTHER_ENCODING = "Other..."
 
 
 class EditorWidget(QWidget):
+    file_path_changed = pyqtSignal(str, str)
+
     def __init__(self, file_path: str, theme_manager, parent: QWidget = None):
         super().__init__(parent)
         self.file_path = file_path
@@ -41,6 +51,7 @@ class EditorWidget(QWidget):
         self.last_search_query = ""
         self.encoding = DEFAULT_ENCODING
         self.load_failed = False
+        self._find_replace_dialog = None
         self.icon_color = self.theme_manager.get_current_theme_data().get("foreground", "#000000")
         
         self.editor = QPlainTextEdit()
@@ -84,16 +95,25 @@ class EditorWidget(QWidget):
         plugin_dir = os.path.dirname(os.path.dirname(__file__))
         icons_path = os.path.join(plugin_dir, "icons")
 
-        def create_action(icon_name, text, slot):
+        def create_action(icon_name, text, slot, shortcut=None):
             icon_path = os.path.join(icons_path, icon_name)
             action = self.toolbar.addAction(get_colorized_icon(icon_path, self.icon_color), text)
             action.triggered.connect(slot)
+            if shortcut is not None:
+                action.setShortcut(shortcut)
             return action
 
         create_action(
             "save.svg",
             translation_manager.translate("StandardEditor", "Save"),
             self.save_file,
+            QKeySequence.StandardKey.Save,
+        )
+        create_action(
+            "save_as.svg",
+            translation_manager.translate("StandardEditor", "Save As..."),
+            self.save_file_as,
+            QKeySequence.StandardKey.SaveAs,
         )
         self.toolbar.addSeparator()
         create_action(
@@ -124,6 +144,14 @@ class EditorWidget(QWidget):
         )
 
         self.toolbar.addSeparator()
+        create_action(
+            "find_replace.svg",
+            translation_manager.translate("StandardEditor", "Find and Replace..."),
+            self.show_find_replace_dialog,
+            QKeySequence.StandardKey.Find,
+        )
+
+        self.toolbar.addSeparator()
 
         self.encoding_combo = QComboBox(self)
         for encoding in COMMON_ENCODINGS:
@@ -145,19 +173,81 @@ class EditorWidget(QWidget):
 
         self._sync_encoding_combo()
 
-    def find_text(self):
-        query, ok = QInputDialog.getText(
-            self,
-            translation_manager.translate("StandardEditor", "Find Text"),
-            translation_manager.translate("StandardEditor", "Enter text to find:"),
-        )
-        if ok and query:
-            self.last_search_query = query
-            self.find_next()
+    def show_find_replace_dialog(self, focus_replace=False):
+        from .find_replace_dialog import FindReplaceDialog
 
-    def find_next(self):
-        if self.last_search_query:
-            self.editor.find(self.last_search_query)
+        if self._find_replace_dialog is None:
+            self._find_replace_dialog = FindReplaceDialog(self, self)
+            self._find_replace_dialog.finished.connect(
+                self._forget_find_replace_dialog
+            )
+        self._find_replace_dialog.show()
+        self._find_replace_dialog.raise_()
+        self._find_replace_dialog.activateWindow()
+        self._find_replace_dialog.focus_field(replace=focus_replace)
+
+    def _forget_find_replace_dialog(self, _result=None):
+        self._find_replace_dialog = None
+
+    def find_text(self):
+        self.show_find_replace_dialog()
+
+    @staticmethod
+    def _find_flags(case_sensitive):
+        flags = QTextDocument.FindFlag(0)
+        if case_sensitive:
+            flags |= QTextDocument.FindFlag.FindCaseSensitively
+        return flags
+
+    def find_next(self, query=None, case_sensitive=False):
+        if query is not None:
+            self.last_search_query = query
+        if not self.last_search_query:
+            return False
+        return self.editor.find(
+            self.last_search_query, self._find_flags(case_sensitive)
+        )
+
+    def replace_next(self, query, replacement, case_sensitive=False):
+        """Replace the current match and select the next one."""
+        if not query:
+            return False
+        self.last_search_query = query
+        flags = self._find_flags(case_sensitive)
+
+        cursor = self.editor.textCursor()
+        selected = cursor.selectedText()
+        matches = (
+            selected == query
+            if case_sensitive
+            else selected.casefold() == query.casefold()
+        )
+        replaced = False
+        if matches:
+            cursor.insertText(replacement)
+            self.editor.setTextCursor(cursor)
+            replaced = True
+
+        found = self.editor.find(query, flags)
+        return replaced or found
+
+    def replace_all(self, query, replacement, case_sensitive=False):
+        """Replace every match and return how many were replaced."""
+        if not query:
+            return 0
+        self.last_search_query = query
+        flags = self._find_flags(case_sensitive)
+        document = self.editor.document()
+        cursor = QTextCursor(document)
+        count = 0
+        while True:
+            match = document.find(query, cursor, flags)
+            if match.isNull():
+                break
+            match.insertText(replacement)
+            cursor = match
+            count += 1
+        return count
 
     def connect_signals(self):
         self.editor.blockCountChanged.connect(self.update_line_number_area_width)
@@ -492,18 +582,7 @@ class EditorWidget(QWidget):
     def has_unsaved_changes(self):
         return self.editor.document().isModified()
 
-    def save_file(self):
-        if self.load_failed:
-            QMessageBox.warning(
-                self,
-                translation_manager.translate("StandardEditor", "Save Failed"),
-                translation_manager.translate(
-                    "StandardEditor",
-                    "Could not save {name}: the file was not loaded.",
-                ).format(name=os.path.basename(self.file_path)),
-            )
-            return False
-
+    def _write_text_to(self, path: str) -> bool:
         text = self.editor.toPlainText()
         try:
             text.encode(self.encoding)
@@ -517,7 +596,7 @@ class EditorWidget(QWidget):
                     "Could not save {name} as {encoding}: {character!r} "
                     "at position {position} cannot be represented.",
                 ).format(
-                    name=os.path.basename(self.file_path),
+                    name=os.path.basename(path),
                     encoding=self.encoding,
                     character=character,
                     position=error.start,
@@ -526,7 +605,7 @@ class EditorWidget(QWidget):
             return False
 
         try:
-            with open(self.file_path, "w", encoding=self.encoding) as handle:
+            with open(path, "w", encoding=self.encoding) as handle:
                 handle.write(text)
         except OSError as error:
             QMessageBox.warning(
@@ -534,11 +613,56 @@ class EditorWidget(QWidget):
                 translation_manager.translate("StandardEditor", "Save Failed"),
                 translation_manager.translate(
                     "StandardEditor", "Could not save {name}: {error}"
-                ).format(
-                    name=os.path.basename(self.file_path), error=error
-                ),
+                ).format(name=os.path.basename(path), error=error),
             )
             return False
+        return True
 
+    def _warn_not_loaded(self, path: str) -> bool:
+        QMessageBox.warning(
+            self,
+            translation_manager.translate("StandardEditor", "Save Failed"),
+            translation_manager.translate(
+                "StandardEditor",
+                "Could not save {name}: the file was not loaded.",
+            ).format(name=os.path.basename(path)),
+        )
+        return False
+
+    def save_file(self):
+        if self.load_failed:
+            return self._warn_not_loaded(self.file_path)
+        if not self._write_text_to(self.file_path):
+            return False
         self.editor.document().setModified(False)
+        return True
+
+    def save_file_as(self, file_path: str = None):
+        """Write the text to ``file_path`` (or ask for one) and adopt the path."""
+        if self.load_failed:
+            return self._warn_not_loaded(file_path or self.file_path)
+
+        if file_path is None:
+            file_path, _selected_filter = QFileDialog.getSaveFileName(
+                self,
+                translation_manager.translate("StandardEditor", "Save As"),
+                self.file_path,
+                translation_manager.translate(
+                    "StandardEditor", "All Files (*)"
+                ),
+            )
+            if not file_path:
+                return False
+
+        file_path = os.path.abspath(file_path)
+        if file_path == self.file_path:
+            return self.save_file()
+        if not self._write_text_to(file_path):
+            return False
+
+        old_path = self.file_path
+        self.file_path = file_path
+        self.highlighter.set_file_path(file_path, self.editor.toPlainText())
+        self.editor.document().setModified(False)
+        self.file_path_changed.emit(old_path, file_path)
         return True

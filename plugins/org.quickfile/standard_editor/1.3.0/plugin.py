@@ -46,11 +46,18 @@ class StandardEditorPlugin(EditorPlugin):
                 sys.path.remove(plugin_dir)
 
         self.open_editors[file_path] = window
-        window.closed.connect(lambda path=file_path: self._forget_editor(path))
+        window.closed.connect(lambda w=window: self._forget_editor(w))
+        window.file_path_changed.connect(self._rename_editor)
         window.show()
         return window
 
-    def _forget_editor(self, file_path: str):
-        window = self.open_editors.pop(file_path, None)
+    def _rename_editor(self, old_path: str, new_path: str):
+        window = self.open_editors.pop(old_path, None)
         if window is not None:
-            window.deleteLater()
+            self.open_editors[new_path] = window
+
+    def _forget_editor(self, window):
+        for path, existing in list(self.open_editors.items()):
+            if existing is window:
+                del self.open_editors[path]
+        window.deleteLater()
