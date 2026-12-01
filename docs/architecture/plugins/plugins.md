@@ -551,10 +551,16 @@ czyli `QMainWindow` z flagami `WindowMinMaxButtonsHint` i
   przetłumaczony komunikat i otwiera edytor w trybie tylko do odczytu.
 * **Wyszukiwanie i zamiana**: `Ctrl+F` oraz przycisk na pasku narzędzi otwierają
   niemodalny panel `FindReplaceDialog` z polami `Find:` i `Replace with:`,
-  opcją `Match case` oraz przyciskami `Find Next`, `Replace`, `Replace All` i
-  `Close`. `Ctrl+H` otwiera ten sam panel z fokusem w polu zamiany. Zamiana
-  działa na `QTextDocument`, więc obejmuje cały dokument, a nie tylko widoczny
-  fragment.
+  opcjami `Match case`, `Whole words`, `Regular expression` i `In selection`
+  oraz przyciskami `Find Next`, `Replace`, `Replace All` i `Close`. `Ctrl+H`
+  otwiera ten sam panel z fokusem w polu zamiany. Zamiana działa na
+  `QTextDocument`, więc obejmuje cały dokument, a nie tylko widoczny fragment.
+  `Regular expression` korzysta z `QRegularExpression` (Qt6 nie ma już flagi
+  `FindRegularExpression`); nieprawidłowy wzorzec pokazuje komunikat zamiast
+  wyniku. `In selection` ogranicza wyszukiwanie i zamianę do zaznaczenia
+  uchwyconego przy pierwszym wyszukiwaniu; bez zaznaczenia działa na całym
+  dokumencie. Tekst zamiany jest wstawiany dosłownie, bez rozwijania grup
+  przechwytujących.
 * **Zapisz jako**: `Ctrl+Shift+S` lub akcja `Save As...` zapisuje tekst pod
   nową ścieżką (z zachowaniem aktualnego kodowania), przyjmuje ją jako nową
   ścieżkę dokumentu, aktualizuje tytuł okna oraz wpis w rejestrze otwartych

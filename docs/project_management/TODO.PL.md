@@ -109,10 +109,8 @@
         - Pasek narzędzi z podstawowymi akcjami (Zapisz, Cofnij/Ponów, Wytnij/Kopiuj/Wklej).
         - Podstawowe wyszukiwanie tekstu (`Ctrl+F`) i znajdowanie następnego (`F3`).
         - Obsługę kodowań znaków: wykrywanie BOM/UTF-8/kodowania systemowego/Windows-1250/Windows-1252/ISO-8859-2/Latin-1, wybór kodowania wyświetlania oraz konwersję dokumentu z ostrzeżeniem o znakach niereprezentowalnych.
-        - Panel `Find and Replace` (`Ctrl+F` / `Ctrl+H`) z opcjami `Find Next`, `Replace`, `Replace All` i `Match case`.
+        - Panel `Find and Replace` (`Ctrl+F` / `Ctrl+H`) z opcjami `Find Next`, `Replace`, `Replace All`, `Match case`, `Whole words`, `Regular expression` i `In selection`.
         - `Save As...` (`Ctrl+Shift+S`) z przejęciem nowej ścieżki, aktualizacją tytułu okna i rejestru edytorów.
-    - **Do zrobienia w przyszłości**:
-        - [ ] Dalsze rozszerzanie panelu wyszukiwania (np. wyrażenia regularne, zakres zaznaczenia).
 
 - [x] **Feature: Zaawansowany wbudowany podgląd plików (F3)**:
     - Znacząco rozbudowano plugin `standard_viewer`, dodając obsługę:

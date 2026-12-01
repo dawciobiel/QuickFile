@@ -597,3 +597,281 @@ def test_save_as_to_an_unknown_extension_does_not_warn(
     assert all(record.levelno < logging.WARNING for record in lexer_records)
 
     window.close()
+
+
+def _select_range(window, start, end):
+    cursor = window.editor_widget.editor.textCursor()
+    cursor.setPosition(start)
+    cursor.setPosition(end, QTextCursor.MoveMode.KeepAnchor)
+    window.editor_widget.editor.setTextCursor(cursor)
+
+
+def test_whole_word_search_ignores_partial_matches(
+    editor_modules, theme_manager, tmp_path, qapp
+):
+    plugin_module, _editor_window = editor_modules
+    path = tmp_path / "note.txt"
+    path.write_text("cat concatenate cat", encoding="utf-8")
+
+    _plugin, window = _open_editor(plugin_module, path, theme_manager)
+    qapp.processEvents()
+
+    count = window.editor_widget.replace_all("cat", "dog", whole_words=True)
+
+    assert count == 2
+    assert window.editor_widget.editor.toPlainText() == "dog concatenate dog"
+
+    _close_without_prompt(window)
+
+
+def test_find_next_with_whole_words_skips_partial_matches(
+    editor_modules, theme_manager, tmp_path, qapp
+):
+    plugin_module, _editor_window = editor_modules
+    path = tmp_path / "note.txt"
+    path.write_text("concatenate cat", encoding="utf-8")
+
+    _plugin, window = _open_editor(plugin_module, path, theme_manager)
+    qapp.processEvents()
+
+    assert window.editor_widget.find_next("cat", whole_words=True) is True
+    assert window.editor_widget.editor.textCursor().selectedText() == "cat"
+
+    _close_without_prompt(window)
+
+
+def test_regular_expression_search_selects_the_match(
+    editor_modules, theme_manager, tmp_path, qapp
+):
+    plugin_module, _editor_window = editor_modules
+    path = tmp_path / "note.txt"
+    path.write_text("abc123", encoding="utf-8")
+
+    _plugin, window = _open_editor(plugin_module, path, theme_manager)
+    qapp.processEvents()
+
+    assert window.editor_widget.find_next(r"\d+", regex=True) is True
+    assert window.editor_widget.editor.textCursor().selectedText() == "123"
+
+    _close_without_prompt(window)
+
+
+def test_replace_all_with_regular_expression(
+    editor_modules, theme_manager, tmp_path, qapp
+):
+    plugin_module, _editor_window = editor_modules
+    path = tmp_path / "note.txt"
+    path.write_text("a1 b2 c3", encoding="utf-8")
+
+    _plugin, window = _open_editor(plugin_module, path, theme_manager)
+    qapp.processEvents()
+
+    count = window.editor_widget.replace_all(r"\d", "x", regex=True)
+
+    assert count == 3
+    assert window.editor_widget.editor.toPlainText() == "ax bx cx"
+
+    _close_without_prompt(window)
+
+
+def test_replace_all_with_an_empty_regex_match_terminates(
+    editor_modules, theme_manager, tmp_path, qapp
+):
+    plugin_module, _editor_window = editor_modules
+    path = tmp_path / "note.txt"
+    path.write_text("a\nb", encoding="utf-8")
+
+    _plugin, window = _open_editor(plugin_module, path, theme_manager)
+    qapp.processEvents()
+
+    count = window.editor_widget.replace_all("^", "-", regex=True)
+
+    assert count == 2
+    assert window.editor_widget.editor.toPlainText() == "-a\n-b"
+
+    _close_without_prompt(window)
+
+
+def test_find_next_is_limited_to_the_selection(
+    editor_modules, theme_manager, tmp_path, qapp
+):
+    plugin_module, _editor_window = editor_modules
+    path = tmp_path / "note.txt"
+    path.write_text("one two one two one", encoding="utf-8")
+
+    _plugin, window = _open_editor(plugin_module, path, theme_manager)
+    qapp.processEvents()
+    _select_range(window, 4, 15)
+
+    for _ in range(2):
+        assert (
+            window.editor_widget.find_next("one", in_selection=True) is True
+        )
+        cursor = window.editor_widget.editor.textCursor()
+        assert cursor.selectedText() == "one"
+        assert 4 <= cursor.selectionStart()
+        assert cursor.selectionEnd() <= 15
+
+    _close_without_prompt(window)
+
+
+def test_selection_scope_without_a_selection_searches_the_document(
+    editor_modules, theme_manager, tmp_path, qapp
+):
+    plugin_module, _editor_window = editor_modules
+    path = tmp_path / "note.txt"
+    path.write_text("one two one", encoding="utf-8")
+
+    _plugin, window = _open_editor(plugin_module, path, theme_manager)
+    qapp.processEvents()
+    cursor = window.editor_widget.editor.textCursor()
+    cursor.setPosition(0)
+    window.editor_widget.editor.setTextCursor(cursor)
+
+    assert window.editor_widget.find_next("one", in_selection=True) is True
+    assert window.editor_widget.editor.textCursor().selectedText() == "one"
+
+    _close_without_prompt(window)
+
+
+def test_replace_all_is_limited_to_the_selection(
+    editor_modules, theme_manager, tmp_path, qapp
+):
+    plugin_module, _editor_window = editor_modules
+    path = tmp_path / "note.txt"
+    path.write_text("one two one two one", encoding="utf-8")
+
+    _plugin, window = _open_editor(plugin_module, path, theme_manager)
+    qapp.processEvents()
+    _select_range(window, 4, 15)
+
+    count = window.editor_widget.replace_all("two", "X", in_selection=True)
+
+    assert count == 2
+    assert window.editor_widget.editor.toPlainText() == "one X one X one"
+
+    _close_without_prompt(window)
+
+
+def test_reset_search_range_recaptures_the_current_selection(
+    editor_modules, theme_manager, tmp_path, qapp
+):
+    plugin_module, _editor_window = editor_modules
+    path = tmp_path / "note.txt"
+    path.write_text("one two one two one", encoding="utf-8")
+
+    _plugin, window = _open_editor(plugin_module, path, theme_manager)
+    qapp.processEvents()
+    _select_range(window, 0, 7)
+    assert window.editor_widget.find_next("one", in_selection=True) is True
+    assert window.editor_widget.editor.textCursor().selectionStart() == 0
+
+    window.editor_widget.reset_search_range()
+    _select_range(window, 8, 19)
+    assert window.editor_widget.find_next("one", in_selection=True) is True
+    assert window.editor_widget.editor.textCursor().selectionStart() == 8
+
+    _close_without_prompt(window)
+
+
+def test_find_replace_dialog_exposes_advanced_options(
+    editor_modules, theme_manager, tmp_path, qapp
+):
+    plugin_module, _editor_window = editor_modules
+    path = tmp_path / "note.txt"
+    path.write_text("content", encoding="utf-8")
+
+    _plugin, window = _open_editor(plugin_module, path, theme_manager)
+    qapp.processEvents()
+
+    window.editor_widget.show_find_replace_dialog()
+    dialog = window.editor_widget._find_replace_dialog
+    try:
+        assert dialog.whole_words_checkbox.isChecked() is False
+        assert dialog.regex_checkbox.isChecked() is False
+        assert dialog.selection_checkbox.isChecked() is False
+    finally:
+        dialog.close()
+
+    _close_without_prompt(window)
+
+
+def test_find_replace_dialog_reports_an_invalid_regular_expression(
+    editor_modules, theme_manager, tmp_path, qapp
+):
+    plugin_module, _editor_window = editor_modules
+    path = tmp_path / "note.txt"
+    path.write_text("content", encoding="utf-8")
+
+    _plugin, window = _open_editor(plugin_module, path, theme_manager)
+    qapp.processEvents()
+
+    window.editor_widget.show_find_replace_dialog()
+    dialog = window.editor_widget._find_replace_dialog
+    try:
+        dialog.find_edit.setText("(")
+        dialog.regex_checkbox.setChecked(True)
+
+        assert dialog.find_next() is False
+        assert "Invalid regular expression." in dialog.status_label.text()
+    finally:
+        dialog.close()
+
+    _close_without_prompt(window)
+
+
+def test_find_replace_dialog_replaces_whole_words(
+    editor_modules, theme_manager, tmp_path, qapp
+):
+    plugin_module, _editor_window = editor_modules
+    path = tmp_path / "note.txt"
+    path.write_text("cat concatenate cat", encoding="utf-8")
+
+    _plugin, window = _open_editor(plugin_module, path, theme_manager)
+    qapp.processEvents()
+
+    window.editor_widget.show_find_replace_dialog()
+    dialog = window.editor_widget._find_replace_dialog
+    try:
+        dialog.find_edit.setText("cat")
+        dialog.replace_edit.setText("dog")
+        dialog.whole_words_checkbox.setChecked(True)
+
+        assert dialog.replace_all() == 2
+        assert (
+            window.editor_widget.editor.toPlainText()
+            == "dog concatenate dog"
+        )
+    finally:
+        dialog.close()
+
+    _close_without_prompt(window)
+
+
+def test_find_replace_dialog_replaces_only_in_the_selection(
+    editor_modules, theme_manager, tmp_path, qapp
+):
+    plugin_module, _editor_window = editor_modules
+    path = tmp_path / "note.txt"
+    path.write_text("one two one two one", encoding="utf-8")
+
+    _plugin, window = _open_editor(plugin_module, path, theme_manager)
+    qapp.processEvents()
+    _select_range(window, 4, 15)
+
+    window.editor_widget.show_find_replace_dialog()
+    dialog = window.editor_widget._find_replace_dialog
+    try:
+        dialog.find_edit.setText("two")
+        dialog.replace_edit.setText("X")
+        dialog.selection_checkbox.setChecked(True)
+
+        assert dialog.replace_all() == 2
+        assert (
+            window.editor_widget.editor.toPlainText()
+            == "one X one X one"
+        )
+    finally:
+        dialog.close()
+
+    _close_without_prompt(window)
