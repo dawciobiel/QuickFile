@@ -121,6 +121,7 @@
         - **Kodu Źródłowego**: Kolorowanie składni dla wielu języków programowania przy użyciu `Pygments`.
     - Zaimplementowano dynamiczne dopasowanie tła podglądu kodu do motywu aplikacji (jasny/ciemny).
     - Dodano możliwość przełączania między widokiem sformatowanym a surowym tekstem.
+    - Dodano zamykanie okna podglądu klawiszem `Esc`.
     - Zintegrowano podgląd z oknem "Właściwości" i poprawiono błędy związane z fokusem okna.
 
 - [x] **Refactor: System skrótów klawiszowych**:

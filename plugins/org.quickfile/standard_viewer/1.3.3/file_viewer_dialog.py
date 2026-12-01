@@ -530,6 +530,15 @@ class FileViewerWindow(QMainWindow):
     def highlight_current_line(self):
         pass
 
+    def keyPressEvent(self, event):
+        if event.key() == Qt.Key.Key_Escape:
+            # Esc closes the viewer, like a modal dialog, even when the focus
+            # is inside the text area or the Markdown/Code browser.
+            self.close()
+            event.accept()
+            return
+        super().keyPressEvent(event)
+
     def closeEvent(self, event):
         self.closed.emit()
         super().closeEvent(event)
