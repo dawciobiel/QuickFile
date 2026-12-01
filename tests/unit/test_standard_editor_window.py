@@ -517,3 +517,33 @@ def test_find_replace_dialog_replaces_all_and_reports_the_count(
         dialog.close()
 
     _close_without_prompt(window)
+
+
+def test_save_as_toolbar_action_opens_the_file_dialog(
+    editor_modules, theme_manager, tmp_path, qapp, mocker
+):
+    from app.translation_manager import translation_manager
+
+    plugin_module, _editor_window = editor_modules
+    path = tmp_path / "note.txt"
+    path.write_text("original", encoding="utf-8")
+    new_path = tmp_path / "toolbar.txt"
+    mocker.patch(
+        "PyQt6.QtWidgets.QFileDialog.getSaveFileName",
+        return_value=(str(new_path), ""),
+    )
+
+    _plugin, window = _open_editor(plugin_module, path, theme_manager)
+    qapp.processEvents()
+
+    action = next(
+        action
+        for action in window.editor_widget.toolbar.actions()
+        if action.text()
+        == translation_manager.translate("StandardEditor", "Save As...")
+    )
+    action.trigger()
+
+    assert new_path.read_text(encoding="utf-8") == "original"
+
+    window.close()
