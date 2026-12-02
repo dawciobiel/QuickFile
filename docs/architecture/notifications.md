@@ -36,10 +36,32 @@ Błędy blokujące (`show_blocking_error`) nadal otwierają modalny
 `QMessageBox.critical` i nie wysyłają powiadomienia systemowego — użytkownik
 musi potwierdzić błąd.
 
+## Kiedy powstają powiadomienia
+
+`MainWindow.on_task_finished` jest podłączony do
+`TaskQueueManager.task_finished`, więc powiadomienie powstaje po każdym
+zakończonym zadaniu, także anulowanym lub błędnym:
+
+* `FINISHED` → `show_success` („Task '{task}' completed.”),
+* `CANCELLED` → `show_info` („Task '{task}' cancelled.”),
+* `ERROR` → `show_error` z treścią `task.details`, bez blokującego okna.
+
+Każdy typ zadania ma własną opcję `notify_on_<type>` w
+**Ustawienia → Notifications** (np. `notify_on_copy`). Gdy opcja jest
+wyłączona, żadne powiadomienie dla tego typu nie jest tworzone — ani dymek,
+ani powiadomienie systemowe. Opcje domyślnie są włączone.
+
+Błąd zadania jest teraz powiadomieniem nieblokującym; szczegóły pozostają
+widoczne w panelu kolejki zadań. `show_blocking_error` nadal obsługuje błędy
+walidacji i inne sytuacje wymagające potwierdzenia.
+
 ## Testy
 
 `tests/unit/test_notification_manager.py` sprawdza wybór kanału, mapowanie
 ikon, fallback przy braku zasobnika, działanie bez okna głównego, tworzenie
 ikony tylko raz oraz to, że błędy blokujące nadal używają okna modalnego.
+`tests/unit/test_task_notifications.py` sprawdza powiadomienia po zakończeniu
+zadania dla statusów sukcesu, błędu i anulowania oraz respektowanie opcji
+`notify_on_<type>`.
 `tests/unit/test_settings_dialog_layout.py` sprawdza zapis i odczyt opcji
 w oknie ustawień.

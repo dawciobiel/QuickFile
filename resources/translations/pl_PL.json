@@ -781,6 +781,8 @@
     "SummaryPanel.Summary": "Podsumowanie",
     "ChangeOwnerDialog.Error: {error}": "Błąd: {error}",
     "MainWindow.Task Error": "Błąd zadania",
+    "MainWindow.Task '{task}' completed.": "Zadanie „{task}” zakończone.",
+    "MainWindow.Task '{task}' cancelled.": "Zadanie „{task}” anulowane.",
     "MainWindow.Task '{task}' failed: {details}": "Zadanie „{task}” nie powiodło się: {details}",
     "ApplicationLogicHandler.Failed to execute command: {error}": "Nie udało się wykonać polecenia: {error}",
     "ApplicationLogicHandler.Failed to open file: {error}": "Nie udało się otworzyć pliku: {error}",

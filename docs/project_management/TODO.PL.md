@@ -82,6 +82,7 @@
     - Dodano powiadomienia dźwiękowe dla statusów zadań (sukces, błąd, anulowanie) oraz dla blokujących okien dialogowych z błędami.
     - Dodano możliwość włączenia/wyłączenia powiadomień dźwiękowych w ustawieniach.
     - Dodano opcjonalne natywne powiadomienia systemowe przez `QSystemTrayIcon.showMessage`, z automatycznym fallbackiem do dymków w aplikacji; opcja `system_notifications_enabled` w Ustawieniach. Specyfikacja: `docs/architecture/notifications.md`.
+    - Powiadomienia są tworzone po każdym zakończonym zadaniu (`task_finished`) dla statusów sukcesu, błędu i anulowania, z respektowaniem opcji `notify_on_<typ zadania>`.
 
 - [x] **Testowanie (E2E)**:
     - Stworzono solidny fundament pod testy End-to-End przy użyciu `pytest-qt`.
