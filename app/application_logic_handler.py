@@ -4,20 +4,31 @@ import logging
 import os
 import subprocess
 import platform
+import time
 
-from PyQt6.QtCore import QObject
+from PyQt6.QtCore import QObject, QTimer
 from PyQt6.QtWidgets import QMessageBox
 
 from app.admin_relaunch import (
+    RELAUNCH_ACK_ARGUMENT,
     AdminRelaunchError,
+    create_ack_path,
     is_elevated,
     launch_with_privileges,
+    read_ack_pid,
+    read_log_tail,
+    uses_startup_ack,
 )
 from app.task_queue_manager import Task, TaskType, TaskStatus
 from app.translation_manager import translation_manager
 from app.file_association_manager import FileAction
 from utils.dialogs import show_error_message, show_info_message
 from utils.select_dialog import SelectDialog
+
+
+RELAUNCH_ACK_TIMEOUT_SECONDS = 120
+RELAUNCH_POLL_INTERVAL_MS = 250
+RELAUNCH_LOG_PATH = os.path.join("logs", "relaunch.log")
 
 
 def handle_error(func):
@@ -284,7 +295,8 @@ class ApplicationLogicHandler(QObject):
                 "ApplicationLogicHandler",
                 "Relaunch QuickFile with administrator rights?\n\n"
                 "The current window will close and QuickFile will start again "
-                "with elevated privileges.",
+                "with elevated privileges. Your system will ask for "
+                "authorization.",
             ),
             QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
             QMessageBox.StandardButton.No,
@@ -296,8 +308,14 @@ class ApplicationLogicHandler(QObject):
         if callable(persist_state):
             persist_state()
 
+        ack_path = create_ack_path() if uses_startup_ack() else None
         try:
-            launch_with_privileges()
+            process = launch_with_privileges(
+                extra_args=(
+                    [f"{RELAUNCH_ACK_ARGUMENT}{ack_path}"] if ack_path else []
+                ),
+                log_path=RELAUNCH_LOG_PATH,
+            )
         except AdminRelaunchError as error:
             show_error_message(
                 self.main_window.notification_manager,
@@ -306,7 +324,82 @@ class ApplicationLogicHandler(QObject):
             )
             return
 
-        self.main_window.close()
+        if process is None or ack_path is None:
+            self.main_window.close()
+            return
+
+        self.main_window.statusBar().showMessage(
+            translation_manager.translate(
+                "ApplicationLogicHandler",
+                "Waiting for administrator authorization...",
+            )
+        )
+        deadline = time.monotonic() + RELAUNCH_ACK_TIMEOUT_SECONDS
+        QTimer.singleShot(
+            RELAUNCH_POLL_INTERVAL_MS,
+            lambda: self._poll_relaunch(process, ack_path, deadline),
+        )
+
+    def _poll_relaunch(self, process, ack_path, deadline):
+        """Close only after the elevated instance reports a working window."""
+        # A complete acknowledgement contains a pid; an empty or partially
+        # written file means the elevated process is still starting.
+        if read_ack_pid(ack_path) is not None:
+            self._remove_ack(ack_path)
+            self.main_window.close()
+            return
+
+        exit_code = process.poll()
+        if exit_code is not None:
+            self._remove_ack(ack_path)
+            self._report_relaunch_exit(exit_code)
+            return
+
+        if time.monotonic() >= deadline:
+            self._remove_ack(ack_path)
+            process.terminate()
+            self.main_window.statusBar().clearMessage()
+            show_error_message(
+                self.main_window.notification_manager,
+                translation_manager.translate("Global", "Error"),
+                translation_manager.translate(
+                    "ApplicationLogicHandler",
+                    "Timed out waiting for the elevated QuickFile to start.",
+                ),
+            )
+            return
+
+        QTimer.singleShot(
+            RELAUNCH_POLL_INTERVAL_MS,
+            lambda: self._poll_relaunch(process, ack_path, deadline),
+        )
+
+    def _report_relaunch_exit(self, exit_code):
+        self.main_window.statusBar().clearMessage()
+        if exit_code in (126, 127):
+            message = translation_manager.translate(
+                "ApplicationLogicHandler",
+                "Administrator authorization was cancelled or denied.",
+            )
+        else:
+            message = translation_manager.translate(
+                "ApplicationLogicHandler",
+                "The elevated QuickFile did not start (exit code {code}).",
+            ).format(code=exit_code)
+            details = read_log_tail(RELAUNCH_LOG_PATH)
+            if details:
+                message = f"{message}\n\n{details}"
+        show_error_message(
+            self.main_window.notification_manager,
+            translation_manager.translate("Global", "Error"),
+            message,
+        )
+
+    def _remove_ack(self, ack_path):
+        try:
+            os.remove(ack_path)
+        except OSError:
+            pass
 
     def _admin_relaunch_error_message(self, error):
         if error.reason == "pkexec-not-found":

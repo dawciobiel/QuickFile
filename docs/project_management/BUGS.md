@@ -23,6 +23,17 @@
 
 ## Fixed
 
+### Admin relaunch (2026-12-02)
+
+- **The window closed even when the elevated instance never started**: the
+  relaunch action closed QuickFile right after `Popen` returned, but `pkexec`
+  can still be cancelled or the new process can crash before Qt starts. The
+  elevated instance now writes a `--relaunch-ack` file after showing its
+  window; the original instance waits for it and reports a cancelled
+  authorization, a crash (with the tail of `logs/relaunch.log`) or a timeout
+  instead of closing. Covered by `tests/unit/test_admin_relaunch.py` and
+  `tests/unit/test_application_logic_handler.py`.
+
 ### Viewer (2026-12-01)
 
 - **View modes were locked to the file extension**: `FileViewerWindow._load_file`

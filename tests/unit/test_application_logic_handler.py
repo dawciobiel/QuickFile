@@ -202,23 +202,137 @@ def test_relaunch_as_admin_does_nothing_when_the_user_declines(
     app_logic_handler.main_window.close.assert_not_called()
 
 
-def test_relaunch_as_admin_saves_state_launches_and_closes(
-    app_logic_handler, mocker
-):
+class _FakeRelaunchProcess:
+    def __init__(self, pid=4321, exit_code=None):
+        self.pid = pid
+        self.exit_code = exit_code
+        self.terminated = False
+
+    def poll(self):
+        return self.exit_code
+
+    def terminate(self):
+        self.terminated = True
+
+
+def _relaunch_once(app_logic_handler, mocker, process):
+    """Run the action and return the captured timer callbacks and launch mock."""
     from PyQt6.QtWidgets import QMessageBox
 
     mocker.patch("app.application_logic_handler.is_elevated", return_value=False)
-    question = mocker.patch(
+    mocker.patch(
         "app.application_logic_handler.QMessageBox.question",
         return_value=QMessageBox.StandardButton.Yes,
     )
-    launch = mocker.patch("app.application_logic_handler.launch_with_privileges")
+    callbacks = []
+    mocker.patch(
+        "app.application_logic_handler.QTimer.singleShot",
+        side_effect=lambda interval, callback: callbacks.append(callback),
+    )
+    launch = mocker.patch(
+        "app.application_logic_handler.launch_with_privileges",
+        return_value=process,
+    )
 
     app_logic_handler.relaunch_as_admin()
 
-    question.assert_called_once()
+    return callbacks, launch
+
+
+def _ack_path_from(launch):
+    from app.admin_relaunch import RELAUNCH_ACK_ARGUMENT
+
+    extra = launch.call_args.kwargs["extra_args"]
+    return extra[0][len(RELAUNCH_ACK_ARGUMENT) :]
+
+
+def test_relaunch_as_admin_closes_after_the_elevated_instance_acknowledges(
+    app_logic_handler, mocker
+):
+    import os
+
+    process = _FakeRelaunchProcess()
+    callbacks, launch = _relaunch_once(app_logic_handler, mocker, process)
+
     app_logic_handler.main_window.persist_session_state.assert_called_once()
-    launch.assert_called_once_with()
+    app_logic_handler.main_window.close.assert_not_called()
+    ack_path = _ack_path_from(launch)
+
+    with open(ack_path, "w", encoding="ascii") as stream:
+        stream.write(str(process.pid))
+    callbacks[0]()
+
+    app_logic_handler.main_window.close.assert_called_once_with()
+    assert os.path.exists(ack_path) is False
+
+
+def test_relaunch_as_admin_reports_cancelled_authorization(
+    app_logic_handler, mocker
+):
+    error = mocker.patch("app.application_logic_handler.show_error_message")
+    process = _FakeRelaunchProcess(exit_code=126)
+    callbacks, _launch = _relaunch_once(app_logic_handler, mocker, process)
+
+    callbacks[0]()
+
+    assert error.call_args.args[2] == (
+        "Administrator authorization was cancelled or denied."
+    )
+    app_logic_handler.main_window.close.assert_not_called()
+
+
+def test_relaunch_as_admin_reports_a_crashed_instance_with_its_log(
+    app_logic_handler, mocker, tmp_path
+):
+    log_path = tmp_path / "relaunch.log"
+    log_path.write_text(
+        "qt.qpa.plugin: could not load the Qt platform plugin",
+        encoding="utf-8",
+    )
+    mocker.patch(
+        "app.application_logic_handler.RELAUNCH_LOG_PATH", str(log_path)
+    )
+    error = mocker.patch("app.application_logic_handler.show_error_message")
+    process = _FakeRelaunchProcess(exit_code=1)
+    callbacks, _launch = _relaunch_once(app_logic_handler, mocker, process)
+
+    callbacks[0]()
+
+    message = error.call_args.args[2]
+    assert "exit code 1" in message
+    assert "could not load the Qt platform plugin" in message
+    app_logic_handler.main_window.close.assert_not_called()
+
+
+def test_relaunch_as_admin_terminates_a_launcher_that_never_answers(
+    app_logic_handler, mocker
+):
+    error = mocker.patch("app.application_logic_handler.show_error_message")
+    mocker.patch(
+        "app.application_logic_handler.time.monotonic",
+        side_effect=[0, 10_000],
+    )
+    process = _FakeRelaunchProcess()
+    callbacks, _launch = _relaunch_once(app_logic_handler, mocker, process)
+
+    callbacks[0]()
+
+    assert process.terminated is True
+    assert error.call_args.args[2] == (
+        "Timed out waiting for the elevated QuickFile to start."
+    )
+    app_logic_handler.main_window.close.assert_not_called()
+
+
+def test_relaunch_as_admin_closes_immediately_when_no_ack_is_possible(
+    app_logic_handler, mocker
+):
+    mocker.patch("app.application_logic_handler.uses_startup_ack", return_value=False)
+    timer = mocker.patch("app.application_logic_handler.QTimer.singleShot")
+    _callbacks, launch = _relaunch_once(app_logic_handler, mocker, None)
+
+    timer.assert_not_called()
+    assert launch.call_args.kwargs["extra_args"] == []
     app_logic_handler.main_window.close.assert_called_once_with()
 
 
