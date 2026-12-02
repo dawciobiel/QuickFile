@@ -19,6 +19,8 @@ import shlex
 import shutil
 import subprocess
 import sys
+import tempfile
+import time
 
 # pkexec clears the environment. Without these variables the elevated
 # instance cannot reach the user's display server or D-Bus session.
@@ -29,9 +31,18 @@ SESSION_ENVIRONMENT = (
     "DBUS_SESSION_BUS_ADDRESS",
     "XDG_RUNTIME_DIR",
     "QT_QPA_PLATFORM",
+    # The elevated instance must resolve the same acknowledgement directory.
+    "TMPDIR",
 )
 
 WINDOWS_SHELL_SUCCESS_MINIMUM = 32
+
+# The elevated instance writes this file after its window is shown. The
+# original instance waits for it instead of closing blindly: pkexec can be
+# cancelled or the elevated process can crash before Qt starts.
+RELAUNCH_ACK_ARGUMENT = "--relaunch-ack="
+RELAUNCH_ACK_PREFIX = "quickfile-relaunch-"
+RELAUNCH_ACK_SUFFIX = ".ack"
 
 
 class AdminRelaunchError(Exception):
@@ -95,6 +106,81 @@ def windows_arguments(args):
     return subprocess.list2cmdline(args)
 
 
+def create_ack_path(pid=None):
+    """Return a unique acknowledgement file in the system temporary dir."""
+    pid = os.getpid() if pid is None else pid
+    name = f"{RELAUNCH_ACK_PREFIX}{pid}-{time.time_ns()}{RELAUNCH_ACK_SUFFIX}"
+    return os.path.join(tempfile.gettempdir(), name)
+
+
+def is_valid_ack_path(path):
+    """Only accept the file names ``create_ack_path`` produces.
+
+    The elevated instance must never be talked into truncating an arbitrary
+    file through the ``--relaunch-ack`` argument.
+    """
+    if not path or not os.path.isabs(path):
+        return False
+    if os.path.dirname(path) != tempfile.gettempdir():
+        return False
+    name = os.path.basename(path)
+    return name.startswith(RELAUNCH_ACK_PREFIX) and name.endswith(
+        RELAUNCH_ACK_SUFFIX
+    )
+
+
+def extract_ack_path(argv):
+    """Split ``--relaunch-ack=...`` from the command line."""
+    ack_path = None
+    remaining = []
+    for argument in argv:
+        if argument.startswith(RELAUNCH_ACK_ARGUMENT):
+            ack_path = argument[len(RELAUNCH_ACK_ARGUMENT) :]
+        else:
+            remaining.append(argument)
+    return ack_path, remaining
+
+
+def write_ack(path, pid=None):
+    """Acknowledge a successful start; never overwrite an existing file."""
+    if not is_valid_ack_path(path):
+        return False
+    pid = os.getpid() if pid is None else pid
+    try:
+        handle = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        with os.fdopen(handle, "w") as stream:
+            stream.write(str(pid))
+        return True
+    except OSError:
+        return False
+
+
+def read_ack_pid(path):
+    """Return the pid stored in an acknowledgement file, or ``None``."""
+    try:
+        with open(path, encoding="ascii") as stream:
+            return int(stream.read().strip())
+    except (OSError, ValueError):
+        return None
+
+
+def read_log_tail(path, limit=4000):
+    """Return the end of a relaunch log for the error dialog."""
+    if not path:
+        return ""
+    try:
+        with open(path, encoding="utf-8", errors="replace") as stream:
+            text = stream.read()
+    except OSError:
+        return ""
+    return text[-limit:].strip()
+
+
+def uses_startup_ack(platform_name=None):
+    """ShellExecuteW gives no process handle, so Windows cannot be monitored."""
+    return (platform_name or platform.system()) != "Windows"
+
+
 def is_elevated(platform_name=None, geteuid=None, is_user_admin=None):
     """Return ``True`` when the current process already has admin rights."""
     platform_name = platform_name or platform.system()
@@ -119,14 +205,21 @@ def launch_with_privileges(
     environment=None,
     platform_name=None,
     frozen=None,
+    extra_args=(),
+    log_path=None,
     popen=subprocess.Popen,
     which=shutil.which,
     shell_execute=None,
 ):
     """Start a second QuickFile instance with administrator rights.
 
-    Returns when the process was spawned. Raises ``AdminRelaunchError`` when
-    the platform is unsupported or the launcher cannot start.
+    Returns the launcher process on platforms that can be monitored, or
+    ``None`` on Windows. Raises ``AdminRelaunchError`` when the platform is
+    unsupported or the launcher cannot start.
+
+    ``log_path`` receives the launcher's stdout and stderr so a failed start
+    can be reported instead of disappearing. ``extra_args`` are appended to
+    the QuickFile command line (the acknowledgement flag).
     """
     argv = list(sys.argv if argv is None else argv)
     executable = executable or sys.executable
@@ -141,6 +234,7 @@ def launch_with_privileges(
         frozen=frozen,
         path_module=ntpath if platform_name == "Windows" else os.path,
     )
+    args = [*args, *extra_args]
 
     if platform_name == "Windows":
         shell_execute = shell_execute or _windows_shell_execute
@@ -149,7 +243,7 @@ def launch_with_privileges(
             raise AdminRelaunchError(
                 "launch-failed", f"ShellExecuteW returned {result}."
             )
-        return
+        return None
 
     if platform_name == "Darwin":
         command = macos_command(program, args)
@@ -164,10 +258,32 @@ def launch_with_privileges(
     else:
         raise AdminRelaunchError("unsupported-platform", platform_name)
 
+    log_handle = _open_log(log_path)
     try:
-        popen(command)
+        if log_handle is None:
+            process = popen(command)
+        else:
+            process = popen(
+                command, stdout=log_handle, stderr=subprocess.STDOUT
+            )
     except OSError as error:
         raise AdminRelaunchError("launch-failed", str(error)) from error
+    finally:
+        if log_handle is not None:
+            log_handle.close()
+    return process
+
+
+def _open_log(log_path):
+    if not log_path:
+        return None
+    try:
+        directory = os.path.dirname(log_path)
+        if directory:
+            os.makedirs(directory, exist_ok=True)
+        return open(log_path, "wb")
+    except OSError:
+        return None
 
 
 def _windows_shell_execute(executable, arguments):

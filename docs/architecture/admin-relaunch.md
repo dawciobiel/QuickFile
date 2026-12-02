@@ -35,7 +35,8 @@ graficzną:
 * `XAUTHORITY`,
 * `DBUS_SESSION_BUS_ADDRESS`,
 * `XDG_RUNTIME_DIR`,
-* `QT_QPA_PLATFORM` (jeśli ustawione).
+* `QT_QPA_PLATFORM` (jeśli ustawione),
+* `TMPDIR` (żeby obie instancje widziały ten sam katalog pliku potwierdzenia).
 
 Puste lub nieobecne zmienne są pomijane. Gdy `pkexec` nie jest zainstalowany,
 użytkownik dostaje komunikat z propozycją instalacji polkit lub ręcznego
@@ -54,12 +55,39 @@ Uruchamiany jest `osascript` z poleceniem
 `do shell script … with administrator privileges`. Ścieżka i argumenty są
 cytowane przez `shlex.join` oraz escapowane dla AppleScript.
 
+## Weryfikacja startu (handshake)
+
+Samo utworzenie procesu nie wystarcza: `pkexec` może zostać anulowany albo
+nowa instancja może się wywalić, zanim Qt w ogóle wystartuje. Dlatego:
+
+1. Bieżąca instancja tworzy unikalną ścieżkę
+   `/tmp/quickfile-relaunch-<pid>-<czas>.ack` i przekazuje ją jako
+   `--relaunch-ack=...`.
+2. Nowa instancja usuwa ten argument z `sys.argv`, a po `window.show()` i
+   aktywowaniu okna zapisuje do pliku swój PID (`O_CREAT | O_EXCL`, tryb
+   `0600`). Ścieżka jest walidowana, żeby podniesiona instancja nie mogła
+   nadpisać dowolnego pliku.
+3. Bieżąca instancja co 250 ms sprawdza plik potwierdzenia i stan procesu
+   (maksymalnie 120 s). Dopiero po odczytaniu poprawnego PID zamyka okno.
+4. Gdy proces zakończy się przed potwierdzeniem, okno zostaje otwarte,
+   a użytkownik dostaje komunikat z kodem wyjścia i końcówką logu
+   `logs/relaunch.log`. Kod 126/127 oznacza anulowaną lub odrzuconą
+   autoryzację.
+5. Po przekroczeniu limitu czasu launcher jest kończony (`terminate()`),
+   żeby nie powstała druga instancja po zamknięciu okna dialogowego.
+
+`launch_with_privileges` przekierowuje stdout i stderr launchera do
+`logs/relaunch.log`, więc błędy `pkexec`, brakujące biblioteki i problemy
+z pluginem platformy Qt są widoczne w komunikacie błędu zamiast ginąć
+w terminalu.
+
 ## Zamknięcie bieżącej instancji
 
-Dopiero po pomyślnym utworzeniu procesu wywoływane jest
-`MainWindow.close()`. Standardowy `closeEvent` ponownie zapisuje stan,
-zatrzymuje pulę wątków i wtyczki. Jeśli uruchomienie się nie powiedzie
-(np. brak `pkexec`, odrzucone UAC), bieżące okno pozostaje otwarte.
+Dopiero po odebraniu potwierdzenia wywoływane jest `MainWindow.close()`.
+Standardowy `closeEvent` ponownie zapisuje stan, zatrzymuje pulę wątków
+i wtyczki. Jeśli uruchomienie się nie powiedzie (brak `pkexec`, odrzucone
+UAC, anulowana autoryzacja, crash nowej instancji), bieżące okno pozostaje
+otwarte.
 
 ## Komunikaty błędów
 
@@ -72,8 +100,11 @@ sam moduł systemowy nie zna języka interfejsu.
 
 * `tests/unit/test_admin_relaunch.py` — budowa polecenia dla Linuksa
   (z zachowaniem zmiennych sesji i bez shella), Windows i macOS, wykrywanie
-  uprawnień, brak `pkexec`, nieobsługiwana platforma i błąd uruchomienia.
+  uprawnień, brak `pkexec`, nieobsługiwana platforma, błąd uruchomienia,
+  przekierowanie logu oraz plik potwierdzenia (walidacja ścieżki, zapis PID,
+  brak nadpisania).
 * `tests/unit/test_application_logic_handler.py` — potwierdzenie akcji,
-  zapis stanu przed startem, zamknięcie okna, blokada przy aktywnych zadaniach,
-  informacja o już podniesionych uprawnieniach i tłumaczone błędy.
+  zapis stanu przed startem, zamknięcie okna dopiero po potwierdzeniu,
+  anulowana autoryzacja, crash z logiem, timeout, blokada przy aktywnych
+  zadaniach, informacja o już podniesionych uprawnieniach i tłumaczone błędy.
 * `tests/unit/test_icon_manager.py` — ikona akcji w menu.

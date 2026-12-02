@@ -8,6 +8,7 @@ import sys
 
 from PyQt6.QtWidgets import QApplication
 
+from app.admin_relaunch import extract_ack_path, write_ack
 from app.background_task_manager import BackgroundTaskManager
 from app.plugin_manager import PluginManager
 from app.task_queue_manager import TaskQueueManager
@@ -45,6 +46,7 @@ def setup_logging():
 
 
 def main():
+    ack_path, sys.argv[:] = extract_ack_path(sys.argv)
     setup_logging()
     logging.info("Application started.")
 
@@ -93,6 +95,11 @@ def main():
         window.show()
         window.raise_()
         window.activateWindow()
+
+        # Tell the instance that launched us with elevated rights that the
+        # new window is actually up. Without this it has to close blindly.
+        if ack_path and not write_ack(ack_path):
+            logging.warning("Could not write relaunch acknowledgement: %s", ack_path)
         
         # Apply theme after the window is shown and the event loop is running
         theme_name = window.settings_manager.get_setting("theme", "dark")
