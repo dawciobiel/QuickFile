@@ -98,6 +98,7 @@ class SettingsDialog(QDialog):
         self.current_insert_selection_font_italic = self.settings_manager.get_setting("insert_selection_font_italic")
         self.current_dynamic_refresh_interval = self.settings_manager.get_setting("dynamic_refresh_interval", 2000)
         self.current_sound_notifications = self.settings_manager.get_setting("sound_notifications_enabled", True)
+        self.current_system_notifications = self.settings_manager.get_setting("system_notifications_enabled", False)
         
         self.selected_insert_selection_text_color = self.current_insert_selection_text_color
         
@@ -147,6 +148,7 @@ class SettingsDialog(QDialog):
         
         # Load notification settings
         self.sound_notifications_checkbox.setChecked(self.current_sound_notifications)
+        self.system_notifications_checkbox.setChecked(self.current_system_notifications)
         for task_type, checkbox in self.notification_checkboxes.items():
             setting_key = f"notify_on_{task_type.name.lower()}"
             checkbox.setChecked(self.settings_manager.get_setting(setting_key, True))
@@ -205,6 +207,10 @@ class SettingsDialog(QDialog):
         # Create sound notification checkbox
         self.sound_notifications_checkbox = QCheckBox(translation_manager.translate("SettingsDialog", "Enable sound notifications"))
         self.notifications_group.layout().addWidget(self.sound_notifications_checkbox)
+
+        # Create system notification checkbox
+        self.system_notifications_checkbox = QCheckBox(translation_manager.translate("SettingsDialog", "Use system notifications"))
+        self.notifications_group.layout().addWidget(self.system_notifications_checkbox)
         
         # Add separator
         line = QFrame()
@@ -284,6 +290,7 @@ class SettingsDialog(QDialog):
             "insert_selection_font_italic": self.insert_font_italic_checkbox.isChecked(),
             "dynamic_refresh_interval": self.refresh_interval_spinbox.value(),
             "sound_notifications_enabled": self.sound_notifications_checkbox.isChecked(),
+            "system_notifications_enabled": self.system_notifications_checkbox.isChecked(),
         }
         
         # Add dynamic notification settings

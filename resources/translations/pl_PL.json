@@ -351,6 +351,7 @@
     "SettingsDialog.Use built-in viewer (F3)": "Używaj wbudowanego podglądu (F3)",
     "SettingsDialog.Use system default admin terminal": "Używaj systemowego terminala administratora",
     "SettingsDialog.Use system default terminal": "Używaj systemowego terminala",
+    "SettingsDialog.Use system notifications": "Używaj powiadomień systemowych",
     "TaskQueuePanel.Actions": "Akcje",
     "TaskQueuePanel.Cancel": "Anuluj",
     "TaskQueuePanel.Clear All": "Wyczyść wszystko",
