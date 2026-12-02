@@ -43,6 +43,9 @@ WINDOWS_SHELL_SUCCESS_MINIMUM = 32
 RELAUNCH_ACK_ARGUMENT = "--relaunch-ack="
 RELAUNCH_ACK_PREFIX = "quickfile-relaunch-"
 RELAUNCH_ACK_SUFFIX = ".ack"
+# The elevated process owns the file and removes it after the launching
+# instance had enough time to read it.
+RELAUNCH_ACK_LIFETIME_MS = 60_000
 
 
 class AdminRelaunchError(Exception):
@@ -147,9 +150,26 @@ def write_ack(path, pid=None):
         return False
     pid = os.getpid() if pid is None else pid
     try:
-        handle = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-        with os.fdopen(handle, "w") as stream:
-            stream.write(str(pid))
+        handle = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o644)
+        try:
+            # The elevated process creates the file as root, while the
+            # original instance runs as the desktop user and must read it.
+            # ``fchmod`` also bypasses a restrictive root umask; Windows has
+            # no such call and does not use the acknowledgement.
+            if hasattr(os, "fchmod"):
+                os.fchmod(handle, 0o644)
+            os.write(handle, str(pid).encode("ascii"))
+        finally:
+            os.close(handle)
+        return True
+    except OSError:
+        return False
+
+
+def remove_ack(path):
+    """Delete an acknowledgement file, ignoring an already removed one."""
+    try:
+        os.remove(path)
         return True
     except OSError:
         return False

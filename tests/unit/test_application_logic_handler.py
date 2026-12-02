@@ -281,6 +281,19 @@ def test_relaunch_as_admin_reports_cancelled_authorization(
     app_logic_handler.main_window.close.assert_not_called()
 
 
+def test_relaunch_as_admin_ignores_a_clean_exit_without_acknowledgement(
+    app_logic_handler, mocker
+):
+    error = mocker.patch("app.application_logic_handler.show_error_message")
+    process = _FakeRelaunchProcess(exit_code=0)
+    callbacks, _launch = _relaunch_once(app_logic_handler, mocker, process)
+
+    callbacks[0]()
+
+    error.assert_not_called()
+    app_logic_handler.main_window.close.assert_not_called()
+
+
 def test_relaunch_as_admin_reports_a_crashed_instance_with_its_log(
     app_logic_handler, mocker, tmp_path
 ):

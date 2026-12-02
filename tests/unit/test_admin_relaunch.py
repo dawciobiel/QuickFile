@@ -290,9 +290,18 @@ def test_ack_path_round_trip(tmp_path, monkeypatch):
 
     assert admin_relaunch.is_valid_ack_path(path)
     assert admin_relaunch.read_ack_pid(path) is None
-    assert admin_relaunch.write_ack(path, pid=1234) is True
+    # The launching user is not root and must be able to read the file even
+    # when root's umask would normally create it as 0600.
+    previous_umask = os.umask(0o077)
+    try:
+        assert admin_relaunch.write_ack(path, pid=1234) is True
+    finally:
+        os.umask(previous_umask)
     assert admin_relaunch.read_ack_pid(path) == 1234
+    assert os.stat(path).st_mode & 0o777 == 0o644
     assert admin_relaunch.write_ack(path, pid=5678) is False
+    assert admin_relaunch.remove_ack(path) is True
+    assert admin_relaunch.remove_ack(path) is False
 
 
 @pytest.mark.parametrize(

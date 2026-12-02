@@ -64,15 +64,19 @@ nowa instancja może się wywalić, zanim Qt w ogóle wystartuje. Dlatego:
    `/tmp/quickfile-relaunch-<pid>-<czas>.ack` i przekazuje ją jako
    `--relaunch-ack=...`.
 2. Nowa instancja usuwa ten argument z `sys.argv`, a po `window.show()` i
-   aktywowaniu okna zapisuje do pliku swój PID (`O_CREAT | O_EXCL`, tryb
-   `0600`). Ścieżka jest walidowana, żeby podniesiona instancja nie mogła
-   nadpisać dowolnego pliku.
+   aktywowaniu okna zapisuje do pliku swój PID (`O_CREAT | O_EXCL`). Plik
+   powstaje jako root, ale ma tryb `0644`, żeby czytająca go zwykła instancja
+   miała dostęp. Ścieżka jest walidowana, żeby podniesiona instancja nie
+   mogła nadpisać dowolnego pliku. Po 60 s właściciel usuwa potwierdzenie;
+   dzięki temu w `/tmp` nie zostają stare pliki, nawet jeśli zwykła instancja
+   nie mogła ich skasować (sticky bit nie pozwala jej usuwać plików roota).
 3. Bieżąca instancja co 250 ms sprawdza plik potwierdzenia i stan procesu
    (maksymalnie 120 s). Dopiero po odczytaniu poprawnego PID zamyka okno.
 4. Gdy proces zakończy się przed potwierdzeniem, okno zostaje otwarte,
    a użytkownik dostaje komunikat z kodem wyjścia i końcówką logu
    `logs/relaunch.log`. Kod 126/127 oznacza anulowaną lub odrzuconą
-   autoryzację.
+   autoryzację. Kod `0` bez potwierdzenia oznacza, że podniesiona instancja
+   po prostu została zamknięta — nie jest to błąd i nie pokazuje dialogu.
 5. Po przekroczeniu limitu czasu launcher jest kończony (`terminate()`),
    żeby nie powstała druga instancja po zamknięciu okna dialogowego.
 

@@ -17,6 +17,7 @@ from app.admin_relaunch import (
     launch_with_privileges,
     read_ack_pid,
     read_log_tail,
+    remove_ack,
     uses_startup_ack,
 )
 from app.task_queue_manager import Task, TaskType, TaskStatus
@@ -352,7 +353,11 @@ class ApplicationLogicHandler(QObject):
         exit_code = process.poll()
         if exit_code is not None:
             self._remove_ack(ack_path)
-            self._report_relaunch_exit(exit_code)
+            self.main_window.statusBar().clearMessage()
+            # A clean exit without an acknowledgement means the elevated
+            # instance ran and was closed; it is not a relaunch failure.
+            if exit_code != 0:
+                self._report_relaunch_exit(exit_code)
             return
 
         if time.monotonic() >= deadline:
@@ -375,7 +380,6 @@ class ApplicationLogicHandler(QObject):
         )
 
     def _report_relaunch_exit(self, exit_code):
-        self.main_window.statusBar().clearMessage()
         if exit_code in (126, 127):
             message = translation_manager.translate(
                 "ApplicationLogicHandler",
@@ -396,10 +400,7 @@ class ApplicationLogicHandler(QObject):
         )
 
     def _remove_ack(self, ack_path):
-        try:
-            os.remove(ack_path)
-        except OSError:
-            pass
+        remove_ack(ack_path)
 
     def _admin_relaunch_error_message(self, error):
         if error.reason == "pkexec-not-found":
