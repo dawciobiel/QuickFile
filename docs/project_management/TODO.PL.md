@@ -81,8 +81,7 @@
     - Zaimplementowano system powiadomień wizualnych (dymki/toasty) dla zadań w tle.
     - Dodano powiadomienia dźwiękowe dla statusów zadań (sukces, błąd, anulowanie) oraz dla blokujących okien dialogowych z błędami.
     - Dodano możliwość włączenia/wyłączenia powiadomień dźwiękowych w ustawieniach.
-    - **Do zrobienia w przyszłości**:
-        - [ ] Integracja z natywnym systemem powiadomień systemu operacyjnego (jako opcja).
+    - Dodano opcjonalne natywne powiadomienia systemowe przez `QSystemTrayIcon.showMessage`, z automatycznym fallbackiem do dymków w aplikacji; opcja `system_notifications_enabled` w Ustawieniach. Specyfikacja: `docs/architecture/notifications.md`.
 
 - [x] **Testowanie (E2E)**:
     - Stworzono solidny fundament pod testy End-to-End przy użyciu `pytest-qt`.

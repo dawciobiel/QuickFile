@@ -46,6 +46,7 @@ class SettingsManager:
             "bringToFrontOnStartup": True,
             "theme": "dark",
             "sound_notifications_enabled": True,
+            "system_notifications_enabled": False,
             "plugin_settings": {},
         }
         

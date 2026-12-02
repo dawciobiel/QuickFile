@@ -22,3 +22,24 @@ def test_the_settings_dialog_opens_wide_enough(qapp, tmp_path, monkeypatch):
         assert dialog.category_tree.maximumWidth() == 200
     finally:
         dialog.deleteLater()
+
+
+def test_settings_dialog_exposes_system_notifications(
+    qapp, tmp_path, monkeypatch
+):
+    monkeypatch.setenv("HOME", str(tmp_path))
+    from app.settings_manager import SettingsManager
+    from app.theme_manager import ThemeManager
+    from utils.settings_dialog import SettingsDialog
+
+    settings = SettingsManager()
+    settings.set_setting("system_notifications_enabled", True)
+    dialog = SettingsDialog(None, settings, ThemeManager(settings))
+    try:
+        assert dialog.system_notifications_checkbox.isChecked() is True
+
+        dialog.system_notifications_checkbox.setChecked(False)
+
+        assert dialog.get_settings()["system_notifications_enabled"] is False
+    finally:
+        dialog.deleteLater()

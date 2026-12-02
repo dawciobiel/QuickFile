@@ -6,9 +6,12 @@ import os
 import logging
 from PyQt6.QtCore import QObject
 # from PyQt6.QtMultimedia import QSoundEffect # Temporarily disabled
-from PyQt6.QtWidgets import QApplication, QMessageBox
+from PyQt6.QtWidgets import QApplication, QMessageBox, QSystemTrayIcon
 from ui.notification_popup import NotificationPopup
 from utils.resource_path import get_resource_path
+
+#: How long an operating-system notification stays on screen (milliseconds).
+SYSTEM_NOTIFICATION_TIMEOUT_MS = 5000
 
 class NotificationManager(QObject):
     def __init__(self, parent_window, settings_manager):
@@ -17,6 +20,7 @@ class NotificationManager(QObject):
         self.settings_manager = settings_manager
         self.notifications = []
         self.padding = 10
+        self._system_tray_icon = None
 
         icon_base_path = os.path.join("resources", "icons", "fonts.google.com")
         self.icon_success = get_resource_path(os.path.join(icon_base_path, "library_add_check.svg"))
@@ -35,10 +39,46 @@ class NotificationManager(QObject):
         # return sound_effect
         return None
 
-    def show_notification(self, message, icon_path, sound_effect):
+    def system_notifications_enabled(self):
+        """Whether the user opted in to operating-system notifications."""
+        if not self.settings_manager:
+            return False
+        return bool(
+            self.settings_manager.get_setting(
+                "system_notifications_enabled", False
+            )
+        )
+
+    def _show_system_notification(self, message, icon):
+        if not QSystemTrayIcon.isSystemTrayAvailable():
+            return False
+        app_name = QApplication.applicationName() or "QuickFile"
+        if self._system_tray_icon is None:
+            self._system_tray_icon = QSystemTrayIcon(
+                QApplication.windowIcon(), self
+            )
+            self._system_tray_icon.setToolTip(app_name)
+            self._system_tray_icon.show()
+        self._system_tray_icon.showMessage(
+            app_name, message, icon, SYSTEM_NOTIFICATION_TIMEOUT_MS
+        )
+        return True
+
+    def show_notification(
+        self,
+        message,
+        icon_path,
+        sound_effect,
+        level_icon=QSystemTrayIcon.MessageIcon.Information,
+    ):
         # if self.settings_manager.get_setting("sound_notifications_enabled", True) and sound_effect:
         #     sound_effect.play()
-        
+
+        if self.system_notifications_enabled() and self._show_system_notification(
+            message, level_icon
+        ):
+            return
+
         if not self.parent_window:
             logging.warning("NotificationManager: parent_window is None, cannot show notification.")
             return
@@ -52,13 +92,28 @@ class NotificationManager(QObject):
         popup.show_and_fade()
 
     def show_success(self, message):
-        self.show_notification(message, self.icon_success, self.sound_success)
+        self.show_notification(
+            message,
+            self.icon_success,
+            self.sound_success,
+            QSystemTrayIcon.MessageIcon.Information,
+        )
 
     def show_error(self, message):
-        self.show_notification(message, self.icon_error, self.sound_error)
+        self.show_notification(
+            message,
+            self.icon_error,
+            self.sound_error,
+            QSystemTrayIcon.MessageIcon.Critical,
+        )
 
     def show_info(self, message):
-        self.show_notification(message, self.icon_info, self.sound_info)
+        self.show_notification(
+            message,
+            self.icon_info,
+            self.sound_info,
+            QSystemTrayIcon.MessageIcon.Information,
+        )
 
     def show_blocking_error(self, title, message):
         # if self.settings_manager.get_setting("sound_notifications_enabled", True) and self.sound_error:
