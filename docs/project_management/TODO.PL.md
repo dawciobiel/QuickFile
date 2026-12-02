@@ -50,7 +50,7 @@
 
 - [ ] **Feature**: Pod Windows (i jego systemem plików) czasami może być problem ze zbyt długimi nazwami plików lub zbyt długą ścieżką. Przyjrzeć się temu problemowi i dodać odpowiednią funkcjonalność dla "zachowania nazwy pliku".
 
-- [ ] **Feature: Relaunch with admin rights**: Dodanie akcji pozwalającej na ponowne uruchomienie aplikacji z uprawnieniami administratora.
+- [x] **Feature: Relaunch with admin rights**: Akcja **Plik → Uruchom ponownie jako administrator** (`file.relaunch_admin`): `pkexec` na Linuksie z zachowaniem zmiennych sesji graficznej, UAC przez `ShellExecuteW` na Windows i `osascript` na macOS. Blokada przy aktywnych zadaniach oraz informacja, gdy aplikacja już działa z uprawnieniami administratora. Specyfikacja: `docs/architecture/admin-relaunch.md`.
 
 - [x] **Feature: Plugin Management UI**: Zakładka **Plugins** w Ustawieniach: lista wtyczek zewnętrznych, sprawdzanie aktualizacji, aktualizacja, rollback, włączanie/wyłączanie oraz instalacja z pliku ZIP. Backend: `app/plugin_state.py`, `app/plugin_updater.py`, `app/plugin_management.py`; UI: `utils/plugin_management_page.py`.
 

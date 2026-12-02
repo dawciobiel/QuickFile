@@ -8,10 +8,15 @@ import platform
 from PyQt6.QtCore import QObject
 from PyQt6.QtWidgets import QMessageBox
 
+from app.admin_relaunch import (
+    AdminRelaunchError,
+    is_elevated,
+    launch_with_privileges,
+)
 from app.task_queue_manager import Task, TaskType, TaskStatus
 from app.translation_manager import translation_manager
 from app.file_association_manager import FileAction
-from utils.dialogs import show_error_message
+from utils.dialogs import show_error_message, show_info_message
 from utils.select_dialog import SelectDialog
 
 
@@ -234,6 +239,92 @@ class ApplicationLogicHandler(QObject):
                     "MenuPanel", "Admin terminal command is empty."
                 ),
             )
+
+    @handle_error
+    def relaunch_as_admin(self, checked=False):
+        """Restart QuickFile with elevated privileges.
+
+        A running instance keeps its tasks; the elevated copy would share the
+        same files, so the user has to wait for them to finish. The session
+        state is saved before spawning so the closing window cannot overwrite
+        it after the new instance starts.
+        """
+        if is_elevated():
+            show_info_message(
+                self.main_window,
+                translation_manager.translate(
+                    "ApplicationLogicHandler", "Relaunch with Administrator Rights"
+                ),
+                translation_manager.translate(
+                    "ApplicationLogicHandler",
+                    "QuickFile is already running with administrator rights.",
+                ),
+            )
+            return
+
+        if getattr(self.task_queue_manager, "active_tasks", None):
+            show_info_message(
+                self.main_window,
+                translation_manager.translate(
+                    "ApplicationLogicHandler", "Relaunch with Administrator Rights"
+                ),
+                translation_manager.translate(
+                    "ApplicationLogicHandler",
+                    "Wait for running tasks to finish before relaunching.",
+                ),
+            )
+            return
+
+        answer = QMessageBox.question(
+            self.main_window,
+            translation_manager.translate(
+                "ApplicationLogicHandler", "Relaunch with Administrator Rights"
+            ),
+            translation_manager.translate(
+                "ApplicationLogicHandler",
+                "Relaunch QuickFile with administrator rights?\n\n"
+                "The current window will close and QuickFile will start again "
+                "with elevated privileges.",
+            ),
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+            QMessageBox.StandardButton.No,
+        )
+        if answer != QMessageBox.StandardButton.Yes:
+            return
+
+        persist_state = getattr(self.main_window, "persist_session_state", None)
+        if callable(persist_state):
+            persist_state()
+
+        try:
+            launch_with_privileges()
+        except AdminRelaunchError as error:
+            show_error_message(
+                self.main_window.notification_manager,
+                translation_manager.translate("Global", "Error"),
+                self._admin_relaunch_error_message(error),
+            )
+            return
+
+        self.main_window.close()
+
+    def _admin_relaunch_error_message(self, error):
+        if error.reason == "pkexec-not-found":
+            return translation_manager.translate(
+                "ApplicationLogicHandler",
+                "The 'pkexec' program was not found. Install polkit or start "
+                "QuickFile with administrator rights manually.",
+            )
+        if error.reason == "unsupported-platform":
+            return translation_manager.translate(
+                "ApplicationLogicHandler",
+                "This platform does not support relaunching with "
+                "administrator rights.",
+            )
+        return translation_manager.translate(
+            "ApplicationLogicHandler",
+            "Could not start QuickFile with administrator rights: {error}",
+        ).format(error=error.detail or error.reason)
 
     @handle_error
     def open_terminal_here(self, checked=False):

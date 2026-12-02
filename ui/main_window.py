@@ -211,10 +211,14 @@ class MainWindow(QMainWindow):
                 self.mainTabWidget.setTabVisible(index, True)
                 self.mainTabWidget.setCurrentIndex(index)
 
-    def closeEvent(self, event):
-        action_logger.log_action("close_app")
+    def persist_session_state(self):
+        """Save window geometry and panel paths for the next launch."""
         self.app_handler.settings_handler.save_window_state()
         self.folder_browser.save_panel_settings()
+
+    def closeEvent(self, event):
+        action_logger.log_action("close_app")
+        self.persist_session_state()
         self.background_task_manager.shutdown()
         self.task_queue_manager.plugin_manager.shutdown()
         super().closeEvent(event)

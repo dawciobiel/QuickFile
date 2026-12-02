@@ -90,6 +90,9 @@ HOST_SOURCE_ROOTS = (
 # reports the former separately; the latter never reach a dialog.
 INTERNAL_ERROR_MODULES = {
     "app/action_replayer.py",
+    # AdminRelaunchError carries a machine-readable reason and technical
+    # detail; ApplicationLogicHandler turns it into a translated message.
+    "app/admin_relaunch.py",
     "app/external_tools.py",
     "app/plugin_system/api.py",
     "app/plugin_system/host.py",
