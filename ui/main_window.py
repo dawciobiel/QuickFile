@@ -5,9 +5,9 @@
 import logging
 
 from PyQt6 import uic
-from PyQt6.QtCore import Qt, QEvent, QPoint
+from PyQt6.QtCore import QEvent
 from PyQt6.QtGui import QAction, QIcon
-from PyQt6.QtWidgets import QMainWindow, QWidget, QMenu, QVBoxLayout
+from PyQt6.QtWidgets import QMainWindow, QMenu
 
 from __version__ import __version__
 from app.action_logger import action_logger
@@ -30,7 +30,6 @@ from panels.function_key_panel import FunctionKeyPanel
 from panels.search_results_panel import SearchResultsPanel
 from panels.task_queue_panel import TaskQueuePanel
 from panels.menu_panel import MenuPanel
-from utils.dialogs import show_error_message
 from utils.resource_path import get_resource_path
 
 
@@ -158,6 +157,7 @@ class MainWindow(QMainWindow):
         )
         self.folder_browser.status_message_requested.connect(self.statusBar().showMessage)
         self.task_queue_manager.task_completed.connect(self.on_task_completed)
+        self.task_queue_manager.task_finished.connect(self.on_task_finished)
         self.task_queue_manager.task_finished.connect(self.folder_browser.handle_task_completion)
 
     def _apply_initial_settings(self):
@@ -169,22 +169,39 @@ class MainWindow(QMainWindow):
         pass
 
     def on_task_completed(self, task):
+        if task.status != TaskStatus.FINISHED:
+            return
+        if task.type == TaskType.SEARCH:
+            self.switchToSearchResultsTab()
+        elif task.type == TaskType.CHECKSUM:
+            self.dialog_handler.show_checksum_results(task.source_paths, task.result)
+
+    def on_task_finished(self, task):
+        """Notify about a finished task, honouring the per-type setting."""
+        setting_key = f"notify_on_{task.type.name.lower()}"
+        if not self.settings_manager.get_setting(setting_key, True):
+            return
+
+        task_name = translation_manager.translate(
+            "TaskType", task.type.name.replace("_", " ").title()
+        )
         if task.status == TaskStatus.FINISHED:
-            if task.type == TaskType.SEARCH:
-                self.switchToSearchResultsTab()
-            elif task.type == TaskType.CHECKSUM:
-                self.dialog_handler.show_checksum_results(task.source_paths, task.result)
+            self.notification_manager.show_success(
+                translation_manager.translate(
+                    "MainWindow", "Task '{task}' completed."
+                ).format(task=task_name)
+            )
+        elif task.status == TaskStatus.CANCELLED:
+            self.notification_manager.show_info(
+                translation_manager.translate(
+                    "MainWindow", "Task '{task}' cancelled."
+                ).format(task=task_name)
+            )
         elif task.status == TaskStatus.ERROR:
-            task_name = translation_manager.translate(
-                "TaskType", task.type.name.replace("_", " ").title()
-            )
-            template = translation_manager.translate(
-                "MainWindow", "Task '{task}' failed: {details}"
-            )
-            show_error_message(
-                self.notification_manager,
-                translation_manager.translate("MainWindow", "Task Error"),
-                template.format(task=task_name, details=task.details),
+            self.notification_manager.show_error(
+                translation_manager.translate(
+                    "MainWindow", "Task '{task}' failed: {details}"
+                ).format(task=task_name, details=task.details)
             )
 
     def switchToSearchResultsTab(self):
