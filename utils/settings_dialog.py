@@ -5,7 +5,7 @@
 from PyQt6 import uic
 from PyQt6.QtCore import Qt, QSize
 from PyQt6.QtGui import QColor, QPixmap, QIcon, QStandardItemModel, QStandardItem
-from PyQt6.QtWidgets import QDialog, QPushButton, QColorDialog, QDialogButtonBox, QCheckBox, QFrame, QLabel
+from PyQt6.QtWidgets import QDialog, QPushButton, QColorDialog, QDialogButtonBox, QCheckBox, QFrame, QLabel, QSystemTrayIcon
 
 from app.settings_manager import SettingsManager
 from app.theme_manager import ThemeManager
@@ -17,13 +17,18 @@ from utils.resource_path import get_resource_path
 
 
 class SettingsDialog(QDialog):
-    def __init__(self, parent, settings_manager: SettingsManager, theme_manager: ThemeManager):
+    def __init__(self, parent, settings_manager: SettingsManager, theme_manager: ThemeManager, notification_manager=None):
         super().__init__(parent)
         uic.loadUi(get_resource_path("ui/settings_dialog.ui"), self)
         translate_widgets(self)
         self.setWindowTitle(translation_manager.translate("SettingsDialog", "Application Settings"))
         self.settings_manager = settings_manager
         self.theme_manager = theme_manager
+        self.notification_manager = notification_manager
+        if self.notification_manager is None and parent is not None:
+            self.notification_manager = getattr(
+                parent, "notification_manager", None
+            )
 
         self.pages = {}
         self.items = {}
@@ -211,6 +216,25 @@ class SettingsDialog(QDialog):
         # Create system notification checkbox
         self.system_notifications_checkbox = QCheckBox(translation_manager.translate("SettingsDialog", "Use system notifications"))
         self.notifications_group.layout().addWidget(self.system_notifications_checkbox)
+
+        # Show whether the OS notification area is available at all.
+        self.system_tray_status_label = QLabel("")
+        self.system_tray_status_label.setWordWrap(True)
+        self.notifications_group.layout().addWidget(self.system_tray_status_label)
+
+        # The user can verify the selected channel without running a task.
+        self.test_notification_button = QPushButton(
+            translation_manager.translate(
+                "SettingsDialog", "Send test notification"
+            )
+        )
+        self.test_notification_button.setEnabled(
+            self.notification_manager is not None
+        )
+        self.notifications_group.layout().addWidget(
+            self.test_notification_button
+        )
+        self._update_system_tray_status()
         
         # Add separator
         line = QFrame()
@@ -248,6 +272,9 @@ class SettingsDialog(QDialog):
         self.use_default_admin_terminal_checkbox.stateChanged.connect(
             lambda state: self.custom_admin_terminal_command_edit.setEnabled(state == Qt.CheckState.Unchecked.value))
         self.insert_text_color_button.clicked.connect(self._pick_insert_text_color)
+        self.test_notification_button.clicked.connect(
+            self._send_test_notification
+        )
         self.buttonBox.accepted.connect(self.accept)
         self.buttonBox.rejected.connect(self.reject)
 
@@ -255,6 +282,29 @@ class SettingsDialog(QDialog):
         item = self.tree_model.itemFromIndex(current)
         if item.text() in self.pages:
             self.stackedWidget.setCurrentWidget(self.pages[item.text()])
+
+    def _update_system_tray_status(self):
+        if QSystemTrayIcon.isSystemTrayAvailable():
+            text = translation_manager.translate(
+                "SettingsDialog", "System tray is available."
+            )
+        else:
+            text = translation_manager.translate(
+                "SettingsDialog",
+                "System tray is unavailable; in-app notifications will be used.",
+            )
+        self.system_tray_status_label.setText(text)
+
+    def _send_test_notification(self):
+        if self.notification_manager is None:
+            return
+        self.notification_manager.show_info(
+            translation_manager.translate(
+                "SettingsDialog",
+                "This is a test notification from QuickFile.",
+            ),
+            use_system=self.system_notifications_checkbox.isChecked(),
+        )
 
     def _update_color_button_icon(self, button: QPushButton, color_hex: str):
         pixmap = QPixmap(button.size())

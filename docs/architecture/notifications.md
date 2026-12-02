@@ -55,6 +55,19 @@ Błąd zadania jest teraz powiadomieniem nieblokującym; szczegóły pozostają
 widoczne w panelu kolejki zadań. `show_blocking_error` nadal obsługuje błędy
 walidacji i inne sytuacje wymagające potwierdzenia.
 
+## Test powiadomień w Ustawieniach
+
+Strona **Notifications** pokazuje, czy system udostępnia zasobnik
+(`QSystemTrayIcon.isSystemTrayAvailable()`), oraz ma przycisk
+**Send test notification**. Przycisk wysyła `show_info` z parametrem
+`use_system` równym aktualnemu stanowi checkboxa **Use system notifications**,
+więc kanał można sprawdzić przed zapisaniem ustawień. Gdy zasobnik jest
+niedostępny, wybierany jest dymek w aplikacji.
+
+`NotificationManager.show_success/show_error/show_info` przyjmują opcjonalny
+`use_system`; `None` oznacza użycie zapisanej opcji. Dzięki temu podgląd
+w Ustawieniach nie musi tymczasowo zmieniać `settings.json`.
+
 ## Testy
 
 `tests/unit/test_notification_manager.py` sprawdza wybór kanału, mapowanie
@@ -63,5 +76,6 @@ ikony tylko raz oraz to, że błędy blokujące nadal używają okna modalnego.
 `tests/unit/test_task_notifications.py` sprawdza powiadomienia po zakończeniu
 zadania dla statusów sukcesu, błędu i anulowania oraz respektowanie opcji
 `notify_on_<type>`.
-`tests/unit/test_settings_dialog_layout.py` sprawdza zapis i odczyt opcji
-w oknie ustawień.
+`tests/unit/test_settings_dialog_layout.py` sprawdza przycisk powiadomienia
+testowego, wybór kanału na podstawie checkboxa, komunikat o dostępności
+zasobnika oraz zapis i odczyt opcji w oknie ustawień.

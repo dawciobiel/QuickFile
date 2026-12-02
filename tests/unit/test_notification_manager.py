@@ -126,3 +126,25 @@ def test_blocking_errors_still_use_a_message_box(
 
     critical.assert_called_once_with(parent, "Error", "Something failed")
     tray.return_value.showMessage.assert_not_called()
+
+
+def test_the_caller_can_force_the_system_channel(tray, popup, parent, qapp):
+    manager = NotificationManager(
+        parent, FakeSettings(system_notifications_enabled=False)
+    )
+
+    manager.show_info("Hello", use_system=True)
+
+    tray.return_value.showMessage.assert_called_once()
+    popup.assert_not_called()
+
+
+def test_the_caller_can_force_the_in_app_channel(tray, popup, parent, qapp):
+    manager = NotificationManager(
+        parent, FakeSettings(system_notifications_enabled=True)
+    )
+
+    manager.show_info("Hello", use_system=False)
+
+    popup.assert_called_once()
+    tray.return_value.showMessage.assert_not_called()

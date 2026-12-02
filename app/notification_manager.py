@@ -70,13 +70,15 @@ class NotificationManager(QObject):
         icon_path,
         sound_effect,
         level_icon=QSystemTrayIcon.MessageIcon.Information,
+        use_system=None,
     ):
         # if self.settings_manager.get_setting("sound_notifications_enabled", True) and sound_effect:
         #     sound_effect.play()
 
-        if self.system_notifications_enabled() and self._show_system_notification(
-            message, level_icon
-        ):
+        if use_system is None:
+            use_system = self.system_notifications_enabled()
+
+        if use_system and self._show_system_notification(message, level_icon):
             return
 
         if not self.parent_window:
@@ -91,28 +93,31 @@ class NotificationManager(QObject):
         
         popup.show_and_fade()
 
-    def show_success(self, message):
+    def show_success(self, message, use_system=None):
         self.show_notification(
             message,
             self.icon_success,
             self.sound_success,
             QSystemTrayIcon.MessageIcon.Information,
+            use_system=use_system,
         )
 
-    def show_error(self, message):
+    def show_error(self, message, use_system=None):
         self.show_notification(
             message,
             self.icon_error,
             self.sound_error,
             QSystemTrayIcon.MessageIcon.Critical,
+            use_system=use_system,
         )
 
-    def show_info(self, message):
+    def show_info(self, message, use_system=None):
         self.show_notification(
             message,
             self.icon_info,
             self.sound_info,
             QSystemTrayIcon.MessageIcon.Information,
+            use_system=use_system,
         )
 
     def show_blocking_error(self, title, message):
