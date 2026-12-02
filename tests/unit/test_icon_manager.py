@@ -91,6 +91,7 @@ def test_menu_icon_map_covers_compare_and_exit(qapp):
 
     assert "file.compare" in icon_map
     assert "file.exit" in icon_map
+    assert "file.relaunch_admin" in icon_map
 
 
 def test_function_key_help_button_has_an_icon(qapp):

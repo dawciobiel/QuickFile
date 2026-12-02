@@ -65,6 +65,7 @@ class MenuPanel:
             "file.calculate_checksum": get_resource_path(os.path.join(base_path, "checksum.svg")),
             "file.create_link": get_resource_path(os.path.join(base_path, "create_link.svg")),
             "file.modify_link": get_resource_path(os.path.join(base_path, "modify_link.svg")),
+            "file.relaunch_admin": get_resource_path(os.path.join(base_path, "change_owner.svg")),
             "file.exit": get_resource_path(os.path.join(base_path, "exit.svg")),
             "selection.select_by_pattern": get_resource_path(os.path.join(base_path, "select_pattern.svg")),
             "view.refresh": get_resource_path(os.path.join(base_path, "refresh.svg")),
@@ -113,6 +114,8 @@ class MenuPanel:
             "file.create_link": (translation_manager.translate("MenuPanel", "Create Link"), self.app_logic_handler.create_link),
             "file.modify_link": (translation_manager.translate("MenuPanel", "Modify Symbolic Link"),
                                  self.app_logic_handler.modify_symbolic_link),
+            "file.relaunch_admin": (translation_manager.translate("MenuPanel", "Relaunch with Administrator Rights"),
+                                    self.app_logic_handler.relaunch_as_admin),
             "file.exit": (translation_manager.translate("MenuPanel", "Exit"), self.main_window.close),
             # Operations Menu
             "operations.view": (translation_manager.translate("MenuPanel", "View"), self.app_logic_handler._handle_f3_key),
@@ -331,6 +334,8 @@ class MenuPanel:
             for action in file_tools_actions:
                 self.file_menu.addAction(action)
         
+        self.file_menu.addSeparator()
+        self._add_action_to_menu(self.file_menu, "file.relaunch_admin")
         self.file_menu.addSeparator()
         self._add_action_to_menu(self.file_menu, "file.exit")
 

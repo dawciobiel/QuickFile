@@ -7,6 +7,7 @@
   "file.calculate_checksum": "",
   "file.create_link": "",
   "file.modify_link": "",
+  "file.relaunch_admin": "",
   "operations.view": "F3",
   "operations.edit": "F4",
   "operations.copy": "F5",

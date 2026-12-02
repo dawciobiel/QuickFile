@@ -31,6 +31,7 @@ def app_logic_handler(mock_dependencies):
     """Fixture to create an ApplicationLogicHandler instance with mocked dependencies."""
     # The handler connects a signal in __init__, so we need the mock to have it
     mock_dependencies["task_queue_manager"].task_completed = MagicMock()
+    mock_dependencies["task_queue_manager"].active_tasks = {}
     return ApplicationLogicHandler(**mock_dependencies)
 
 def test_add_favorite(app_logic_handler):
@@ -183,3 +184,118 @@ def test_show_select_dialog_cancelled(MockSelectDialog, app_logic_handler):
 
     # Assert
     mock_view.select_items_by_paths.assert_not_called()
+
+
+def test_relaunch_as_admin_does_nothing_when_the_user_declines(
+    app_logic_handler, mocker
+):
+    mocker.patch("app.application_logic_handler.is_elevated", return_value=False)
+    mocker.patch(
+        "app.application_logic_handler.QMessageBox.question",
+        return_value=MagicMock(),
+    )
+    launch = mocker.patch("app.application_logic_handler.launch_with_privileges")
+
+    app_logic_handler.relaunch_as_admin()
+
+    launch.assert_not_called()
+    app_logic_handler.main_window.close.assert_not_called()
+
+
+def test_relaunch_as_admin_saves_state_launches_and_closes(
+    app_logic_handler, mocker
+):
+    from PyQt6.QtWidgets import QMessageBox
+
+    mocker.patch("app.application_logic_handler.is_elevated", return_value=False)
+    question = mocker.patch(
+        "app.application_logic_handler.QMessageBox.question",
+        return_value=QMessageBox.StandardButton.Yes,
+    )
+    launch = mocker.patch("app.application_logic_handler.launch_with_privileges")
+
+    app_logic_handler.relaunch_as_admin()
+
+    question.assert_called_once()
+    app_logic_handler.main_window.persist_session_state.assert_called_once()
+    launch.assert_called_once_with()
+    app_logic_handler.main_window.close.assert_called_once_with()
+
+
+def test_relaunch_as_admin_skips_the_prompt_when_already_elevated(
+    app_logic_handler, mocker
+):
+    mocker.patch("app.application_logic_handler.is_elevated", return_value=True)
+    question = mocker.patch("app.application_logic_handler.QMessageBox.question")
+    info = mocker.patch("app.application_logic_handler.show_info_message")
+    launch = mocker.patch("app.application_logic_handler.launch_with_privileges")
+
+    app_logic_handler.relaunch_as_admin()
+
+    question.assert_not_called()
+    launch.assert_not_called()
+    assert info.call_args.args[2] == (
+        "QuickFile is already running with administrator rights."
+    )
+
+
+def test_relaunch_as_admin_waits_for_running_tasks(app_logic_handler, mocker):
+    app_logic_handler.task_queue_manager.active_tasks = {"task": MagicMock()}
+    mocker.patch("app.application_logic_handler.is_elevated", return_value=False)
+    question = mocker.patch("app.application_logic_handler.QMessageBox.question")
+    info = mocker.patch("app.application_logic_handler.show_info_message")
+    launch = mocker.patch("app.application_logic_handler.launch_with_privileges")
+
+    app_logic_handler.relaunch_as_admin()
+
+    question.assert_not_called()
+    launch.assert_not_called()
+    assert info.call_args.args[2] == (
+        "Wait for running tasks to finish before relaunching."
+    )
+
+
+def test_relaunch_as_admin_reports_a_missing_pkexec(app_logic_handler, mocker):
+    from PyQt6.QtWidgets import QMessageBox
+    from app.admin_relaunch import AdminRelaunchError
+
+    mocker.patch("app.application_logic_handler.is_elevated", return_value=False)
+    mocker.patch(
+        "app.application_logic_handler.QMessageBox.question",
+        return_value=QMessageBox.StandardButton.Yes,
+    )
+    mocker.patch(
+        "app.application_logic_handler.launch_with_privileges",
+        side_effect=AdminRelaunchError("pkexec-not-found"),
+    )
+    error = mocker.patch("app.application_logic_handler.show_error_message")
+
+    app_logic_handler.relaunch_as_admin()
+
+    assert error.call_args.args[2] == (
+        "The 'pkexec' program was not found. Install polkit or start QuickFile "
+        "with administrator rights manually."
+    )
+    app_logic_handler.main_window.close.assert_not_called()
+
+
+def test_relaunch_as_admin_reports_the_failure_detail(app_logic_handler, mocker):
+    from PyQt6.QtWidgets import QMessageBox
+    from app.admin_relaunch import AdminRelaunchError
+
+    mocker.patch("app.application_logic_handler.is_elevated", return_value=False)
+    mocker.patch(
+        "app.application_logic_handler.QMessageBox.question",
+        return_value=QMessageBox.StandardButton.Yes,
+    )
+    mocker.patch(
+        "app.application_logic_handler.launch_with_privileges",
+        side_effect=AdminRelaunchError("launch-failed", "permission denied"),
+    )
+    error = mocker.patch("app.application_logic_handler.show_error_message")
+
+    app_logic_handler.relaunch_as_admin()
+
+    assert error.call_args.args[2] == (
+        "Could not start QuickFile with administrator rights: permission denied"
+    )
