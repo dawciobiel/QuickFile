@@ -151,7 +151,7 @@ class DialogHandler:
 
     def open_general_settings_dialog(self, checked=False):
         action_logger.log_action("open_settings")
-        dialog = SettingsDialog(self.main_window, self.settings_manager, self.main_window.theme_manager)
+        dialog = SettingsDialog(self.main_window, self.settings_manager, self.main_window.theme_manager, self.main_window.notification_manager)
         if dialog.exec() == QDialog.DialogCode.Accepted:
             new_settings = dialog.get_settings()
             action_logger.log_action("save_settings", settings=new_settings)
