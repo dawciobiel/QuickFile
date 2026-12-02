@@ -468,7 +468,14 @@ class FolderBrowser(QWidget):
 
     def _create_panel_widget(self, path):
         panel = PanelWidget(self.settings_manager, self.keyboard_event_manager, self.theme_manager, self.plugin_manager, self.notification_manager, self)
-        
+
+        # Clicks and focus anywhere inside the panel must make it the active
+        # panel. Event filters only see events sent to the object they are
+        # installed on, so cover the panel and its whole widget tree.
+        panel.installEventFilter(self)
+        for child in panel.findChildren(QWidget):
+            child.installEventFilter(self)
+
         if os.path.exists(path):
             if isinstance(panel.file_view, AbstractFileView):
                 panel.file_view.set_path(path)
@@ -552,23 +559,45 @@ class FolderBrowser(QWidget):
         return self.rightTabWidget.currentWidget()
 
     def eventFilter(self, source, event):
-        if event.type() == QEvent.Type.FocusIn:
+        if event.type() in (QEvent.Type.FocusIn, QEvent.Type.MouseButtonPress):
             widget = source
             while widget:
                 if isinstance(widget, PanelWidget):
-                    self.set_active_panel(widget)
+                    view = widget.file_view.view if isinstance(
+                        widget.file_view, AbstractFileView
+                    ) else None
+                    clicked_view = (
+                        event.type() == QEvent.Type.MouseButtonPress
+                        and view is not None
+                        and (source is view or source is view.viewport())
+                    )
+                    # A click in the path field or a button must keep the
+                    # focus where the user put it; a click in the file list
+                    # should focus the list for subsequent keyboard actions.
+                    self.set_active_panel(widget, focus_view=clicked_view)
                     break
                 widget = widget.parent()
             return False
         return super().eventFilter(source, event)
 
-    def set_active_panel(self, panel_widget):
-        if self.active_panel_widget and self.active_panel_widget != panel_widget:
+    def set_active_panel(self, panel_widget, focus_view=True):
+        if panel_widget is self.active_panel_widget:
+            if (
+                focus_view
+                and panel_widget is not None
+                and isinstance(panel_widget.file_view, AbstractFileView)
+            ):
+                panel_widget.file_view.view.setFocus()
+            return
+        if self.active_panel_widget:
             self.active_panel_widget.set_active(False)
         self.active_panel_widget = panel_widget
         if self.active_panel_widget:
             self.active_panel_widget.set_active(True)
-            if isinstance(self.active_panel_widget.file_view, AbstractFileView):
+            if (
+                focus_view
+                and isinstance(self.active_panel_widget.file_view, AbstractFileView)
+            ):
                 self.active_panel_widget.file_view.view.setFocus()
 
     def switch_active_panel(self):

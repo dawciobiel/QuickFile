@@ -184,3 +184,17 @@ zachowaniem przy wklejaniu.
   znormalizowanym tekstem.
 
 Kontrakt pilnuje `tests/unit/test_path_edit.py`.
+
+## Aktywacja panelu
+
+Aktywny panel zmienia `TAB` (`switch_active_panel`) oraz kliknięcie myszą albo
+przejście fokusu wewnątrz panelu. `FolderBrowser` instaluje filtr zdarzeń na
+panelu i wszystkich jego widgetach potomnych; `FocusIn` i `MouseButtonPress`
+ustawiają ten panel jako aktywny i aktualizują podświetlenie.
+
+Kliknięcie listy plików dodatkowo przenosi fokus na widok, więc kolejne skróty
+klawiaturowe działają w klikniętym panelu. Kliknięcie pola ścieżki albo
+przycisku nawigacji nie odbiera fokusu temu widgetowi. Kliknięcie w już
+aktywnym panelu nie zmienia stanu.
+
+Kontrakt pilnuje `tests/unit/test_panel_activation.py`.
