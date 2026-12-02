@@ -198,3 +198,13 @@ przycisku nawigacji nie odbiera fokusu temu widgetowi. Kliknięcie w już
 aktywnym panelu nie zmienia stanu.
 
 Kontrakt pilnuje `tests/unit/test_panel_activation.py`.
+
+## Katalogi bez dostępu
+
+`FlatFileSystemModel` pokazuje `Permission Error` tylko wtedy, gdy
+`os.listdir()` naprawdę zgłosi `OSError`. Nie ma osobnego przypadku dla
+`/root`: instancja uruchomiona z uprawnieniami administratora może ten katalog
+przeglądać, a zwykły użytkownik i tak dostanie błąd z rzeczywistego wywołania.
+Usunięcie sztucznego warunku naprawiło dialog pojawiający się przy każdej
+zmianie motywu w oknie roota. Kontrakt pilnuje
+`tests/unit/test_flat_view_permissions.py`.

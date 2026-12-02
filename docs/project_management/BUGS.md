@@ -25,6 +25,14 @@
 
 ### Admin relaunch (2026-12-02)
 
+- **The elevated instance could not read the acknowledgement file**: it was
+  created by root with mode `0600`, so the desktop user polling for it always
+  saw "no acknowledgement". The original window then stayed open until the
+  elevated instance was closed, and a misleading "did not start (exit code 0)"
+  dialog with the log tail appeared afterwards. The file is now `0644`, and a
+  clean exit without an acknowledgement is treated as the elevated instance
+  being closed, not as a failure. The elevated instance removes the file after
+  60 s because the user cannot delete a root-owned file in sticky `/tmp`.
 - **The window closed even when the elevated instance never started**: the
   relaunch action closed QuickFile right after `Popen` returned, but `pkexec`
   can still be cancelled or the new process can crash before Qt starts. The
@@ -33,6 +41,16 @@
   authorization, a crash (with the tail of `logs/relaunch.log`) or a timeout
   instead of closing. Covered by `tests/unit/test_admin_relaunch.py` and
   `tests/unit/test_application_logic_handler.py`.
+
+### Flat view (2026-12-02)
+
+- **`/root` always showed a permission dialog**: `FlatFileSystemModel` had a
+  hardcoded `if self._current_path == "/root"` branch that displayed
+  `Permission denied to access directory: /root` even when the process was root
+  and the directory was readable. Every refresh in the elevated instance —
+  including a theme change — therefore popped the dialog. The branch is gone;
+  only a real `OSError` from `os.listdir()` shows the error. Covered by
+  `tests/unit/test_flat_view_permissions.py`; plugin `flat_view` **1.0.6**.
 
 ### Viewer (2026-12-01)
 

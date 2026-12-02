@@ -88,15 +88,9 @@ class FlatFileSystemModel(AbstractFileSystemModel):
 
         if self._current_path != QDir.rootPath():
             dot_dot_item.append(("..", os.path.dirname(self._current_path), True, False))
-        
-        if self._current_path == "/root":
-            msg = translation_manager.translate(
-                "FlatFileSystemModel",
-                "Permission denied to access directory: {path}",
-            ).format(path=self._current_path)
-            show_error_message(self.parent_widget.notification_manager, translation_manager.translate("FlatFileSystemModel", "Permission Error"), msg)
-            other_items = []
 
+        # No hardcoded path checks: the elevated instance may legitimately
+        # browse /root, while a normal user hits the OSError branch below.
         try:
             for item_name in os.listdir(self._current_path):
                 if not self._show_dot_files and item_name.startswith('.') and item_name != '..':
