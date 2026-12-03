@@ -22,6 +22,7 @@ import zipfile
 import pytest
 
 import scripts.publish_plugin_packages as publisher
+from app.release_manifest import parse_checksum_manifest
 from scripts.publish_plugin_packages import PublishError, publish_packages
 
 
@@ -105,10 +106,15 @@ def test_missing_assets_are_uploaded(tmp_path):
 
     actions = publish_packages("v1", [tmp_path / "dist"], gh)
 
-    assert gh.uploads == [("v1", package.name), ("v1", "plugin-index.json")]
+    assert gh.uploads == [
+        ("v1", package.name),
+        ("v1", "plugin-index.json"),
+        ("v1", "SHA256SUMS"),
+    ]
     assert [(action.kind, action.name) for action in actions] == [
         ("upload", package.name),
         ("upload", "plugin-index.json"),
+        ("upload", "SHA256SUMS"),
     ]
 
 
@@ -127,9 +133,9 @@ def test_an_identical_asset_is_skipped_by_digest(tmp_path):
 
     actions = publish_packages("v1", [tmp_path / "dist"], gh)
 
-    assert gh.uploads == [("v1", "plugin-index.json")]
+    assert gh.uploads == [("v1", "plugin-index.json"), ("v1", "SHA256SUMS")]
     assert gh.downloads == []
-    assert [action.kind for action in actions] == ["skip", "upload"]
+    assert [action.kind for action in actions] == ["skip", "upload", "upload"]
 
 
 def test_an_asset_with_different_bytes_is_refused(tmp_path):
@@ -161,8 +167,8 @@ def test_without_a_digest_the_asset_is_downloaded_and_compared(tmp_path):
     actions = publish_packages("v1", [tmp_path / "dist"], gh)
 
     assert gh.downloads == [("v1", package.name)]
-    assert gh.uploads == [("v1", "plugin-index.json")]
-    assert [action.kind for action in actions] == ["skip", "upload"]
+    assert gh.uploads == [("v1", "plugin-index.json"), ("v1", "SHA256SUMS")]
+    assert [action.kind for action in actions] == ["skip", "upload", "upload"]
 
 
 def test_without_a_digest_different_bytes_are_refused(tmp_path):
@@ -191,7 +197,11 @@ def test_dry_run_reports_but_does_not_upload(tmp_path):
         "v1", [tmp_path / "dist"], gh, dry_run=True
     )
 
-    assert [action.kind for action in actions] == ["upload", "upload"]
+    assert [action.kind for action in actions] == [
+        "upload",
+        "upload",
+        "upload",
+    ]
     assert gh.uploads == []
 
 
@@ -214,8 +224,13 @@ def test_create_release_publishes_when_the_release_is_missing(tmp_path):
     )
 
     assert gh.created == ["v1"]
-    assert [action.kind for action in actions] == ["create", "upload", "upload"]
-    assert len(gh.uploads) == 2
+    assert [action.kind for action in actions] == [
+        "create",
+        "upload",
+        "upload",
+        "upload",
+    ]
+    assert len(gh.uploads) == 3
 
 
 def test_dry_run_does_not_create_a_release(tmp_path):
@@ -227,7 +242,12 @@ def test_dry_run_does_not_create_a_release(tmp_path):
     )
 
     assert gh.created == []
-    assert [action.kind for action in actions] == ["create", "upload", "upload"]
+    assert [action.kind for action in actions] == [
+        "create",
+        "upload",
+        "upload",
+        "upload",
+    ]
 
 
 def test_duplicate_package_names_are_refused(tmp_path):
@@ -389,6 +409,7 @@ def test_the_index_is_uploaded_after_every_package(tmp_path):
     assert [name for _, name in gh.uploads] == [
         "zip_archiver-1.0.4.zip",
         "plugin-index.json",
+        "SHA256SUMS",
     ]
 
 
@@ -481,9 +502,9 @@ def test_an_identical_index_is_skipped(tmp_path):
     )
     actions = publish_packages("v1", [tmp_path / "dist"], existing)
 
-    assert existing.uploads == [("v1", package.name)]
-    assert [action.kind for action in actions] == ["upload", "skip"]
-    assert actions[-1].name == "plugin-index.json"
+    assert existing.uploads == [("v1", package.name), ("v1", "SHA256SUMS")]
+    assert [action.kind for action in actions] == ["upload", "skip", "upload"]
+    assert actions[-2].name == "plugin-index.json"
 
 
 def test_a_different_published_index_is_refused(tmp_path):
@@ -512,4 +533,134 @@ def test_dry_run_plans_the_index_but_does_not_upload_it(tmp_path):
     assert [action.name for action in actions] == [
         "zip_archiver-1.0.4.zip",
         "plugin-index.json",
+        "SHA256SUMS",
     ]
+
+
+def test_a_checksum_manifest_covers_every_asset(tmp_path):
+    package = make_package(tmp_path / "dist")
+    extra = tmp_path / "QuickFile-1.0.0-py3-none-any.whl"
+    extra.write_bytes(b"wheel")
+    gh = FakeGh()
+
+    publish_packages(
+        "v1", [tmp_path / "dist"], gh, extra_assets=[str(extra)]
+    )
+
+    assert [name for _, name in gh.uploads] == [
+        package.name,
+        "plugin-index.json",
+        "SHA256SUMS",
+    ]
+    entries = parse_checksum_manifest(
+        gh.uploaded["SHA256SUMS"].decode("utf-8")
+    )
+    assert entries == {
+        package.name: digest(package.read_bytes()),
+        "plugin-index.json": digest(gh.uploaded["plugin-index.json"]),
+        extra.name: digest(b"wheel"),
+    }
+
+
+def test_the_checksum_manifest_is_sorted_by_name(tmp_path):
+    package = make_package(tmp_path / "dist", name="zeta-1.0.0.zip")
+    extra = tmp_path / "Alpha-1.0.0-py3-none-any.whl"
+    extra.write_bytes(b"wheel")
+    gh = FakeGh()
+
+    publish_packages(
+        "v1", [tmp_path / "dist"], gh, extra_assets=[str(extra)]
+    )
+
+    names = [
+        line.split("  ", 1)[1]
+        for line in gh.uploaded["SHA256SUMS"].decode("utf-8").splitlines()
+    ]
+    assert names == sorted(names)
+    assert package.name in names
+
+
+def test_an_identical_checksum_manifest_is_skipped(tmp_path):
+    make_package(tmp_path / "dist")
+    gh = FakeGh()
+    publish_packages("v1", [tmp_path / "dist"], gh)
+    manifest = gh.uploaded["SHA256SUMS"]
+
+    existing = FakeGh(
+        assets={
+            "SHA256SUMS": {
+                "name": "SHA256SUMS",
+                "size": len(manifest),
+                "digest": f"sha256:{digest(manifest)}",
+            }
+        }
+    )
+    actions = publish_packages("v1", [tmp_path / "dist"], existing)
+
+    assert existing.uploads == [
+        ("v1", "zip_archiver-1.0.4.zip"),
+        ("v1", "plugin-index.json"),
+    ]
+    assert [action.kind for action in actions] == ["upload", "upload", "skip"]
+
+
+def test_a_different_published_checksum_manifest_is_refused(tmp_path):
+    make_package(tmp_path / "dist")
+    gh = FakeGh(
+        assets={
+            "SHA256SUMS": {
+                "name": "SHA256SUMS",
+                "size": 2,
+                "digest": f"sha256:{digest(b'{}')}",
+            }
+        }
+    )
+
+    with pytest.raises(PublishError, match="refusing to replace"):
+        publish_packages("v1", [tmp_path / "dist"], gh)
+
+
+def test_a_missing_extra_asset_is_an_error(tmp_path):
+    make_package(tmp_path / "dist")
+
+    with pytest.raises(PublishError, match="Extra asset not found"):
+        publish_packages(
+            "v1",
+            [tmp_path / "dist"],
+            FakeGh(),
+            extra_assets=[str(tmp_path / "missing.whl")],
+        )
+
+
+def test_a_duplicate_extra_asset_name_is_an_error(tmp_path):
+    make_package(tmp_path / "dist")
+    extra = tmp_path / "zip_archiver-1.0.4.zip"
+    extra.write_bytes(b"other")
+
+    with pytest.raises(PublishError, match="Duplicate package name"):
+        publish_packages(
+            "v1", [tmp_path / "dist"], FakeGh(), extra_assets=[str(extra)]
+        )
+
+
+def test_the_cli_accepts_extra_assets(tmp_path, capsys):
+    make_package(tmp_path / "dist")
+    extra = tmp_path / "QuickFile-1.0.0-py3-none-any.whl"
+    extra.write_bytes(b"wheel")
+    gh = FakeGh()
+
+    exit_code = publisher.main(
+        [
+            "--tag",
+            "v1",
+            "--packages",
+            str(tmp_path / "dist"),
+            "--extra-asset",
+            str(extra),
+            "--dry-run",
+        ],
+        client=gh,
+    )
+
+    assert exit_code == 0
+    assert "would upload SHA256SUMS" in capsys.readouterr().out

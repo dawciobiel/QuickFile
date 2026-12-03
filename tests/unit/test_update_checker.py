@@ -15,10 +15,12 @@ import urllib.error
 
 import pytest
 
+from app.release_download import DownloadedPackage, ReleaseDownloadError
 from app.update_checker import (
     STATUS_UP_TO_DATE,
     STATUS_UPDATE_AVAILABLE,
     UpdateCheckError,
+    UpdateCheckResult,
     check_for_updates,
     latest_release,
     result_message,
@@ -77,6 +79,7 @@ def test_a_newer_release_is_reported():
     assert result.current_version == "0.21.73"
     assert result.latest_version == "0.21.74"
     assert result.page_url == "https://example.com/releases/v0.21.74"
+    assert result.tag == "v0.21.74"
 
 
 def test_the_same_version_is_up_to_date():
@@ -181,28 +184,135 @@ def test_the_current_message_names_the_running_version():
     assert "0.21.73" in message
 
 
-def test_the_interactive_check_shows_the_result(monkeypatch):
+def update_result():
+    return UpdateCheckResult(
+        status=STATUS_UPDATE_AVAILABLE,
+        current_version="0.21.73",
+        latest_version="0.21.75",
+        page_url="https://example.com/releases/v0.21.75",
+        tag="v0.21.75",
+    )
+
+
+def synchronous_runner(function, on_success, on_error):
+    try:
+        result = function()
+    except Exception as error:  # noqa: BLE001 - mirrors the thread runner
+        on_error(str(error))
+    else:
+        on_success(result)
+
+
+def test_the_interactive_check_offers_the_download(monkeypatch):
     shown = []
+    monkeypatch.setattr(
+        update_check_dialog.QMessageBox,
+        "question",
+        lambda parent, title, message, buttons: (
+            shown.append((title, message))
+            or update_check_dialog.QMessageBox.StandardButton.No
+        ),
+    )
+
+    update_check_dialog.check_for_updates_interactive(
+        parent=None,
+        current_version="0.21.73",
+        runner=synchronous_runner,
+        checker=lambda version: update_result(),
+    )
+
+    assert shown
+    assert shown[0][0] == "Update available"
+    assert "Download the package now?" in shown[0][1]
+
+
+def test_the_interactive_check_can_download_the_package(monkeypatch, tmp_path):
+    shown = []
+    calls = []
+    monkeypatch.setattr(
+        update_check_dialog.QMessageBox,
+        "question",
+        lambda *args: update_check_dialog.QMessageBox.StandardButton.Yes,
+    )
     monkeypatch.setattr(
         update_check_dialog.QMessageBox,
         "information",
         lambda parent, title, message: shown.append((title, message)),
     )
 
-    def runner(function, on_success, on_error):
-        on_success(function())
+    def downloader(tag, version, destination):
+        calls.append((tag, version, destination))
+        return DownloadedPackage(
+            path=destination,
+            asset_name="QuickFile-0.21.75-py3-none-any.whl",
+            size=10,
+            sha256="a" * 64,
+        )
+
+    destination = str(tmp_path / "QuickFile.whl")
+    update_check_dialog.check_for_updates_interactive(
+        parent=None,
+        current_version="0.21.73",
+        runner=synchronous_runner,
+        checker=lambda version: update_result(),
+        downloader=downloader,
+        choose_path=lambda parent, result: destination,
+    )
+
+    assert calls == [("v0.21.75", "0.21.75", destination)]
+    assert shown
+    assert shown[0][0] == "Package downloaded"
+    assert destination in shown[0][1]
+
+
+def test_declining_the_download_does_nothing(monkeypatch):
+    calls = []
+    monkeypatch.setattr(
+        update_check_dialog.QMessageBox,
+        "question",
+        lambda *args: update_check_dialog.QMessageBox.StandardButton.No,
+    )
 
     update_check_dialog.check_for_updates_interactive(
         parent=None,
         current_version="0.21.73",
-        runner=runner,
-        checker=lambda version: check_for_updates(
-            version, open_url=FakeOpener(FakeResponse(release_payload()))
-        ),
+        runner=synchronous_runner,
+        checker=lambda version: update_result(),
+        downloader=lambda *args: calls.append(args),
+        choose_path=lambda parent, result: "/tmp/never.whl",
+    )
+
+    assert calls == []
+
+
+def test_a_failed_download_is_reported(monkeypatch):
+    shown = []
+    monkeypatch.setattr(
+        update_check_dialog.QMessageBox,
+        "question",
+        lambda *args: update_check_dialog.QMessageBox.StandardButton.Yes,
+    )
+    monkeypatch.setattr(
+        update_check_dialog.QMessageBox,
+        "warning",
+        lambda parent, title, message: shown.append((title, message)),
+    )
+
+    def downloader(tag, version, destination):
+        raise ReleaseDownloadError("Checksum mismatch")
+
+    update_check_dialog.check_for_updates_interactive(
+        parent=None,
+        current_version="0.21.73",
+        runner=synchronous_runner,
+        checker=lambda version: update_result(),
+        downloader=downloader,
+        choose_path=lambda parent, result: "/tmp/package.whl",
     )
 
     assert shown
-    assert shown[0][0] == "Update available"
+    assert shown[0][0] == "Download failed"
+    assert "Checksum mismatch" in shown[0][1]
 
 
 def test_the_interactive_check_shows_network_errors(monkeypatch):

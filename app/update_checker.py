@@ -39,6 +39,7 @@ class UpdateCheckError(Exception):
 
 @dataclass(frozen=True)
 class ReleaseInfo:
+    tag: str
     version: str
     page_url: str
 
@@ -49,6 +50,7 @@ class UpdateCheckResult:
     current_version: str
     latest_version: str
     page_url: str
+    tag: str
 
 
 def latest_release(
@@ -114,7 +116,7 @@ def latest_release(
     if not isinstance(page_url, str) or not page_url.strip():
         page_url = FALLBACK_RELEASE_PAGE
 
-    return ReleaseInfo(version=version, page_url=page_url)
+    return ReleaseInfo(tag=tag.strip(), version=version, page_url=page_url)
 
 
 def check_for_updates(
@@ -131,6 +133,7 @@ def check_for_updates(
         current_version=current_version,
         latest_version=release.version,
         page_url=release.page_url,
+        tag=release.tag,
     )
 
 

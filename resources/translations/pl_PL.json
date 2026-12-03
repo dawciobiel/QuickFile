@@ -820,5 +820,19 @@
     "UpdateChecker.The release information must be a JSON object.": "Informacje o wydaniu muszą być obiektem JSON.",
     "UpdateChecker.The release information does not contain a tag_name.": "Informacje o wydaniu nie zawierają pola tag_name.",
     "UpdateChecker.The release tag {tag} is not a valid version.": "Tag wydania {tag} nie jest poprawną wersją.",
-    "UpdateChecker.Update check failed": "Sprawdzanie aktualizacji nie powiodło się"
+    "UpdateChecker.Update check failed": "Sprawdzanie aktualizacji nie powiodło się",
+    "UpdateChecker.Download the package now?": "Czy pobrać teraz paczkę?",
+    "UpdateChecker.Save release package": "Zapisz paczkę wydania",
+    "UpdateChecker.Python wheel (*.whl)": "Paczka Python (*.whl)",
+    "UpdateChecker.Package downloaded": "Paczka pobrana",
+    "UpdateChecker.Saved {name} to:\n{path}\n\nThe SHA-256 checksum matches the release manifest.": "Zapisano {name} w:\n{path}\n\nSuma SHA-256 jest zgodna z manifestem wydania.",
+    "UpdateChecker.Download failed": "Pobieranie nie powiodło się",
+    "ReleaseDownload.Cannot read the checksum manifest: {error}": "Nie można odczytać manifestu sum kontrolnych: {error}",
+    "ReleaseDownload.The checksum manifest is too large.": "Manifest sum kontrolnych jest zbyt duży.",
+    "ReleaseDownload.Cannot parse the checksum manifest: {error}": "Nie można odczytać manifestu sum kontrolnych: {error}",
+    "ReleaseDownload.Cannot download {name}: {error}": "Nie można pobrać {name}: {error}",
+    "ReleaseDownload.The release package {name} is too large.": "Paczka wydania {name} jest zbyt duża.",
+    "ReleaseDownload.Checksum mismatch for {name}: expected {expected}, got {actual}.": "Niezgodna suma kontrolna dla {name}: oczekiwano {expected}, otrzymano {actual}.",
+    "ReleaseDownload.No application package for version {version} in the checksum manifest.": "Brak paczki aplikacji dla wersji {version} w manifeście sum kontrolnych.",
+    "ReleaseDownload.More than one application package for version {version} in the checksum manifest.": "Więcej niż jedna paczka aplikacji dla wersji {version} w manifeście sum kontrolnych."
 }

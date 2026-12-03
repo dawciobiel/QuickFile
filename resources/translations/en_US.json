@@ -820,5 +820,19 @@
     "UpdateChecker.The release information must be a JSON object.": "The release information must be a JSON object.",
     "UpdateChecker.The release information does not contain a tag_name.": "The release information does not contain a tag_name.",
     "UpdateChecker.The release tag {tag} is not a valid version.": "The release tag {tag} is not a valid version.",
-    "UpdateChecker.Update check failed": "Update check failed"
+    "UpdateChecker.Update check failed": "Update check failed",
+    "UpdateChecker.Download the package now?": "Download the package now?",
+    "UpdateChecker.Save release package": "Save release package",
+    "UpdateChecker.Python wheel (*.whl)": "Python wheel (*.whl)",
+    "UpdateChecker.Package downloaded": "Package downloaded",
+    "UpdateChecker.Saved {name} to:\n{path}\n\nThe SHA-256 checksum matches the release manifest.": "Saved {name} to:\n{path}\n\nThe SHA-256 checksum matches the release manifest.",
+    "UpdateChecker.Download failed": "Download failed",
+    "ReleaseDownload.Cannot read the checksum manifest: {error}": "Cannot read the checksum manifest: {error}",
+    "ReleaseDownload.The checksum manifest is too large.": "The checksum manifest is too large.",
+    "ReleaseDownload.Cannot parse the checksum manifest: {error}": "Cannot parse the checksum manifest: {error}",
+    "ReleaseDownload.Cannot download {name}: {error}": "Cannot download {name}: {error}",
+    "ReleaseDownload.The release package {name} is too large.": "The release package {name} is too large.",
+    "ReleaseDownload.Checksum mismatch for {name}: expected {expected}, got {actual}.": "Checksum mismatch for {name}: expected {expected}, got {actual}.",
+    "ReleaseDownload.No application package for version {version} in the checksum manifest.": "No application package for version {version} in the checksum manifest.",
+    "ReleaseDownload.More than one application package for version {version} in the checksum manifest.": "More than one application package for version {version} in the checksum manifest."
 }

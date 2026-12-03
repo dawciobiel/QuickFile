@@ -2,9 +2,10 @@
 
 Akcja **Pomoc → Sprawdź aktualizacje** (`help.check_updates`) porównuje
 uruchomioną wersję QuickFile z najnowszym oficjalnym wydaniem na GitHubie.
-Jest to na razie **tylko sprawdzanie**: aplikacja nie pobiera ani nie
-instaluje aktualizacji. Użytkownik dostaje numer nowszej wersji i adres strony
-wydania, z której może pobrać paczkę ręcznie.
+Gdy dostępna jest nowsza wersja, użytkownik może pobrać paczkę wydania
+(`QuickFile-<wersja>-py3-none-any.whl`) bezpośrednio z okna komunikatu.
+Pobranie jest weryfikowane sumą SHA-256 z manifestu `SHA256SUMS`; aplikacja
+nadal **nie instaluje** aktualizacji automatycznie.
 
 Implementacja: `app/update_checker.py` (pobranie i porównanie wersji),
 `utils/update_check_dialog.py` (wynik w oknie komunikatu) oraz
@@ -29,14 +30,45 @@ Implementacja: `app/update_checker.py` (pobranie i porównanie wersji),
    kończą się komunikatem ostrzegawczym. Wyjątek nie wydostaje się z zadania
    w tle i nie zamyka aplikacji.
 
+## Pobieranie paczki
+
+Przy nowszym wydaniu okno pyta „Czy pobrać teraz paczkę?”. Po wybraniu
+miejsca zapisu pobieranie odbywa się w tle:
+
+1. Z wydania pobierany jest manifest
+   `https://github.com/dawciobiel/QuickFile/releases/download/<tag>/SHA256SUMS`.
+   Manifest ma format `sha256sum`: 64 znaki małej litery hasha, odstęp
+   (opcjonalnie `*`) i **sama nazwa pliku** bez ścieżki. Puste linie są
+   pomijane; duplikat nazwy, niepoprawny hash albo ścieżka przerywają pracę.
+2. W manifeście szukana jest dokładnie jedna paczka
+   `quickfile-<wersja>-*.whl` (porównanie bez względu na wielkość liter).
+   Brak paczki albo kilka pasujących paczek to błąd — aplikacja nie zgaduje.
+3. Plik jest zapisywany do pliku tymczasowego w katalogu docelowym. SHA-256
+   jest liczony w trakcie transmisji razem z rozmiarem (limit 512 MiB).
+4. Po zgodności hasha plik tymczasowy jest atomowo przenoszony na wybraną
+   nazwę. Przy niezgodności, przekroczeniu limitu albo błędzie sieci plik
+   tymczasowy jest usuwany, więc nie zostaje częściowa „paczka”.
+
+Po sukcesie okno pokazuje nazwę pliku, ścieżkę i informację, że suma SHA-256
+jest zgodna z manifestem. Manifest i paczka pochodzą z tego samego wydania
+GitHub; mechanizm wykrywa uszkodzenie transmisji i podmianę pliku, ale nie
+zastępuje podpisów kryptograficznych.
+
+Wydania publikują paczkę i manifest przez
+`scripts/publish_plugin_packages.py --extra-asset dist/app/*.whl`. Manifest
+`SHA256SUMS` obejmuje **wszystkie** assety wydania (paczki wtyczek,
+`plugin-index.json` i wheel aplikacji) i jest wysyłany jako ostatni.
+
 ## Czego ta wersja nie robi
 
-* Nie pobiera plików wydania i nie weryfikuje ich sum kontrolnych.
 * Nie instaluje ani nie podmienia uruchomionej aplikacji.
 * Nie sprawdza niczego automatycznie przy starcie — jedynym wyzwalaczem jest
   jawne polecenie użytkownika.
 * Nie obsługuje kanału beta; porównywany jest wyłącznie najnowszy oficjalny
   release zwrócony przez API.
+* Nie podpisuje manifestu kluczem GPG.
 
-Testy: `tests/unit/test_update_checker.py`. Wszystkie połączenia sieciowe są
+Testy: `tests/unit/test_update_checker.py`,
+`tests/unit/test_release_download.py` i
+`tests/unit/test_publish_plugin_packages.py`. Wszystkie połączenia sieciowe są
 wstrzykiwane, więc testy nie łączą się z GitHubem.
