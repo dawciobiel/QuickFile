@@ -491,6 +491,25 @@ Dialog kopiowania pokazuje limit w MB/s (`1 MB = 1024 * 1024 B`); wartość
 `speed_limit_bytes_per_second = 0`. Okno przenoszenia używa tego samego
 formularza, ale ukrywa pole limitu, bo przenoszenie nie kopiuje danych.
 
+### `org.quickfile.move_operation`
+
+Sandboxowana wtyczka przenoszenia (`move_items`, `TaskType.MOVE`). Opcja
+`overwrite` (domyślnie `False`) działa na poziomie całego przenoszonego
+elementu:
+
+* `False`: jeśli w miejscu docelowym istnieje już element o tej samej nazwie,
+  cały element źródłowy zostaje na miejscu, a cel nie jest zmieniany. Dzięki
+  temu przenoszenie katalogu nigdy nie kończy się częściowym scaleniem.
+* `True`: plik docelowy jest zastępowany. Katalog źródłowy jest scalany
+  z istniejącym katalogiem docelowym (kolizje są nadpisywane), a następnie
+  usuwany.
+
+Najpierw próbowany jest atomowy `os.rename`. Jeśli system plików na to nie
+pozwala (np. przenoszenie między partycjami), wtyczka kopiuje dane
+fragmentami po 64 KiB, zachowuje metadane przez `shutil.copystat` i usuwa
+źródło po udanym zapisie. Postęp jest raportowany także dla pominiętych
+elementów, więc zadanie kończy się na 100%.
+
 ### `org.quickfile.delete_operation`
 
 Sandboxowana wtyczka usuwania (`delete_items`, `TaskType.DELETE`). Respektuje
