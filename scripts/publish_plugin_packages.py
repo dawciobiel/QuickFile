@@ -29,6 +29,17 @@ import zipfile
 from dataclasses import dataclass
 from typing import Dict, List, Optional, Sequence
 
+# When run as ``python scripts/publish_plugin_packages.py`` only the scripts
+# directory is on sys.path; the manifest module lives in the application tree.
+_PROJECT_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+if _PROJECT_ROOT not in sys.path:
+    sys.path.insert(0, _PROJECT_ROOT)
+
+from app.release_manifest import (
+    CHECKSUM_MANIFEST_NAME,
+    render_checksum_manifest,
+)
+
 INDEX_NAME = "plugin-index.json"
 INDEX_SCHEMA_VERSION = 1
 VERSION_PATTERN = re.compile(r"^\d+(\.\d+)*$")
@@ -132,9 +143,12 @@ def publish_packages(
     gh: GhClient,
     dry_run: bool = False,
     create_release: bool = False,
+    extra_assets: Sequence[str] = (),
 ) -> List[Action]:
     """Upload every missing package; leave identical assets alone."""
     packages = _collect_packages(package_dirs)
+    extras = _collect_extra_assets(extra_assets)
+    _reject_duplicate_names(packages + extras)
     actions: List[Action] = []
 
     try:
@@ -151,9 +165,18 @@ def publish_packages(
         for package in packages:
             _publish_asset(tag, package, gh, assets, actions, dry_run, scratch)
 
+        index = _write_index(packages, scratch)
+        _publish_asset(
+            tag, index, gh, assets, actions, dry_run, scratch
+        )
+
+        entries = {
+            package.name: package.sha256 for package in packages + extras
+        }
+        entries[index.name] = index.sha256
         _publish_asset(
             tag,
-            _write_index(packages, scratch),
+            _write_checksum_manifest(entries, scratch),
             gh,
             assets,
             actions,
@@ -223,6 +246,32 @@ def _collect_packages(package_dirs: Sequence[str]) -> List[Package]:
     return packages
 
 
+def _collect_extra_assets(paths: Sequence[str]) -> List[Package]:
+    assets = []
+    for path in paths:
+        path = os.fspath(path)
+        if not os.path.isfile(path):
+            raise PublishError(f"Extra asset not found: {path}")
+        name = os.path.basename(path)
+        if not name or name in (".", ".."):
+            raise PublishError(f"Invalid extra asset name: {name!r}")
+        assets.append(
+            Package(path, name, os.path.getsize(path), _hash_file(path))
+        )
+    return assets
+
+
+def _reject_duplicate_names(packages: Sequence[Package]) -> None:
+    seen = {}
+    for package in packages:
+        if package.name in seen:
+            raise PublishError(
+                f"Duplicate package name {package.name} in "
+                f"{seen[package.name]} and {package.path}."
+            )
+        seen[package.name] = package.path
+
+
 def _read_package_identity(path: str, name: str):
     """Read ``id`` and ``version`` from ``metadata.json`` inside the package."""
     try:
@@ -288,6 +337,22 @@ def _write_index(packages: Sequence[Package], scratch: str) -> Package:
     return Package(path, INDEX_NAME, os.path.getsize(path), _hash_file(path))
 
 
+def _write_checksum_manifest(
+    entries: Dict[str, str], scratch: str
+) -> Package:
+    """Render ``SHA256SUMS`` from every asset in the release."""
+    path = os.path.join(scratch, CHECKSUM_MANIFEST_NAME)
+    content = render_checksum_manifest(entries)
+    with open(path, "w", encoding="utf-8", newline="\n") as handle:
+        handle.write(content)
+    return Package(
+        path,
+        CHECKSUM_MANIFEST_NAME,
+        os.path.getsize(path),
+        _hash_file(path),
+    )
+
+
 def _version_key(version: str):
     return tuple(map(int, version.split(".")))
 
@@ -351,6 +416,13 @@ def main(argv: Optional[List[str]] = None, client: Optional[object] = None) -> i
         action="store_true",
         help="Create the release for an existing tag if it is missing.",
     )
+    parser.add_argument(
+        "--extra-asset",
+        action="append",
+        default=[],
+        metavar="PATH",
+        help="Additional release asset, for example the application wheel.",
+    )
     arguments = parser.parse_args(argv)
 
     gh = client or GhClient(repo=arguments.repo)
@@ -361,6 +433,7 @@ def main(argv: Optional[List[str]] = None, client: Optional[object] = None) -> i
             gh,
             dry_run=arguments.dry_run,
             create_release=arguments.create_release,
+            extra_assets=arguments.extra_asset,
         )
     except (PublishError, OSError) as error:
         print(f"error: {error}", file=sys.stderr)

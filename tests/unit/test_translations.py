@@ -99,6 +99,9 @@ INTERNAL_ERROR_MODULES = {
     "app/plugin_system/protocol.py",
     "app/plugin_system/runtime.py",
     "app/plugin_task_interface.py",
+    # Raw ValueError messages from the shared SHA256SUMS parser are wrapped in
+    # a translated ReleaseDownloadError by app/release_download.py.
+    "app/release_manifest.py",
 }
 TASK_NOTIFICATION = "Notify on '{task}' completion"
 UI_DIR = os.path.join(PROJECT_ROOT, "ui")

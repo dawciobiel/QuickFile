@@ -111,8 +111,12 @@ Publikacja paczek w GitHub Release:
 
 ```bash
 python scripts/publish_plugin_packages.py --tag v0.21.15 \
-    --packages dist/plugins dist/plugins-external
+    --packages dist/plugins dist/plugins-external \
+    --extra-asset dist/app/*.whl
 ```
+
+Workflow buduje wheel aplikacji (`python -m build --wheel --outdir dist/app`), przekazuje
+go przez `--extra-asset` i publikuje `SHA256SUMS` obejmujący wszystkie assety wydania.
 
 Skrypt jest idempotentny i odmawia nadpisania assetu o innym SHA-256. `--dry-run` pokazuje
 plan, a `--create-release` tworzy wydanie dla istniejącego tagu. Workflow

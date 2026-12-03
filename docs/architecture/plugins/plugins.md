@@ -788,7 +788,9 @@ Publikację wykonuje skrypt, nie YAML:
 
 ```
 python scripts/publish_plugin_packages.py --tag v0.21.15 \
-    --packages dist/plugins dist/plugins-external [--repo owner/repo] [--dry-run] [--create-release]
+    --packages dist/plugins dist/plugins-external \
+    [--extra-asset dist/app/*.whl] \
+    [--repo owner/repo] [--dry-run] [--create-release]
 ```
 
 Zasady:
@@ -810,6 +812,12 @@ Zasady:
 *   Skrypt generuje także `plugin-index.json` (format i zasady: „Kanał: `plugin-index.json`”)
     z **tych samych** plików, które wysyła, i uploaduje go **na końcu**. Indeks jest
     deterministyczny i podlega tym samym regułom idempotencji co paczki.
+*   `--extra-asset` dodaje do wydania plik spoza katalogów paczek — workflow podaje tam
+    `dist/app/*.whl`, czyli wheel aplikacji zbudowany przez `python -m build --wheel`.
+*   Skrypt generuje na końcu `SHA256SUMS` obejmujący **wszystkie** assety wydania
+    (paczki, `plugin-index.json` i pliki z `--extra-asset`). Manifest ma format
+    `sha256sum` i jest deterministyczny. Dzięki temu klient pobierający aplikację ma
+    jedno źródło sum kontrolnych; szczegóły: `docs/architecture/update-check.md`.
 
 ### Poza zakresem
 
