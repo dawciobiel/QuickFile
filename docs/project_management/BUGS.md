@@ -34,6 +34,18 @@
   still reaches 100%. Skipped bytes do not consume the speed limit.
   `copy_operation` 1.0.3; covered by `tests/unit/test_copy_options.py`.
 
+### Move (2026-12-03)
+
+- **The move dialog overwrite option was ignored**: `move_operation` never read
+  `options["overwrite"]`, so `os.rename` replaced an existing destination file
+  even when the checkbox was off. A top-level item whose destination exists is
+  now skipped when `overwrite=False` (the source stays untouched); `True`
+  replaces files and merges a source directory into the existing destination
+  before removing it. The atomic rename now counts progress from the
+  destination path, which actually exists after the rename, so same-filesystem
+  moves reach 100% too. `move_operation` 1.0.2; covered by
+  `tests/unit/test_move_options.py`.
+
 ### Admin relaunch (2026-12-03)
 
 - **Closing the elevated instance left no QuickFile running**: the original

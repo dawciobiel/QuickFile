@@ -12,6 +12,7 @@ class MoveTask(PluginTask):
         self.source_paths = source_paths
         self.destination_path = destination_path
         self.options = options
+        self.overwrite = bool(options.get("overwrite", False))
         self.total_size = 0
         self.processed_size = 0
         self.last_progress_update = 0
@@ -34,17 +35,23 @@ class MoveTask(PluginTask):
             basename = os.path.basename(src)
             dest = os.path.join(self.destination_path, basename)
 
+            if not self.overwrite and os.path.lexists(dest):
+                self._skip_path(ctx, src)
+                continue
+
             try:
                 # Try atomic rename first (fastest, same filesystem)
                 os.rename(src, dest)
-                # If successful, update progress by the size of the moved item
-                self._update_progress_after_rename(ctx, src)
+                # The source path no longer exists; count the moved destination.
+                self._update_progress_after_rename(ctx, dest)
             except OSError:
                 # Fallback to copy + delete (cross-filesystem)
                 if os.path.isdir(src):
                     self._move_tree_recursive(ctx, src, dest)
                 else:
                     self._move_file_chunked(ctx, src, dest)
+
+        self._report_progress(ctx, force=True)
 
     def _update_progress_after_rename(self, ctx, path):
         """Updates progress counter after a fast rename operation."""
@@ -55,7 +62,7 @@ class MoveTask(PluginTask):
                 for f in files:
                     self.processed_size += os.path.getsize(os.path.join(root, f))
         
-        self._emit_progress(ctx)
+        self._report_progress(ctx)
 
     def _move_tree_recursive(self, ctx, src, dest):
         ctx.check_cancelled()
@@ -93,15 +100,37 @@ class MoveTask(PluginTask):
                 
                 fdest.write(chunk)
                 self.processed_size += len(chunk)
-                self._emit_progress(ctx)
+                self._report_progress(ctx)
         
         shutil.copystat(src, dest)
         os.remove(src)
 
-    def _emit_progress(self, ctx):
-        if self.total_size > 0:
-            pct = int(self.processed_size * 100 / self.total_size)
-            if pct != self.last_pct and (time.time() - self.last_progress_update > 0.1):
-                ctx.progress(pct)
-                self.last_pct = pct
-                self.last_progress_update = time.time()
+    def _skip_path(self, ctx, path):
+        """Count a destination that already exists without moving anything."""
+        try:
+            if os.path.isfile(path):
+                self.processed_size += os.path.getsize(path)
+            elif os.path.isdir(path):
+                for root, _, files in os.walk(path):
+                    for name in files:
+                        try:
+                            self.processed_size += os.path.getsize(
+                                os.path.join(root, name)
+                            )
+                        except OSError:
+                            pass
+        except OSError:
+            pass
+        self._report_progress(ctx)
+
+    def _report_progress(self, ctx, force=False):
+        if self.total_size <= 0:
+            return
+
+        pct = int(self.processed_size * 100 / self.total_size)
+        if pct != self.last_pct and (
+            force or time.time() - self.last_progress_update > 0.1
+        ):
+            ctx.progress(pct)
+            self.last_pct = pct
+            self.last_progress_update = time.time()
