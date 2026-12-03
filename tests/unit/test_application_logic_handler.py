@@ -503,3 +503,9 @@ def test_relaunch_as_admin_reports_the_failure_detail(app_logic_handler, mocker)
     assert error.call_args.args[2] == (
         "Could not start QuickFile with administrator rights: permission denied"
     )
+
+
+def test_check_for_updates_delegates_to_the_dialog_handler(app_logic_handler):
+    app_logic_handler.check_for_updates()
+
+    app_logic_handler.dialog_handler.check_for_updates.assert_called_once_with()

@@ -37,6 +37,8 @@ from utils.search_dialog import SearchDialog
 from utils.settings_dialog import SettingsDialog
 from utils.shortcuts_dialog import ShortcutsDialog
 from utils.sync_dialog import SyncDialog
+from utils.update_check_dialog import check_for_updates_interactive
+from __version__ import __version__
 
 
 class DialogHandler:
@@ -62,6 +64,11 @@ class DialogHandler:
         action_logger.log_action("show_about")
         dialog = AboutDialog(self.main_window)
         dialog.exec()
+
+    def check_for_updates(self):
+        """Check GitHub Releases in the background and report the result."""
+        action_logger.log_action("check_for_updates")
+        check_for_updates_interactive(self.main_window, __version__)
 
     def show_file_viewer_dialog(self, checked=False):
         selected_path = self.ui_state_provider.get_current_selected_path()

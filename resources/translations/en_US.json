@@ -808,5 +808,17 @@
     "ApplicationLogicHandler.No command defined for this file type.": "No command defined for this file type.",
     "ApplicationLogicHandler.{command} exited with status {status} for {path}": "{command} exited with status {status} for {path}",
     "TaskQueueManager.Plugin '{plugin}' not found.": "Plugin '{plugin}' not found.",
-    "TaskQueueManager.Task type '{task}' requires a 'plugin_id' in options.": "Task type '{task}' requires a 'plugin_id' in options."
+    "TaskQueueManager.Task type '{task}' requires a 'plugin_id' in options.": "Task type '{task}' requires a 'plugin_id' in options.",
+    "MenuPanel.Check for Updates": "Check for Updates",
+    "UpdateChecker.Update available": "Update available",
+    "UpdateChecker.No updates": "No updates",
+    "UpdateChecker.QuickFile {latest} is available. You are running {current}.\n\nDownload it from the release page:\n{url}": "QuickFile {latest} is available. You are running {current}.\n\nDownload it from the release page:\n{url}",
+    "UpdateChecker.You are running the latest version of QuickFile ({version}).": "You are running the latest version of QuickFile ({version}).",
+    "UpdateChecker.Cannot check for updates: {error}": "Cannot check for updates: {error}",
+    "UpdateChecker.Cannot parse the release information: {error}": "Cannot parse the release information: {error}",
+    "UpdateChecker.The release information is too large.": "The release information is too large.",
+    "UpdateChecker.The release information must be a JSON object.": "The release information must be a JSON object.",
+    "UpdateChecker.The release information does not contain a tag_name.": "The release information does not contain a tag_name.",
+    "UpdateChecker.The release tag {tag} is not a valid version.": "The release tag {tag} is not a valid version.",
+    "UpdateChecker.Update check failed": "Update check failed"
 }

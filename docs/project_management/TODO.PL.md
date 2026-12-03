@@ -37,8 +37,11 @@
     - Dla katalogów `Enter` nadal wchodzi do katalogu. Dwuklik również otwiera plik programem systemowym; wbudowany podgląd i edytor pozostają dostępne przez `F3`/`F4` i menu.
     - Testy: `tests/unit/test_flat_view_enter.py`, `tests/unit/test_open_file_system_default.py`.
     
-- [ ] **Feature: System aktualizacji**:
-    - Zaprojektowanie odpowiedniego systemu pobierania i instalowania aktualizacji dla aplikacji, motywów, zasobów, tłumaczeń i pluginów.
+- [x] **Feature: Sprawdzanie aktualizacji aplikacji** (pierwszy etap):
+    - **Pomoc → Sprawdź aktualizacje** odpytuje GitHub Releases API o najnowsze oficjalne wydanie, porównuje je z `__version__` i pokazuje numer nowszej wersji oraz link do strony wydania. Sprawdzanie działa w tle, nic nie pobiera ani nie instaluje i nie uruchamia się automatycznie przy starcie.
+    - Implementacja: `app/update_checker.py`, `utils/update_check_dialog.py`; testy: `tests/unit/test_update_checker.py`; opis: `docs/architecture/update-check.md`.
+- [ ] **Feature: System aktualizacji** (kolejne etapy):
+    - Pobieranie i instalowanie aktualizacji aplikacji, motywów, zasobów, tłumaczeń i pluginów.
     - System aktualizacji powinien wspierać wersję oficjalną aplikacji.
     - Przydałby się również system do aktualizacji wersji beta (przewidziana jako wersja binarna, bez kodów źródłowych).
 

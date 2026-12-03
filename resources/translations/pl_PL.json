@@ -808,5 +808,17 @@
     "ApplicationLogicHandler.No command defined for this file type.": "Nie zdefiniowano polecenia dla tego typu pliku.",
     "ApplicationLogicHandler.{command} exited with status {status} for {path}": "Polecenie {command} zakończyło się kodem {status} dla {path}",
     "TaskQueueManager.Plugin '{plugin}' not found.": "Nie znaleziono wtyczki „{plugin}”.",
-    "TaskQueueManager.Task type '{task}' requires a 'plugin_id' in options.": "Typ zadania „{task}” wymaga opcji „plugin_id”."
+    "TaskQueueManager.Task type '{task}' requires a 'plugin_id' in options.": "Typ zadania „{task}” wymaga opcji „plugin_id”.",
+    "MenuPanel.Check for Updates": "Sprawdź aktualizacje",
+    "UpdateChecker.Update available": "Aktualizacja dostępna",
+    "UpdateChecker.No updates": "Brak aktualizacji",
+    "UpdateChecker.QuickFile {latest} is available. You are running {current}.\n\nDownload it from the release page:\n{url}": "Dostępna jest wersja QuickFile {latest}. Używasz wersji {current}.\n\nPobierz ją ze strony wydania:\n{url}",
+    "UpdateChecker.You are running the latest version of QuickFile ({version}).": "Używasz najnowszej wersji QuickFile ({version}).",
+    "UpdateChecker.Cannot check for updates: {error}": "Nie można sprawdzić aktualizacji: {error}",
+    "UpdateChecker.Cannot parse the release information: {error}": "Nie można odczytać informacji o wydaniu: {error}",
+    "UpdateChecker.The release information is too large.": "Informacje o wydaniu są zbyt duże.",
+    "UpdateChecker.The release information must be a JSON object.": "Informacje o wydaniu muszą być obiektem JSON.",
+    "UpdateChecker.The release information does not contain a tag_name.": "Informacje o wydaniu nie zawierają pola tag_name.",
+    "UpdateChecker.The release tag {tag} is not a valid version.": "Tag wydania {tag} nie jest poprawną wersją.",
+    "UpdateChecker.Update check failed": "Sprawdzanie aktualizacji nie powiodło się"
 }
