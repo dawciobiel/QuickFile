@@ -10,31 +10,14 @@ at or below the limit. Sleeps are split into short slices so cancellation and
 pause stay responsive even for a very low limit.
 """
 
-import importlib
-import sys
-from contextlib import contextmanager
-
 import pytest
 
 from app.plugin_system.api import TaskCancelled
-from tests.plugin_helpers import get_latest_plugin_path
+from tests.plugin_helpers import load_plugin_modules
 
 
-@contextmanager
 def load_copy_tasks():
-    """Import the latest copy plugin modules the way the sandbox runtime does."""
-    version_dir = get_latest_plugin_path("org.quickfile", "copy_operation")
-    saved = {name: sys.modules.pop(name, None) for name in ("plugin", "tasks")}
-    sys.path.insert(0, version_dir)
-    try:
-        yield importlib.import_module("tasks")
-    finally:
-        sys.path.remove(version_dir)
-        sys.modules.pop("plugin", None)
-        sys.modules.pop("tasks", None)
-        for name, module in saved.items():
-            if module is not None:
-                sys.modules[name] = module
+    return load_plugin_modules("copy_operation")
 
 
 class FakeTime:

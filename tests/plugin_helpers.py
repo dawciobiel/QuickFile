@@ -3,8 +3,11 @@
 # See LICENSE file for details.
 
 import glob
+import importlib
 import json
 import os
+import sys
+from contextlib import contextmanager
 from typing import Iterator, List, Tuple
 
 from packaging import version
@@ -67,6 +70,28 @@ def iter_plugin_metadata(
             continue
         seen.add(metadata['id'])
         yield metadata_path, metadata
+
+
+@contextmanager
+def load_plugin_modules(plugin_name: str, plugin_group: str = "org.quickfile"):
+    """Import ``plugin`` and ``tasks`` the way the sandbox runtime does.
+
+    The plugin directory goes on ``sys.path`` and the modules are removed from
+    ``sys.modules`` afterwards, so several plugins with a top-level ``tasks``
+    module can be tested in one process.
+    """
+    version_dir = get_latest_plugin_path(plugin_group, plugin_name)
+    saved = {name: sys.modules.pop(name, None) for name in ("plugin", "tasks")}
+    sys.path.insert(0, version_dir)
+    try:
+        yield importlib.import_module("tasks")
+    finally:
+        sys.path.remove(version_dir)
+        sys.modules.pop("plugin", None)
+        sys.modules.pop("tasks", None)
+        for name, module in saved.items():
+            if module is not None:
+                sys.modules[name] = module
 
 
 def get_latest_plugin_path(plugin_group: str, plugin_name: str) -> str:
