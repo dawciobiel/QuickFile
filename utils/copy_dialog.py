@@ -100,6 +100,8 @@ class CopyDialog(QDialog):
         self.destination_label_title.setText(translation_manager.translate("CopyDialog", "Destination:"))
         self.overwrite_checkbox.setText(translation_manager.translate("CopyDialog", "Overwrite existing files"))
         self.preserve_timestamp_checkbox.setText(translation_manager.translate("CopyDialog", "Preserve original modification date"))
+        self.speed_limit_spinbox.setSpecialValueText(translation_manager.translate("CopyDialog", "Unlimited"))
+        self.speed_limit_spinbox.setToolTip(translation_manager.translate("CopyDialog", "0 means no limit"))
         self.overall_progress_label.setText(translation_manager.translate("CopyDialog", "Overall Progress:"))
         
         self.start_button.setText(translation_manager.translate("Buttons", "Start"))
@@ -110,6 +112,10 @@ class CopyDialog(QDialog):
         return {
             "overwrite": self.overwrite_checkbox.isChecked(),
             "preserve_timestamp": self.preserve_timestamp_checkbox.isChecked(),
+            # The dialog uses MB/s, the plugin works in bytes per second.
+            "speed_limit_bytes_per_second": int(
+                self.speed_limit_spinbox.value() * 1024 * 1024
+            ),
             "plugin_id": COPY_PLUGIN_ID,
         }
 

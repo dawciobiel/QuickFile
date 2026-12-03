@@ -46,7 +46,7 @@
     - Zabezpieczenie kodu źródłowego aplikacji przed kradzieżą.
     - Dodanie licencji, ukrycie kodu źródłowego co najmniej w wersji beta.
 
-- [ ] **Feature Pręskość kopiowania**: Możliwość ustalania maksymalnej prędkości podczas procesu kopiowaniu plików. To powinien być jakiś suwak lub spinner w oknie dialogowym aktualnie wykonywanego procesu kopiowania. A swoją drogą nie wiem, jak zaimplementować ogranicznik prędkości kopiowanych plików. 
+- [x] **Feature Prędkość kopiowania**: Możliwość ustalania maksymalnej prędkości podczas kopiowania plików. Pole **Speed limit** w oknie kopiowania (`0` = bez limitu, jednostka MB/s) przekazuje `speed_limit_bytes_per_second` do wtyczki `copy_operation` 1.0.2. Wtyczka kopiuje fragmentami po 64 KiB i usypia po każdym fragmencie, aby średnia prędkość nie przekroczyła limitu; sen jest dzielony na odcinki 50 ms, dzięki czemu pauza i anulowanie działają również przy bardzo niskim limicie. Testy: `tests/unit/test_copy_speed_limit.py`; opis: `docs/architecture/plugins/plugins.md`.
 
 - [ ] **Feature**: Pod Windows (i jego systemem plików) czasami może być problem ze zbyt długimi nazwami plików lub zbyt długą ścieżką. Przyjrzeć się temu problemowi i dodać odpowiednią funkcjonalność dla "zachowania nazwy pliku".
 
