@@ -6,7 +6,7 @@ import subprocess
 import platform
 import time
 
-from PyQt6.QtCore import QObject, QTimer
+from PyQt6.QtCore import QObject, Qt, QTimer
 from PyQt6.QtWidgets import QMessageBox
 
 from app.admin_relaunch import (
@@ -341,26 +341,37 @@ class ApplicationLogicHandler(QObject):
             lambda: self._poll_relaunch(process, ack_path, deadline),
         )
 
-    def _poll_relaunch(self, process, ack_path, deadline):
-        """Close only after the elevated instance reports a working window."""
-        # A complete acknowledgement contains a pid; an empty or partially
-        # written file means the elevated process is still starting.
-        if read_ack_pid(ack_path) is not None:
-            self._remove_ack(ack_path)
-            self.main_window.close()
-            return
+    def _poll_relaunch(self, process, ack_path, deadline, elevated_started=False):
+        """Hide while the elevated instance runs, then restore this window.
 
+        The original process stays alive as the parent of ``pkexec``. When the
+        elevated window is closed the launcher exits and this window comes
+        back with the same panels and session state instead of leaving the
+        user without a running application.
+        """
         exit_code = process.poll()
         if exit_code is not None:
-            self._remove_ack(ack_path)
-            self.main_window.statusBar().clearMessage()
+            if elevated_started:
+                self._return_from_elevated_mode()
+            else:
+                self._remove_ack(ack_path)
+                self.main_window.statusBar().clearMessage()
             # A clean exit without an acknowledgement means the elevated
             # instance ran and was closed; it is not a relaunch failure.
             if exit_code != 0:
                 self._report_relaunch_exit(exit_code)
             return
 
-        if time.monotonic() >= deadline:
+        # A complete acknowledgement contains a pid; an empty or partially
+        # written file means the elevated process is still starting.
+        if not elevated_started and read_ack_pid(ack_path) is not None:
+            elevated_started = True
+            self._remove_ack(ack_path)
+            self._enter_elevated_mode()
+
+        # The startup timeout only covers authorization and startup. Once the
+        # elevated window is up it may stay open as long as the user needs.
+        if not elevated_started and time.monotonic() >= deadline:
             self._remove_ack(ack_path)
             process.terminate()
             self.main_window.statusBar().clearMessage()
@@ -376,8 +387,29 @@ class ApplicationLogicHandler(QObject):
 
         QTimer.singleShot(
             RELAUNCH_POLL_INTERVAL_MS,
-            lambda: self._poll_relaunch(process, ack_path, deadline),
+            lambda: self._poll_relaunch(
+                process, ack_path, deadline, elevated_started
+            ),
         )
+
+    def _enter_elevated_mode(self):
+        """Hide this window and keep the process alive for the return trip."""
+        self.main_window.statusBar().clearMessage()
+        self.main_window.setAttribute(Qt.WidgetAttribute.WA_QuitOnClose, False)
+        self.main_window.hide()
+
+    def _return_from_elevated_mode(self):
+        """Show the original window again after the elevated instance exits."""
+        self.main_window.statusBar().clearMessage()
+        self.main_window.setAttribute(Qt.WidgetAttribute.WA_QuitOnClose, True)
+        refresh = getattr(
+            self.main_window.folder_browser, "refresh_all_views", None
+        )
+        if callable(refresh):
+            refresh()
+        self.main_window.show()
+        self.main_window.raise_()
+        self.main_window.activateWindow()
 
     def _report_relaunch_exit(self, exit_code):
         if exit_code in (126, 127):

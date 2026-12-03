@@ -246,7 +246,7 @@ def _ack_path_from(launch):
     return extra[0][len(RELAUNCH_ACK_ARGUMENT) :]
 
 
-def test_relaunch_as_admin_closes_after_the_elevated_instance_acknowledges(
+def test_relaunch_as_admin_hides_and_returns_after_the_elevated_instance_exits(
     app_logic_handler, mocker
 ):
     import os
@@ -262,8 +262,85 @@ def test_relaunch_as_admin_closes_after_the_elevated_instance_acknowledges(
         stream.write(str(process.pid))
     callbacks[0]()
 
-    app_logic_handler.main_window.close.assert_called_once_with()
+    app_logic_handler.main_window.hide.assert_called_once_with()
+    app_logic_handler.main_window.show.assert_not_called()
+    app_logic_handler.main_window.close.assert_not_called()
     assert os.path.exists(ack_path) is False
+
+    process.exit_code = 0
+    callbacks[1]()
+
+    app_logic_handler.main_window.show.assert_called_once_with()
+    app_logic_handler.main_window.raise_.assert_called_once_with()
+    app_logic_handler.main_window.activateWindow.assert_called_once_with()
+    app_logic_handler.main_window.folder_browser.refresh_all_views.assert_called_once_with()
+    app_logic_handler.main_window.close.assert_not_called()
+
+
+def test_relaunch_as_admin_restores_the_window_before_reporting_a_crash(
+    app_logic_handler, mocker
+):
+    error = mocker.patch("app.application_logic_handler.show_error_message")
+    process = _FakeRelaunchProcess()
+    callbacks, launch = _relaunch_once(app_logic_handler, mocker, process)
+    ack_path = _ack_path_from(launch)
+
+    with open(ack_path, "w", encoding="ascii") as stream:
+        stream.write(str(process.pid))
+    callbacks[0]()
+
+    process.exit_code = 1
+    callbacks[1]()
+
+    app_logic_handler.main_window.show.assert_called_once_with()
+    error.assert_called_once()
+    assert "exit code 1" in error.call_args.args[2]
+
+
+def test_enter_and_return_toggle_the_quit_on_close_attribute(
+    app_logic_handler, qapp
+):
+    from PyQt6.QtCore import Qt
+    from PyQt6.QtWidgets import QMainWindow
+
+    window = QMainWindow()
+    window.folder_browser = MagicMock()
+    app_logic_handler.main_window = window
+
+    app_logic_handler._enter_elevated_mode()
+
+    assert window.isVisible() is False
+    assert window.testAttribute(Qt.WidgetAttribute.WA_QuitOnClose) is False
+
+    app_logic_handler._return_from_elevated_mode()
+
+    assert window.isVisible() is True
+    assert window.testAttribute(Qt.WidgetAttribute.WA_QuitOnClose) is True
+    window.close()
+
+
+def test_relaunch_as_admin_does_not_time_out_after_the_elevated_instance_started(
+    app_logic_handler, mocker
+):
+    error = mocker.patch("app.application_logic_handler.show_error_message")
+    mocker.patch(
+        "app.application_logic_handler.time.monotonic",
+        side_effect=[0, 10_000],
+    )
+    process = _FakeRelaunchProcess()
+    callbacks, launch = _relaunch_once(app_logic_handler, mocker, process)
+    ack_path = _ack_path_from(launch)
+
+    with open(ack_path, "w", encoding="ascii") as stream:
+        stream.write(str(process.pid))
+    callbacks[0]()
+
+    # The first poll consumed the acknowledgement and skipped the deadline.
+    assert len(callbacks) == 2
+    callbacks[1]()
+
+    assert process.terminated is False
+    error.assert_not_called()
 
 
 def test_relaunch_as_admin_reports_cancelled_authorization(

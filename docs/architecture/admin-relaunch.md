@@ -1,7 +1,8 @@
 # Ponowne uruchomienie z uprawnieniami administratora
 
-Akcja **Plik → Uruchom ponownie jako administrator** zamyka bieżące okno
-i startuje drugą instancję QuickFile z podwyższonymi uprawnieniami.
+Akcja **Plik → Uruchom ponownie jako administrator** ukrywa bieżące okno
+i startuje drugą instancję QuickFile z podwyższonymi uprawnieniami. Po
+zamknięciu instancji administratora zwykłe okno wraca z tym samym stanem.
 Implementacja: `app/admin_relaunch.py` (logika systemowa) oraz
 `ApplicationLogicHandler.relaunch_as_admin` (dialog i cykl życia okna).
 
@@ -16,12 +17,13 @@ Przed uruchomieniem akcja sprawdza dwa przypadki:
    operowałaby na tych samych plikach, więc najpierw trzeba zakończyć pracę.
 
 Po potwierdzeniu przez użytkownika stan sesji (geometria okna i ścieżki
-paneli) jest zapisywany **przed** uruchomieniem nowego procesu, aby zamykane
+paneli) jest zapisywany **przed** uruchomieniem nowego procesu, aby ukrywane
 okno nie nadpisało ustawień już po starcie drugiej instancji. Na Linuksie
 `pkexec` uruchamia aplikację z `HOME` użytkownika root, więc instancja
-administratora korzysta z własnej konfiguracji w `/root/.config`; zapisany
-stan wróci przy następnym zwykłym uruchomieniu. Na Windows podniesienie
-uprawnień przez UAC zachowuje profil użytkownika, więc ustawienia są wspólne.
+administratora korzysta z własnej konfiguracji w `/root/.config`; zwykła
+instancja zachowuje swój stan i wraca po zamknięciu roota. Na Windows
+podniesienie uprawnień przez UAC zachowuje profil użytkownika, więc ustawienia
+są wspólne.
 
 ## Linux
 
@@ -71,7 +73,9 @@ nowa instancja może się wywalić, zanim Qt w ogóle wystartuje. Dlatego:
    dzięki temu w `/tmp` nie zostają stare pliki, nawet jeśli zwykła instancja
    nie mogła ich skasować (sticky bit nie pozwala jej usuwać plików roota).
 3. Bieżąca instancja co 250 ms sprawdza plik potwierdzenia i stan procesu
-   (maksymalnie 120 s). Dopiero po odczytaniu poprawnego PID zamyka okno.
+   (maksymalnie 120 s). Po odczytaniu poprawnego PID **ukrywa** swoje okno
+   i nadal obserwuje launcher. Limit 120 s dotyczy tylko fazy startu; po
+   potwierdzeniu nie obowiązuje.
 4. Gdy proces zakończy się przed potwierdzeniem, okno zostaje otwarte,
    a użytkownik dostaje komunikat z kodem wyjścia i końcówką logu
    `logs/relaunch.log`. Kod 126/127 oznacza anulowaną lub odrzuconą
@@ -85,13 +89,25 @@ nowa instancja może się wywalić, zanim Qt w ogóle wystartuje. Dlatego:
 z pluginem platformy Qt są widoczne w komunikacie błędu zamiast ginąć
 w terminalu.
 
-## Zamknięcie bieżącej instancji
+## Ukrycie i powrót do zwykłej instancji
 
-Dopiero po odebraniu potwierdzenia wywoływane jest `MainWindow.close()`.
-Standardowy `closeEvent` ponownie zapisuje stan, zatrzymuje pulę wątków
-i wtyczki. Jeśli uruchomienie się nie powiedzie (brak `pkexec`, odrzucone
-UAC, anulowana autoryzacja, crash nowej instancji), bieżące okno pozostaje
-otwarte.
+Po odebraniu potwierdzenia bieżące okno nie jest zamykane, tylko ukrywane.
+Proces pozostaje rodzicem `pkexec`, więc gdy użytkownik zamknie okno roota,
+launcher kończy się, a oryginalna instancja pokazuje swoje okno ponownie
+(`show()`, `raise_()`, `activateWindow()`) i odświeża widoki. Użytkownik
+wraca do tych samych paneli i stanu sesji, zamiast zostać bez uruchomionej
+aplikacji.
+
+Aby ukrycie ostatniego okna nie zakończyło pętli zdarzeń, na czas ukrycia
+ustawiane jest `WA_QuitOnClose = False`, a po powrocie `True`. Gdy podniesiona
+instancja zakończy się błędem, oryginalne okno wraca **przed** pokazaniem
+komunikatu o błędzie. Jeśli uruchomienie się nie powiedzie przed
+potwierdzeniem (brak `pkexec`, odrzucone UAC, anulowana autoryzacja, crash),
+bieżące okno pozostaje widoczne.
+
+Na Windows `ShellExecuteW` nie zwraca uchwytu procesu, więc nie da się wykryć
+zamknięcia podniesionej instancji. Tam po potwierdzeniu bieżące okno jest
+zamykane, a użytkownik uruchamia QuickFile ponownie sam.
 
 ## Komunikaty błędów
 
@@ -108,7 +124,8 @@ sam moduł systemowy nie zna języka interfejsu.
   przekierowanie logu oraz plik potwierdzenia (walidacja ścieżki, zapis PID,
   brak nadpisania).
 * `tests/unit/test_application_logic_handler.py` — potwierdzenie akcji,
-  zapis stanu przed startem, zamknięcie okna dopiero po potwierdzeniu,
-  anulowana autoryzacja, crash z logiem, timeout, blokada przy aktywnych
-  zadaniach, informacja o już podniesionych uprawnieniach i tłumaczone błędy.
+  zapis stanu przed startem, ukrycie okna po potwierdzeniu, powrót po
+  zamknięciu instancji roota, anulowana autoryzacja, crash z logiem, timeout
+  tylko przed potwierdzeniem, blokada przy aktywnych zadaniach, informacja
+  o już podniesionych uprawnieniach i tłumaczone błędy.
 * `tests/unit/test_icon_manager.py` — ikona akcji w menu.
