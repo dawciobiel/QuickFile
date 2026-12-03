@@ -24,10 +24,13 @@ class CopyTask(PluginTask):
         self.speed_limit = _speed_limit(
             options.get("speed_limit_bytes_per_second", 0)
         )
+        self.overwrite = bool(options.get("overwrite", False))
+        self.preserve_timestamp = bool(options.get("preserve_timestamp", True))
 
     def run(self, ctx):
         self.total_size = 0
         self.copied_size = 0
+        self.processed_size = 0
         self.last_progress_update = 0
         self.last_pct = -1
         
@@ -51,14 +54,19 @@ class CopyTask(PluginTask):
             
             if os.path.isdir(src):
                 self._copy_tree_recursive(ctx, src, dest)
+            elif not self.overwrite and os.path.lexists(dest):
+                self._skip_file(ctx, src)
             else:
                 self._copy_file_chunked(ctx, src, dest)
+
+        self._report_progress(ctx, force=True)
 
     def _copy_tree_recursive(self, ctx, src, dest):
         ctx.check_cancelled()
         
         os.makedirs(dest, exist_ok=True)
-        shutil.copystat(src, dest)
+        if self.preserve_timestamp:
+            shutil.copystat(src, dest)
         
         for entry in os.listdir(src):
             src_path = os.path.join(src, entry)
@@ -66,6 +74,8 @@ class CopyTask(PluginTask):
             
             if os.path.isdir(src_path):
                 self._copy_tree_recursive(ctx, src_path, dest_path)
+            elif not self.overwrite and os.path.lexists(dest_path):
+                self._skip_file(ctx, src_path)
             else:
                 self._copy_file_chunked(ctx, src_path, dest_path)
 
@@ -87,16 +97,32 @@ class CopyTask(PluginTask):
                 
                 fdest.write(chunk)
                 self.copied_size += len(chunk)
+                self.processed_size += len(chunk)
                 self._throttle(ctx)
-                
-                if self.total_size > 0:
-                    pct = int(self.copied_size * 100 / self.total_size)
-                    if pct != self.last_pct and (time.time() - self.last_progress_update > 0.1):
-                        ctx.progress(pct)
-                        self.last_pct = pct
-                        self.last_progress_update = time.time()
+                self._report_progress(ctx)
         
-        shutil.copystat(src, dest)
+        if self.preserve_timestamp:
+            shutil.copystat(src, dest)
+
+    def _skip_file(self, ctx, src):
+        """Count a file that is already in the destination as processed."""
+        try:
+            self.processed_size += os.path.getsize(src)
+        except OSError:
+            pass
+        self._report_progress(ctx)
+
+    def _report_progress(self, ctx, force=False):
+        if self.total_size <= 0:
+            return
+
+        pct = int(self.processed_size * 100 / self.total_size)
+        if pct != self.last_pct and (
+            force or time.time() - self.last_progress_update > 0.1
+        ):
+            ctx.progress(pct)
+            self.last_pct = pct
+            self.last_progress_update = time.time()
 
     def _throttle(self, ctx):
         """Sleep so the average rate stays at or below ``speed_limit``.

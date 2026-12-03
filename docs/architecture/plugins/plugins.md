@@ -461,13 +461,23 @@ Interfejs dla wtyczek zapewniających podgląd plików (F3).
 
 ### `org.quickfile.copy_operation`
 
-Sandboxowana wtyczka kopiowania (`copy_items`, `TaskType.COPY`). Opcja
-ograniczenia prędkości:
+Sandboxowana wtyczka kopiowania (`copy_items`, `TaskType.COPY`). Opcje:
 
+* `overwrite` (domyślnie `False`): istniejące pliki w miejscu docelowym są
+  pomijane, a kopiowane są tylko brakujące. Katalog źródłowy jest scalany
+  z istniejącym katalogiem docelowym, zamiast być odrzucany w całości.
+  `True` zastępuje istniejące pliki.
+* `preserve_timestamp` (domyślnie `True`): po skopiowaniu pliku wywoływane jest
+  `shutil.copystat`, więc data modyfikacji i uprawnienia pochodzą ze źródła.
+  `False` zostawia bieżące metadane utworzonego pliku.
 * `speed_limit_bytes_per_second`: maksymalna **średnia** prędkość kopiowania
   w bajtach na sekundę; `0` (domyślnie) oznacza brak limitu. Wartość ujemna
   jest traktowana jak `0`, wartość zmiennoprzecinkowa jest obcinana do liczby
   całkowitej, a wartość, której nie da się zinterpretować, oznacza brak limitu.
+
+Pliki pominięte przez `overwrite=False` są liczone jako przetworzone, więc
+pasek postępu dochodzi do 100%, ale nie zużywają limitu prędkości — ten
+dotyczy wyłącznie bajtów faktycznie zapisanych.
 
 Pliki są kopiowane w fragmentach po 64 KiB. Po każdym fragmencie wtyczka
 oblicza, ile czasu powinno już upłynąć przy zadanym limicie, i usypia na

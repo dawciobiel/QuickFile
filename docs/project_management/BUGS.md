@@ -23,6 +23,17 @@
 
 ## Fixed
 
+### Copy (2026-12-03)
+
+- **The copy dialog options were ignored**: `copy_operation` always replaced
+  existing destination files and always copied the source metadata, so
+  unchecking "Overwrite existing files" or "Preserve original modification
+  date" changed nothing. The plugin now skips existing files when
+  `overwrite=False`, merges a directory into an existing destination, honours
+  `preserve_timestamp`, and counts skipped files as processed so progress
+  still reaches 100%. Skipped bytes do not consume the speed limit.
+  `copy_operation` 1.0.3; covered by `tests/unit/test_copy_options.py`.
+
 ### Admin relaunch (2026-12-03)
 
 - **Closing the elevated instance left no QuickFile running**: the original
