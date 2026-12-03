@@ -85,6 +85,8 @@ class MoveDialog(QDialog):
         self.destination_path_label.setWordWrap(True)
 
         self.preserve_timestamp_checkbox.setVisible(False)
+        self.speed_limit_label.setVisible(False)
+        self.speed_limit_spinbox.setVisible(False)
 
         self.adjustSize()
 

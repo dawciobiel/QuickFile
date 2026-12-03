@@ -1,7 +1,7 @@
 {
   "id": "org.quickfile.copy_operation",
   "name": "Standard Copy Operation",
-  "version": "1.0.1",
+  "version": "1.0.2",
   "type": "standard_operations",
   "description": "Provides standard file copy functionality.",
   "author": "Dawid Bielecki",

@@ -41,6 +41,41 @@ def test_copy_dialog_returns_copy_plugin_id(qapp, dependencies):
     dialog.deleteLater()
 
 
+def test_copy_dialog_defaults_to_an_unlimited_speed(qapp, dependencies):
+    queue_manager, background_manager, theme_manager = dependencies
+    dialog = CopyDialog(
+        None, ["/src/file"], "/dst", queue_manager, background_manager, theme_manager
+    )
+
+    assert dialog.get_options()["speed_limit_bytes_per_second"] == 0
+    dialog.deleteLater()
+
+
+def test_copy_dialog_converts_the_speed_limit_to_bytes(qapp, dependencies):
+    queue_manager, background_manager, theme_manager = dependencies
+    dialog = CopyDialog(
+        None, ["/src/file"], "/dst", queue_manager, background_manager, theme_manager
+    )
+
+    dialog.speed_limit_spinbox.setValue(1.5)
+
+    assert dialog.get_options()["speed_limit_bytes_per_second"] == int(
+        1.5 * 1024 * 1024
+    )
+    dialog.deleteLater()
+
+
+def test_move_dialog_hides_the_copy_speed_limit(qapp, dependencies):
+    queue_manager, background_manager, theme_manager = dependencies
+    dialog = MoveDialog(
+        None, ["/src/file"], "/dst", queue_manager, background_manager, theme_manager
+    )
+
+    assert dialog.speed_limit_label.isHidden()
+    assert dialog.speed_limit_spinbox.isHidden()
+    dialog.deleteLater()
+
+
 def test_move_dialog_returns_move_plugin_id(qapp, dependencies):
     queue_manager, background_manager, theme_manager = dependencies
     dialog = MoveDialog(
@@ -48,6 +83,7 @@ def test_move_dialog_returns_move_plugin_id(qapp, dependencies):
     )
 
     assert dialog.get_options()["plugin_id"] == MOVE_PLUGIN_ID
+    assert "speed_limit_bytes_per_second" not in dialog.get_options()
     dialog.deleteLater()
 
 

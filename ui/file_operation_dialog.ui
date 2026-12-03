@@ -73,6 +73,45 @@
             </property>
            </widget>
           </item>
+          <item>
+           <layout class="QHBoxLayout" name="speed_limit_layout">
+            <item>
+             <widget class="QLabel" name="speed_limit_label">
+              <property name="text">
+               <string>Speed limit:</string>
+              </property>
+             </widget>
+            </item>
+            <item>
+             <widget class="QDoubleSpinBox" name="speed_limit_spinbox">
+              <property name="sizePolicy">
+               <sizepolicy hsizetype="Expanding" vsizetype="Fixed">
+                <horstretch>0</horstretch>
+                <verstretch>0</verstretch>
+               </sizepolicy>
+              </property>
+              <property name="toolTip">
+               <string>0 means no limit</string>
+              </property>
+              <property name="suffix">
+               <string> MB/s</string>
+              </property>
+              <property name="decimals">
+               <number>1</number>
+              </property>
+              <property name="maximum">
+               <double>10240.000000000000000</double>
+              </property>
+              <property name="singleStep">
+               <double>0.500000000000000</double>
+              </property>
+              <property name="specialValueText">
+               <string>Unlimited</string>
+              </property>
+             </widget>
+            </item>
+           </layout>
+          </item>
          </layout>
         </widget>
        </item>

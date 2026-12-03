@@ -51,6 +51,54 @@ def test_copy_file_success(tmp_path, async_plugin_test_env):
     assert (dest_dir / "source.txt").read_text() == "Hello World"
 
 
+def test_copy_file_respects_the_speed_limit(tmp_path, async_plugin_test_env):
+    """The option reaches the sandboxed plugin and slows the copy down."""
+    plugin_manager, background_task_manager, async_test_helper_factory = async_plugin_test_env
+    async_helper = async_test_helper_factory("org.quickfile.copy_operation")
+
+    source_file = tmp_path / "source.bin"
+    source_file.write_bytes(b"x" * (64 * 1024))
+    dest_dir = tmp_path / "dest"
+    dest_dir.mkdir()
+
+    options = {
+        "plugin_id": "org.quickfile.copy_operation",
+        "speed_limit_bytes_per_second": 128 * 1024,
+    }
+    task = Task(
+        TaskType.COPY,
+        source_paths=[str(source_file)],
+        destination_path=str(dest_dir),
+        options=options,
+    )
+    background_task_manager.register_plugin_task(task, async_helper.plugin_wrapper)
+
+    started = time.monotonic()
+    async_helper.plugin_wrapper.execute_task(
+        task_id=task.id,
+        action_id="copy_items",
+        source_paths=[str(source_file)],
+        destination_path=str(dest_dir),
+        options=options,
+    )
+
+    timer = QTimer()
+    timer.setSingleShot(True)
+    timer.timeout.connect(lambda: async_helper.task_finished_event.exit(3))
+    timer.start(5000)
+    exit_code = async_helper.task_finished_event.exec()
+    timer.stop()
+    elapsed = time.monotonic() - started
+
+    if exit_code == 3:
+        pytest.fail("Timeout waiting for a throttled copy")
+    elif exit_code != 0:
+        pytest.fail(f"Copy task failed: {async_helper.failed_error}")
+
+    assert (dest_dir / "source.bin").read_bytes() == source_file.read_bytes()
+    assert elapsed >= 0.4, "The copy ignored the speed limit"
+
+
 def test_copy_cancellation(tmp_path, async_plugin_test_env):
     """Tests cancellation of a long copy operation."""
     plugin_manager, background_task_manager, async_test_helper_factory = async_plugin_test_env

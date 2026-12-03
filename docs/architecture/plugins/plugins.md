@@ -459,6 +459,28 @@ Interfejs dla wtyczek zapewniających podgląd plików (F3).
 
 ## Dostępne Wtyczki Standardowe
 
+### `org.quickfile.copy_operation`
+
+Sandboxowana wtyczka kopiowania (`copy_items`, `TaskType.COPY`). Opcja
+ograniczenia prędkości:
+
+* `speed_limit_bytes_per_second`: maksymalna **średnia** prędkość kopiowania
+  w bajtach na sekundę; `0` (domyślnie) oznacza brak limitu. Wartość ujemna
+  jest traktowana jak `0`, wartość zmiennoprzecinkowa jest obcinana do liczby
+  całkowitej, a wartość, której nie da się zinterpretować, oznacza brak limitu.
+
+Pliki są kopiowane w fragmentach po 64 KiB. Po każdym fragmencie wtyczka
+oblicza, ile czasu powinno już upłynąć przy zadanym limicie, i usypia na
+brakującą część. Sen jest dzielony na odcinki po 50 ms, więc anulowanie
+i pauza działają także przy bardzo niskim limicie. Limit dotyczy wyłącznie
+kopiowania plików — przenoszenie w obrębie tego samego systemu plików nadal
+korzysta z atomowego `rename`.
+
+Dialog kopiowania pokazuje limit w MB/s (`1 MB = 1024 * 1024 B`); wartość
+`0` wyświetla się jako „Unlimited” i jest przekazywana do wtyczki jako
+`speed_limit_bytes_per_second = 0`. Okno przenoszenia używa tego samego
+formularza, ale ukrywa pole limitu, bo przenoszenie nie kopiuje danych.
+
 ### `org.quickfile.delete_operation`
 
 Sandboxowana wtyczka usuwania (`delete_items`, `TaskType.DELETE`). Respektuje
