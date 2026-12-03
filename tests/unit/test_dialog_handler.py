@@ -203,3 +203,13 @@ def test_delete_selected_item_dialog_accepted(dialog_handler, mocker):
         dialog_handler.theme_manager
     )
     mock_dialog_instance.exec.assert_called_once()
+
+
+def test_check_for_updates_uses_the_running_version(dialog_handler, mocker):
+    from __version__ import __version__
+
+    check = mocker.patch("app.dialog_handler.check_for_updates_interactive")
+
+    dialog_handler.check_for_updates()
+
+    check.assert_called_once_with(dialog_handler.main_window, __version__)

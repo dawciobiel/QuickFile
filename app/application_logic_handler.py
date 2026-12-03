@@ -568,6 +568,11 @@ class ApplicationLogicHandler(QObject):
         self.dialog_handler.show_properties_dialog(checked, parent)
 
     @handle_error
+    @handle_error
+    def check_for_updates(self, checked=False):
+        """Ask GitHub for the latest release without blocking the window."""
+        self.dialog_handler.check_for_updates()
+
     def show_about_dialog(self, checked=False):
         self.dialog_handler.show_about_dialog()
 

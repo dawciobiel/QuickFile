@@ -72,6 +72,7 @@ class MenuPanel:
             "view.show_toolbar": get_resource_path(os.path.join(base_path, "show_toolbar.svg")),
             "view.focus_path": get_resource_path(os.path.join(base_path, "focus_path.svg")),
             "options.shortcuts": get_resource_path(os.path.join(base_path, "shortcuts.svg")),
+            "help.check_updates": get_resource_path(os.path.join(base_path, "refresh.svg")),
             "help.about": get_resource_path(os.path.join(base_path, "about.svg")),
             "toolbar.go_up": get_resource_path(os.path.join(base_path, "go_up.svg")),
             "operations.view": get_resource_path(os.path.join(base_path, "view.svg")),
@@ -152,6 +153,8 @@ class MenuPanel:
                                          self.app_logic_handler.open_general_settings_dialog),
             "options.shortcuts": (translation_manager.translate("MenuPanel", "Shortcuts"), self.app_logic_handler.open_shortcuts_dialog),
             # Help Menu
+            "help.check_updates": (translation_manager.translate("MenuPanel", "Check for Updates"),
+                                   self.app_logic_handler.check_for_updates),
             "help.about": (translation_manager.translate("MenuPanel", "About"), self.app_logic_handler.show_about_dialog),
             # Toolbar-specific actions
             "toolbar.go_up": (translation_manager.translate("MenuPanel", "Go Up"), self.app_logic_handler.go_up_directory),
@@ -276,6 +279,8 @@ class MenuPanel:
 
     def _create_help_menu(self):
         self.help_menu = self.main_window.menuBar().addMenu(translation_manager.translate("MenuPanel", "&Help"))
+        self._add_action_to_menu(self.help_menu, "help.check_updates")
+        self.help_menu.addSeparator()
         self._add_action_to_menu(self.help_menu, "help.about")
 
     def _add_plugin_actions(self):
