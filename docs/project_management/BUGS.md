@@ -23,6 +23,18 @@
 
 ## Fixed
 
+### Admin relaunch (2026-12-03)
+
+- **Closing the elevated instance left no QuickFile running**: the original
+  window was closed after the acknowledgement, so the user had to start the
+  application again. The original process now hides its window while the
+  elevated instance runs and shows it again when `pkexec` exits, preserving
+  the panels and session state. `WA_QuitOnClose` is disabled while hidden so
+  the event loop survives; it is restored before the window is shown.
+  Covered by `tests/unit/test_application_logic_handler.py`. Windows still
+  closes the original window because `ShellExecuteW` returns no process
+  handle to monitor.
+
 ### Admin relaunch (2026-12-02)
 
 - **The elevated instance could not read the acknowledgement file**: it was
