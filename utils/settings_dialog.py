@@ -117,6 +117,28 @@ class SettingsDialog(QDialog):
         self.pages[plugins_item.text()] = plugins_page
         self.tree_model.appendRow(plugins_item)
 
+    def check_theme_updates(self):
+        from utils.theme_update_dialog import check_theme_updates_interactive
+
+        check_theme_updates_interactive(
+            self,
+            self.theme_manager,
+            self.settings_manager,
+            on_installed=self._theme_updates_installed,
+        )
+
+    def _theme_updates_installed(self, installed):
+        self.refresh_themes()
+
+    def refresh_themes(self):
+        selected = self.theme_combo.currentData()
+        self.theme_combo.clear()
+        for theme_name in self.theme_manager.get_themes():
+            self.theme_combo.addItem(theme_name.capitalize(), theme_name)
+        index = self.theme_combo.findData(selected)
+        if index >= 0:
+            self.theme_combo.setCurrentIndex(index)
+
     def _load_current_settings(self):
         self.current_show_dot_files = self.settings_manager.get_setting("showDotFiles")
         self.current_file_permissions_display_mode = self.settings_manager.get_setting("file_permissions_display_mode")
@@ -211,6 +233,16 @@ class SettingsDialog(QDialog):
         available_themes = self.theme_manager.get_themes()
         for theme_name in available_themes:
             self.theme_combo.addItem(theme_name.capitalize(), theme_name)
+
+        self.check_theme_updates_button = QPushButton(
+            translation_manager.translate(
+                "SettingsDialog", "Check for Theme Updates"
+            )
+        )
+        self.theme_group.layout().addWidget(self.check_theme_updates_button)
+        self.check_theme_updates_button.clicked.connect(
+            self.check_theme_updates
+        )
 
         self.external_editors_group.setTitle(translation_manager.translate("SettingsDialog", "External Editors"))
         self.use_internal_viewer_checkbox.setText(translation_manager.translate("SettingsDialog", "Use built-in viewer (F3)"))

@@ -49,6 +49,51 @@ python scripts/build_theme_package.py resources/themes/dark
 python -m app.theme_installer dist/themes/nord-1.0.0.zip
 ```
 
+## Theme feed
+
+Every release publishes the built theme packages and a `theme-index.json`
+asset next to the plugin index. The publishing step uploads the packages first
+and the indexes last, and lists every asset in `SHA256SUMS`.
+
+The feed is read from the release selected by the update channel, so a beta
+user can receive a theme published with a pre-release:
+
+```
+https://github.com/dawciobiel/QuickFile/releases/download/<tag>/theme-index.json
+```
+
+The index is a JSON object:
+
+```json
+{
+  "schema_version": 1,
+  "themes": [
+    {
+      "id": "dark",
+      "version": "1.0.0",
+      "file": "dark-1.0.0.zip",
+      "sha256": "…64 lowercase hex characters…",
+      "size": 1234
+    }
+  ]
+}
+```
+
+One entry per theme id. A newer `schema_version` is an error; unknown fields
+are ignored. A malformed entry invalidates the whole index, so a client never
+installs from a partially understood feed.
+
+`app.theme_updater` compares the feed with the effective theme versions: the
+user directory wins over the bundled directory. Only themes that are already
+present are updated, and only when the feed version is strictly newer. The
+download is verified against the declared size and SHA-256, the package
+identity must match the feed entry, and only then does the installer replace
+`~/.config/QuickFile/themes/<id>`. The update is explicit: **Settings →
+Appearance → Check for Theme Updates** shows the list and asks before
+installing. Nothing runs in the background.
+
+Specification of the application update check: `docs/architecture/update-check.md`.
+
 ## Menu contract
 
 An open menu has to stand out from the window chrome:

@@ -687,3 +687,97 @@ def test_the_cli_accepts_extra_assets(tmp_path, capsys):
 
     assert exit_code == 0
     assert "would upload SHA256SUMS" in capsys.readouterr().out
+
+
+def test_theme_packages_get_their_own_index(tmp_path):
+    package = make_package(tmp_path / "plugins")
+    theme = make_package(
+        tmp_path / "themes", name="dark-1.0.0.zip", plugin_id="dark"
+    )
+    gh = FakeGh()
+
+    publish_packages(
+        "v1",
+        [tmp_path / "plugins"],
+        gh,
+        themes=[tmp_path / "themes"],
+    )
+
+    assert gh.uploads == [
+        ("v1", package.name),
+        ("v1", theme.name),
+        ("v1", "plugin-index.json"),
+        ("v1", "theme-index.json"),
+        ("v1", "SHA256SUMS"),
+    ]
+    plugin_index = json.loads(gh.uploaded["plugin-index.json"])
+    theme_index = json.loads(gh.uploaded["theme-index.json"])
+    assert [item["id"] for item in plugin_index["packages"]] == [
+        "org.quickfile.zip_archiver"
+    ]
+    assert [item["id"] for item in theme_index["themes"]] == ["dark"]
+    assert theme_index["themes"][0]["file"] == theme.name
+    assert theme_index["themes"][0]["version"] == "1.0.0"
+    assert theme_index["themes"][0]["sha256"] == digest(theme.read_bytes())
+
+
+def test_the_checksum_manifest_covers_theme_assets(tmp_path):
+    make_package(tmp_path / "plugins")
+    make_package(tmp_path / "themes", name="dark-1.0.0.zip", plugin_id="dark")
+    gh = FakeGh()
+
+    publish_packages("v1", [tmp_path / "plugins"], gh, themes=[tmp_path / "themes"])
+
+    lines = gh.uploaded["SHA256SUMS"].decode().splitlines()
+    names = {line.split("  ", 1)[1] for line in lines}
+    assert names == {
+        "zip_archiver-1.0.4.zip",
+        "dark-1.0.0.zip",
+        "plugin-index.json",
+        "theme-index.json",
+    }
+
+
+def test_without_theme_directories_no_theme_index_is_created(tmp_path):
+    make_package(tmp_path / "plugins")
+    gh = FakeGh()
+
+    publish_packages("v1", [tmp_path / "plugins"], gh)
+
+    assert "theme-index.json" not in gh.uploaded
+
+
+def test_a_missing_theme_directory_is_an_error(tmp_path):
+    make_package(tmp_path / "plugins")
+
+    with pytest.raises(PublishError, match="not found"):
+        publish_packages(
+            "v1",
+            [tmp_path / "plugins"],
+            FakeGh(),
+            themes=[tmp_path / "missing"],
+        )
+
+
+def test_the_cli_accepts_theme_directories(tmp_path, capsys):
+    make_package(tmp_path / "plugins")
+    make_package(tmp_path / "themes", name="dark-1.0.0.zip", plugin_id="dark")
+    gh = FakeGh()
+
+    exit_code = publisher.main(
+        [
+            "--tag",
+            "v1",
+            "--packages",
+            str(tmp_path / "plugins"),
+            "--themes",
+            str(tmp_path / "themes"),
+            "--dry-run",
+        ],
+        client=gh,
+    )
+
+    assert exit_code == 0
+    output = capsys.readouterr().out
+    assert "would upload dark-1.0.0.zip" in output
+    assert "would upload theme-index.json" in output

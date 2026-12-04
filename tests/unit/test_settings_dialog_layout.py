@@ -136,3 +136,58 @@ def test_settings_dialog_reports_system_tray_availability(
         )
     finally:
         dialog.deleteLater()
+
+
+def test_settings_dialog_starts_a_theme_update_check(
+    qapp, tmp_path, monkeypatch, mocker
+):
+    monkeypatch.setenv("HOME", str(tmp_path))
+    from app.settings_manager import SettingsManager
+    from app.theme_manager import ThemeManager
+    from utils.settings_dialog import SettingsDialog
+
+    calls = []
+    mocker.patch(
+        "utils.theme_update_dialog.check_theme_updates_interactive",
+        side_effect=lambda *args, **kwargs: calls.append((args, kwargs)),
+    )
+    settings = SettingsManager()
+    dialog = SettingsDialog(None, settings, ThemeManager(settings))
+    try:
+        dialog.check_theme_updates_button.click()
+
+        assert len(calls) == 1
+        assert calls[0][0][0] is dialog
+        assert calls[0][1]["on_installed"] == dialog._theme_updates_installed
+    finally:
+        dialog.deleteLater()
+
+
+def test_settings_dialog_refreshes_the_theme_list(
+    qapp, tmp_path, monkeypatch
+):
+    monkeypatch.setenv("HOME", str(tmp_path))
+    from app.settings_manager import SettingsManager
+    from app.theme_manager import ThemeManager
+    from utils.settings_dialog import SettingsDialog
+
+    user_themes = tmp_path / "user_themes"
+    settings = SettingsManager()
+    manager = ThemeManager(settings, user_themes_dir=str(user_themes))
+    dialog = SettingsDialog(None, settings, manager)
+    try:
+        assert dialog.theme_combo.findData("nord") == -1
+
+        nord = user_themes / "nord"
+        nord.mkdir(parents=True)
+        (nord / "metadata.json").write_text(
+            '{"id": "nord", "version": "1.0.0"}'
+        )
+        (nord / "palette.json").write_text('{"foreground": "#fff"}')
+        (nord / "style.qss").write_text("QWidget { color: @@foreground@@; }")
+        manager.refresh()
+        dialog.refresh_themes()
+
+        assert dialog.theme_combo.findData("nord") >= 0
+    finally:
+        dialog.deleteLater()
