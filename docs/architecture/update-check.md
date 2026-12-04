@@ -4,8 +4,9 @@ Akcja **Pomoc → Sprawdź aktualizacje** (`help.check_updates`) porównuje
 uruchomioną wersję QuickFile z najnowszym oficjalnym wydaniem na GitHubie.
 Gdy dostępna jest nowsza wersja, użytkownik może pobrać paczkę wydania
 (`QuickFile-<wersja>-py3-none-any.whl`) bezpośrednio z okna komunikatu.
-Pobranie jest weryfikowane sumą SHA-256 z manifestu `SHA256SUMS`; aplikacja
-nadal **nie instaluje** aktualizacji automatycznie.
+Pobranie jest weryfikowane sumą SHA-256 z manifestu `SHA256SUMS`. W kopii
+zarządzanej przez pip aplikacja może następnie zainstalować tę paczkę; kopie
+źródłowe, Nix i PyInstaller wymagają instalacji ręcznej.
 
 Implementacja: `app/update_checker.py` (pobranie i porównanie wersji),
 `utils/update_check_dialog.py` (wynik w oknie komunikatu) oraz
@@ -59,9 +60,32 @@ Wydania publikują paczkę i manifest przez
 `SHA256SUMS` obejmuje **wszystkie** assety wydania (paczki wtyczek,
 `plugin-index.json` i wheel aplikacji) i jest wysyłany jako ostatni.
 
+## Instalowanie paczki
+
+Po pobraniu i weryfikacji paczki okno sprawdza, jak zarządzana jest działająca
+kopia QuickFile (`app.update_installer.installation_kind`):
+
+* **pip** (`INSTALL_PIP`) — okno pyta „Czy zainstalować teraz aktualizację?”.
+  Po potwierdzeniu w tle uruchamiane jest
+  `python -m pip install --upgrade --no-deps --no-index <wheel>`. Po sukcesie
+  okno pokazuje numer wersji i prosi o ponowne uruchomienie QuickFile; nowa
+  wersja zaczyna działać dopiero po restarcie.
+* **źródła, Nix, PyInstaller, nieznana instalacja** — pip nie jest uruchamiany.
+  Okno pokazuje, gdzie zapisano paczkę, i prosi o instalację ręczną.
+
+`pip install` dostaje wyłącznie plik, którego SHA-256 został wcześniej
+potwierdzony. Opcje `--no-index` i `--no-deps` nie pozwalają pobrać niczego
+z sieci ani doinstalować zależności. Błąd pip jest pokazywany w oknie, a
+aplikacja działa dalej. Instalacja nie restartuje aplikacji automatycznie.
+
+Implementacja: `app/update_installer.py`; testy:
+`tests/unit/test_update_installer.py`.
+
 ## Czego ta wersja nie robi
 
-* Nie instaluje ani nie podmienia uruchomionej aplikacji.
+* Nie instaluje aktualizacji w kopiach spoza pip (źródła, Nix, PyInstaller) —
+  pokazuje tylko miejsce zapisania paczki.
+* Nie restartuje aplikacji po instalacji.
 * Nie sprawdza niczego automatycznie przy starcie — jedynym wyzwalaczem jest
   jawne polecenie użytkownika.
 * Nie obsługuje kanału beta; porównywany jest wyłącznie najnowszy oficjalny
@@ -69,6 +93,8 @@ Wydania publikują paczkę i manifest przez
 * Nie podpisuje manifestu kluczem GPG.
 
 Testy: `tests/unit/test_update_checker.py`,
+`tests/unit/test_update_installer.py`,
 `tests/unit/test_release_download.py` i
-`tests/unit/test_publish_plugin_packages.py`. Wszystkie połączenia sieciowe są
-wstrzykiwane, więc testy nie łączą się z GitHubem.
+`tests/unit/test_publish_plugin_packages.py`. Wszystkie połączenia sieciowe
+i wywołania pip są wstrzykiwane, więc testy nie łączą się z GitHubem ani nie
+modyfikują środowiska.

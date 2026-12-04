@@ -5,9 +5,9 @@
 """Help -> Check for Updates reads the GitHub Releases API.
 
 The check is read-only: it compares the running version with the latest
-published release and gives the user the release page. Nothing is downloaded
-or installed. All network access is injected, so these tests never reach the
-internet.
+published release and gives the user the release page. A verified wheel can be
+downloaded and, in a pip-managed copy, installed. All network and pip access is
+injected, so these tests never reach the internet or run pip.
 """
 
 import json
@@ -24,6 +24,12 @@ from app.update_checker import (
     check_for_updates,
     latest_release,
     result_message,
+)
+from app.update_installer import (
+    INSTALL_NIX,
+    INSTALL_PIP,
+    InstallResult,
+    UpdateInstallError,
 )
 from utils import update_check_dialog
 
@@ -256,6 +262,7 @@ def test_the_interactive_check_can_download_the_package(monkeypatch, tmp_path):
         runner=synchronous_runner,
         checker=lambda version: update_result(),
         downloader=downloader,
+        kind_detector=lambda: INSTALL_NIX,
         choose_path=lambda parent, result: destination,
     )
 
@@ -263,6 +270,132 @@ def test_the_interactive_check_can_download_the_package(monkeypatch, tmp_path):
     assert shown
     assert shown[0][0] == "Package downloaded"
     assert destination in shown[0][1]
+    assert "Install the package manually" in shown[0][1]
+
+
+def test_a_pip_copy_offers_to_install_the_downloaded_package(
+    monkeypatch, tmp_path
+):
+    shown = []
+    calls = []
+    monkeypatch.setattr(
+        update_check_dialog.QMessageBox,
+        "question",
+        lambda *args: update_check_dialog.QMessageBox.StandardButton.Yes,
+    )
+    monkeypatch.setattr(
+        update_check_dialog.QMessageBox,
+        "information",
+        lambda parent, title, message: shown.append((title, message)),
+    )
+
+    def downloader(tag, version, destination):
+        return DownloadedPackage(
+            path=destination,
+            asset_name="QuickFile-0.21.75-py3-none-any.whl",
+            size=10,
+            sha256="a" * 64,
+        )
+
+    def installer(path, version, kind):
+        calls.append((path, version, kind))
+        return InstallResult(version=version, output="installed")
+
+    destination = str(tmp_path / "QuickFile.whl")
+    update_check_dialog.check_for_updates_interactive(
+        parent=None,
+        current_version="0.21.73",
+        runner=synchronous_runner,
+        checker=lambda version: update_result(),
+        downloader=downloader,
+        installer=installer,
+        kind_detector=lambda: INSTALL_PIP,
+        choose_path=lambda parent, result: destination,
+    )
+
+    assert calls == [(destination, "0.21.75", INSTALL_PIP)]
+    assert shown
+    assert shown[0][0] == "Update installed"
+    assert "0.21.75" in shown[0][1]
+
+
+def test_declining_the_installation_does_nothing(monkeypatch, tmp_path):
+    calls = []
+    answers = iter(
+        [
+            update_check_dialog.QMessageBox.StandardButton.Yes,
+            update_check_dialog.QMessageBox.StandardButton.No,
+        ]
+    )
+    monkeypatch.setattr(
+        update_check_dialog.QMessageBox, "question", lambda *args: next(answers)
+    )
+    monkeypatch.setattr(
+        update_check_dialog.QMessageBox,
+        "information",
+        lambda *args: None,
+    )
+
+    def downloader(tag, version, destination):
+        return DownloadedPackage(
+            path=destination,
+            asset_name="QuickFile-0.21.75-py3-none-any.whl",
+            size=10,
+            sha256="a" * 64,
+        )
+
+    update_check_dialog.check_for_updates_interactive(
+        parent=None,
+        current_version="0.21.73",
+        runner=synchronous_runner,
+        checker=lambda version: update_result(),
+        downloader=downloader,
+        installer=lambda *args, **kwargs: calls.append((args, kwargs)),
+        kind_detector=lambda: INSTALL_PIP,
+        choose_path=lambda parent, result: str(tmp_path / "QuickFile.whl"),
+    )
+
+    assert calls == []
+
+
+def test_a_failed_installation_is_reported(monkeypatch, tmp_path):
+    shown = []
+    monkeypatch.setattr(
+        update_check_dialog.QMessageBox,
+        "question",
+        lambda *args: update_check_dialog.QMessageBox.StandardButton.Yes,
+    )
+    monkeypatch.setattr(
+        update_check_dialog.QMessageBox,
+        "warning",
+        lambda parent, title, message: shown.append((title, message)),
+    )
+
+    def downloader(tag, version, destination):
+        return DownloadedPackage(
+            path=destination,
+            asset_name="QuickFile-0.21.75-py3-none-any.whl",
+            size=10,
+            sha256="a" * 64,
+        )
+
+    def installer(path, version, kind):
+        raise UpdateInstallError("permission denied")
+
+    update_check_dialog.check_for_updates_interactive(
+        parent=None,
+        current_version="0.21.73",
+        runner=synchronous_runner,
+        checker=lambda version: update_result(),
+        downloader=downloader,
+        installer=installer,
+        kind_detector=lambda: INSTALL_PIP,
+        choose_path=lambda parent, result: str(tmp_path / "QuickFile.whl"),
+    )
+
+    assert shown
+    assert shown[0][0] == "Installation failed"
+    assert "permission denied" in shown[0][1]
 
 
 def test_declining_the_download_does_nothing(monkeypatch):
