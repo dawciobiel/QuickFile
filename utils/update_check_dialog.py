@@ -20,6 +20,7 @@ from app.release_download import download_release_package
 from app.translation_manager import translation_manager
 from app.update_checker import (
     STATUS_UPDATE_AVAILABLE,
+    UPDATE_CHANNEL_STABLE,
     check_for_updates,
     result_message,
 )
@@ -34,6 +35,7 @@ from utils.plugin_management_page import run_in_thread_pool
 def check_for_updates_interactive(
     parent,
     current_version,
+    channel=UPDATE_CHANNEL_STABLE,
     runner=run_in_thread_pool,
     checker=check_for_updates,
     downloader=download_release_package,
@@ -85,7 +87,11 @@ def check_for_updates_interactive(
             str(error),
         )
 
-    runner(lambda: checker(current_version), on_success, on_error)
+    runner(
+        lambda: checker(current_version, channel=channel),
+        on_success,
+        on_error,
+    )
 
 
 def _download_package(

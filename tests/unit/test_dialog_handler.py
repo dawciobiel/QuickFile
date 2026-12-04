@@ -209,7 +209,13 @@ def test_check_for_updates_uses_the_running_version(dialog_handler, mocker):
     from __version__ import __version__
 
     check = mocker.patch("app.dialog_handler.check_for_updates_interactive")
+    dialog_handler.settings_manager.get_setting.return_value = "beta"
 
     dialog_handler.check_for_updates()
 
-    check.assert_called_once_with(dialog_handler.main_window, __version__)
+    check.assert_called_once_with(
+        dialog_handler.main_window, __version__, channel="beta"
+    )
+    dialog_handler.settings_manager.get_setting.assert_called_once_with(
+        "update_channel", "stable"
+    )

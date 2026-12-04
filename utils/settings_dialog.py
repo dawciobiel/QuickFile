@@ -5,7 +5,7 @@
 from PyQt6 import uic
 from PyQt6.QtCore import Qt, QSize
 from PyQt6.QtGui import QColor, QPixmap, QIcon, QStandardItemModel, QStandardItem
-from PyQt6.QtWidgets import QDialog, QPushButton, QColorDialog, QDialogButtonBox, QCheckBox, QFrame, QLabel, QSystemTrayIcon
+from PyQt6.QtWidgets import QDialog, QPushButton, QColorDialog, QDialogButtonBox, QCheckBox, QComboBox, QFrame, QGroupBox, QLabel, QSystemTrayIcon, QVBoxLayout, QWidget
 
 from app.settings_manager import SettingsManager
 from app.theme_manager import ThemeManager
@@ -74,6 +74,42 @@ class SettingsDialog(QDialog):
         self.pages[notifications_item.text()] = self.notifications_page
         self.tree_model.appendRow(notifications_item)
 
+        updates_page = QWidget()
+        updates_layout = QVBoxLayout(updates_page)
+        updates_group = QGroupBox(
+            translation_manager.translate("SettingsDialog", "Update Channel")
+        )
+        updates_group_layout = QVBoxLayout(updates_group)
+        self.update_channel_combo = QComboBox()
+        self.update_channel_combo.addItem(
+            translation_manager.translate("SettingsDialog", "Stable"),
+            "stable",
+        )
+        self.update_channel_combo.addItem(
+            translation_manager.translate(
+                "SettingsDialog", "Beta (includes pre-releases)"
+            ),
+            "beta",
+        )
+        updates_group_layout.addWidget(self.update_channel_combo)
+        updates_note = QLabel(
+            translation_manager.translate(
+                "SettingsDialog",
+                "Beta releases may be less stable than official releases.",
+            )
+        )
+        updates_note.setWordWrap(True)
+        updates_group_layout.addWidget(updates_note)
+        updates_layout.addWidget(updates_group)
+        updates_layout.addStretch()
+        self.stackedWidget.addWidget(updates_page)
+        updates_item = QStandardItem(
+            translation_manager.translate("SettingsDialog", "Updates")
+        )
+        self.items[updates_item.text()] = updates_item
+        self.pages[updates_item.text()] = updates_page
+        self.tree_model.appendRow(updates_item)
+
         plugins_page = PluginManagementPage(self)
         self.stackedWidget.addWidget(plugins_page)
         plugins_item = QStandardItem(translation_manager.translate("SettingsDialog", "Plugins"))
@@ -104,6 +140,7 @@ class SettingsDialog(QDialog):
         self.current_dynamic_refresh_interval = self.settings_manager.get_setting("dynamic_refresh_interval", 2000)
         self.current_sound_notifications = self.settings_manager.get_setting("sound_notifications_enabled", True)
         self.current_system_notifications = self.settings_manager.get_setting("system_notifications_enabled", False)
+        self.current_update_channel = self.settings_manager.get_setting("update_channel", "stable")
         
         self.selected_insert_selection_text_color = self.current_insert_selection_text_color
         
@@ -154,6 +191,11 @@ class SettingsDialog(QDialog):
         # Load notification settings
         self.sound_notifications_checkbox.setChecked(self.current_sound_notifications)
         self.system_notifications_checkbox.setChecked(self.current_system_notifications)
+        update_channel_index = self.update_channel_combo.findData(
+            self.current_update_channel
+        )
+        if update_channel_index != -1:
+            self.update_channel_combo.setCurrentIndex(update_channel_index)
         for task_type, checkbox in self.notification_checkboxes.items():
             setting_key = f"notify_on_{task_type.name.lower()}"
             checkbox.setChecked(self.settings_manager.get_setting(setting_key, True))
@@ -341,6 +383,7 @@ class SettingsDialog(QDialog):
             "dynamic_refresh_interval": self.refresh_interval_spinbox.value(),
             "sound_notifications_enabled": self.sound_notifications_checkbox.isChecked(),
             "system_notifications_enabled": self.system_notifications_checkbox.isChecked(),
+            "update_channel": self.update_channel_combo.currentData(),
         }
         
         # Add dynamic notification settings

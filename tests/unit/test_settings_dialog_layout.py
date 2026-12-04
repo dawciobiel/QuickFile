@@ -26,6 +26,30 @@ def test_the_settings_dialog_opens_wide_enough(qapp, tmp_path, monkeypatch):
         dialog.deleteLater()
 
 
+def test_settings_dialog_exposes_the_update_channel(
+    qapp, tmp_path, monkeypatch
+):
+    monkeypatch.setenv("HOME", str(tmp_path))
+    from app.settings_manager import SettingsManager
+    from app.theme_manager import ThemeManager
+    from utils.settings_dialog import SettingsDialog
+
+    settings = SettingsManager()
+    assert settings.get_setting("update_channel") == "stable"
+
+    settings.set_setting("update_channel", "beta")
+    dialog = SettingsDialog(None, settings, ThemeManager(settings))
+    try:
+        assert dialog.update_channel_combo.currentData() == "beta"
+
+        stable = dialog.update_channel_combo.findData("stable")
+        dialog.update_channel_combo.setCurrentIndex(stable)
+
+        assert dialog.get_settings()["update_channel"] == "stable"
+    finally:
+        dialog.deleteLater()
+
+
 def test_settings_dialog_exposes_system_notifications(
     qapp, tmp_path, monkeypatch
 ):

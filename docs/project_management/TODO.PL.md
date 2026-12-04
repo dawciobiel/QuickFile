@@ -46,10 +46,13 @@
 - [x] **Feature: Instalowanie pobranej aktualizacji aplikacji** (trzeci etap):
     - Po pobraniu i weryfikacji paczki okno sprawdza rodzaj instalacji. W kopii zarządzanej przez pip proponuje instalację i w tle uruchamia `python -m pip install --upgrade --no-deps --no-index <wheel>`; po sukcesie prosi o ponowne uruchomienie aplikacji. Kopie źródłowe, Nix, PyInstaller i nieznane instalacje nie uruchamiają pip — okno pokazuje miejsce zapisania paczki i prosi o instalację ręczną.
     - Implementacja: `app/update_installer.py`, `utils/update_check_dialog.py`; testy: `tests/unit/test_update_installer.py`, `tests/unit/test_update_checker.py`; opis: `docs/architecture/update-check.md`.
+- [x] **Feature: Kanał aktualizacji beta** (czwarty etap):
+    - Ustawienie `update_channel` w **Ustawienia → Updates** wybiera kanał stabilny lub beta. Stabilny korzysta z `/releases/latest`, beta z listy wydań i wybiera najwyższą wersję łącznie z prerelease. Tagi są normalizowane do PEP 440 (`v0.22.0-beta.1` → `0.22.0b1`), a skrypt publikujący oznacza takie wydania jako prerelease.
+    - Implementacja: `app/update_checker.py`, `utils/settings_dialog.py`, `utils/update_check_dialog.py`, `scripts/publish_plugin_packages.py`; testy: `tests/unit/test_update_checker.py`, `tests/unit/test_settings_dialog_layout.py`, `tests/unit/test_publish_plugin_packages.py`; opis: `docs/architecture/update-check.md`.
 - [ ] **Feature: System aktualizacji** (kolejne etapy):
     - Instalowanie aktualizacji motywów, zasobów, tłumaczeń i pluginów.
     - System aktualizacji powinien wspierać wersję oficjalną aplikacji.
-    - Przydałby się również system do aktualizacji wersji beta (przewidziana jako wersja binarna, bez kodów źródłowych).
+    - Pozostaje dystrybucja wersji beta jako binariów bez kodu źródłowego.
 
 - [ ] **Zabezpieczenie kodu źródłowego**:
     - Zabezpieczenie kodu źródłowego aplikacji przed kradzieżą.

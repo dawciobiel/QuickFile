@@ -31,6 +31,30 @@ Implementacja: `app/update_checker.py` (pobranie i porównanie wersji),
    kończą się komunikatem ostrzegawczym. Wyjątek nie wydostaje się z zadania
    w tle i nie zamyka aplikacji.
 
+## Kanał aktualizacji
+
+Ustawienie `update_channel` wybiera kanał w **Ustawienia → Updates**:
+
+* `stable` (domyślny) — odpytywany jest
+  `https://api.github.com/repos/dawciobiel/QuickFile/releases/latest`, który
+  zwraca najnowsze wydanie niebędące wersją wstępną ani szkicem.
+* `beta` — odpytywana jest lista
+  `https://api.github.com/repos/dawciobiel/QuickFile/releases?per_page=30`.
+  Aplikacja pomija szkice i tagi niebędące poprawną wersją, a następnie wybiera
+  najwyższą wersję spośród wszystkich wydań, łącznie z wersjami wstępnymi.
+  Kanał beta widzi więc także wydania stabilne; po przełączeniu z powrotem na
+  stabilny użytkownik otrzyma nowsze wydanie finalne, jeśli istnieje.
+
+Tag jest normalizowany do formatu PEP 440 przez `packaging.version.Version`:
+`v0.22.0-beta.1` i `v0.22.0b1` dają `0.22.0b1`. Ta sama postać trafia do nazwy
+wheelu i manifestu, więc pobieranie i instalacja działają bez zmian. Porównanie
+wersji jest liczbowe: `0.22.0b2 > 0.22.0b1` oraz `0.22.0 > 0.22.0b1`.
+
+Wydanie z tagiem wersji wstępnej musi być opublikowane jako **prerelease**
+(`gh release create --prerelease`). Skrypt publikujący rozpoznaje to po tagu,
+dzięki czemu `/releases/latest` nigdy nie zaproponuje bety użytkownikom kanału
+stabilnego.
+
 ## Pobieranie paczki
 
 Przy nowszym wydaniu okno pyta „Czy pobrać teraz paczkę?”. Po wybraniu
@@ -88,8 +112,8 @@ Implementacja: `app/update_installer.py`; testy:
 * Nie restartuje aplikacji po instalacji.
 * Nie sprawdza niczego automatycznie przy starcie — jedynym wyzwalaczem jest
   jawne polecenie użytkownika.
-* Nie obsługuje kanału beta; porównywany jest wyłącznie najnowszy oficjalny
-  release zwrócony przez API.
+* Nie publikuje wersji beta jako binariów bez kodu źródłowego — kanał beta
+  korzysta z tych samych wheeli co wersja stabilna.
 * Nie podpisuje manifestu kluczem GPG.
 
 Testy: `tests/unit/test_update_checker.py`,

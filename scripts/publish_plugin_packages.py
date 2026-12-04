@@ -29,6 +29,8 @@ import zipfile
 from dataclasses import dataclass
 from typing import Dict, List, Optional, Sequence
 
+from packaging.version import InvalidVersion, Version
+
 # When run as ``python scripts/publish_plugin_packages.py`` only the scripts
 # directory is on sys.path; the manifest module lives in the application tree.
 _PROJECT_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -64,6 +66,13 @@ class Action:
     kind: str
     name: str
     detail: str
+
+
+def _is_prerelease_tag(tag: str) -> bool:
+    try:
+        return Version(tag.strip().lstrip("vV")).is_prerelease
+    except InvalidVersion:
+        return False
 
 
 class GhClient:
@@ -122,19 +131,20 @@ class GhClient:
         self._runner(["release", "upload", tag, path, *self._repo_args()])
 
     def create_release(self, tag: str) -> None:
-        self._runner(
-            [
-                "release",
-                "create",
-                tag,
-                *self._repo_args(),
-                "--verify-tag",
-                "--title",
-                tag,
-                "--notes",
-                f"Plugin packages for {tag}.",
-            ]
-        )
+        command = [
+            "release",
+            "create",
+            tag,
+            *self._repo_args(),
+            "--verify-tag",
+            "--title",
+            tag,
+            "--notes",
+            f"Plugin packages for {tag}.",
+        ]
+        if _is_prerelease_tag(tag):
+            command.append("--prerelease")
+        self._runner(command)
 
 
 def publish_packages(
