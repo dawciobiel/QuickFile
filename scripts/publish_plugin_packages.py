@@ -162,7 +162,7 @@ def publish_packages(
         assets = {}
 
     with tempfile.TemporaryDirectory(prefix="quickfile-publish-") as scratch:
-        for package in packages:
+        for package in packages + extras:
             _publish_asset(tag, package, gh, assets, actions, dry_run, scratch)
 
         index = _write_index(packages, scratch)

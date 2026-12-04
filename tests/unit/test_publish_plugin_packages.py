@@ -549,6 +549,7 @@ def test_a_checksum_manifest_covers_every_asset(tmp_path):
 
     assert [name for _, name in gh.uploads] == [
         package.name,
+        extra.name,
         "plugin-index.json",
         "SHA256SUMS",
     ]
