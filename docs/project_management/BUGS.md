@@ -23,6 +23,16 @@
 
 ## Fixed
 
+### Release publishing (2026-12-04)
+
+- **The wheel was listed in `SHA256SUMS` but never uploaded**: `publish_packages`
+  uploaded only the plugin packages, then generated a manifest that also
+  included `--extra-asset` files. Release `v0.21.75` therefore advertised an
+  application wheel that was not an asset. Extra assets are now uploaded before
+  `plugin-index.json` and `SHA256SUMS`; a test asserts the full upload order.
+  The broken `v0.21.75` manifest was replaced with one that lists only the
+  assets that release really contains. Fixed in `0.21.76`.
+
 ### Copy (2026-12-03)
 
 - **The copy dialog options were ignored**: `copy_operation` always replaced
