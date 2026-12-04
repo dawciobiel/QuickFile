@@ -43,8 +43,11 @@
 - [x] **Feature: Pobieranie paczki wydania z weryfikacją SHA-256** (drugi etap):
     - Po wykryciu nowszej wersji okno proponuje pobranie `QuickFile-<wersja>-py3-none-any.whl`. Wydanie publikuje wheel oraz manifest `SHA256SUMS` obejmujący wszystkie assety. Aplikacja pobiera manifest, wybiera dokładnie jedną paczkę dla wersji, zapisuje ją do pliku tymczasowego i przenosi na docelową nazwę dopiero po zgodności sumy SHA-256. Błąd transmisji nie zostawia częściowego pliku.
     - Implementacja: `app/release_manifest.py`, `app/release_download.py`, `utils/update_check_dialog.py`; publikacja: `scripts/publish_plugin_packages.py --extra-asset`, workflow `plugin-release.yml`; testy: `tests/unit/test_release_download.py`, `tests/unit/test_publish_plugin_packages.py`; opis: `docs/architecture/update-check.md`.
+- [x] **Feature: Instalowanie pobranej aktualizacji aplikacji** (trzeci etap):
+    - Po pobraniu i weryfikacji paczki okno sprawdza rodzaj instalacji. W kopii zarządzanej przez pip proponuje instalację i w tle uruchamia `python -m pip install --upgrade --no-deps --no-index <wheel>`; po sukcesie prosi o ponowne uruchomienie aplikacji. Kopie źródłowe, Nix, PyInstaller i nieznane instalacje nie uruchamiają pip — okno pokazuje miejsce zapisania paczki i prosi o instalację ręczną.
+    - Implementacja: `app/update_installer.py`, `utils/update_check_dialog.py`; testy: `tests/unit/test_update_installer.py`, `tests/unit/test_update_checker.py`; opis: `docs/architecture/update-check.md`.
 - [ ] **Feature: System aktualizacji** (kolejne etapy):
-    - Instalowanie pobranej aktualizacji aplikacji, motywów, zasobów, tłumaczeń i pluginów.
+    - Instalowanie aktualizacji motywów, zasobów, tłumaczeń i pluginów.
     - System aktualizacji powinien wspierać wersję oficjalną aplikacji.
     - Przydałby się również system do aktualizacji wersji beta (przewidziana jako wersja binarna, bez kodów źródłowych).
 
