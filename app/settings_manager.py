@@ -47,6 +47,7 @@ class SettingsManager:
             "theme": "dark",
             "sound_notifications_enabled": True,
             "system_notifications_enabled": False,
+            "update_channel": "stable",
             "plugin_settings": {},
         }
         

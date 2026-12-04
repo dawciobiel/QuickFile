@@ -68,7 +68,13 @@ class DialogHandler:
     def check_for_updates(self):
         """Check GitHub Releases in the background and report the result."""
         action_logger.log_action("check_for_updates")
-        check_for_updates_interactive(self.main_window, __version__)
+        check_for_updates_interactive(
+            self.main_window,
+            __version__,
+            channel=self.settings_manager.get_setting(
+                "update_channel", "stable"
+            ),
+        )
 
     def show_file_viewer_dialog(self, checked=False):
         selected_path = self.ui_state_provider.get_current_selected_path()

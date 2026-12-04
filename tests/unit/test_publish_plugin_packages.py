@@ -356,6 +356,28 @@ def test_the_gh_client_creates_a_release_for_an_existing_tag():
     assert "--verify-tag" in calls[0]
 
 
+def test_the_gh_client_marks_a_prerelease_tag():
+    calls = []
+    client = publisher.GhClient(
+        repo="owner/repo", runner=lambda args: calls.append(args) or ""
+    )
+
+    client.create_release("v0.22.0b1")
+
+    assert "--prerelease" in calls[0]
+
+
+def test_the_gh_client_keeps_a_final_release_stable():
+    calls = []
+    client = publisher.GhClient(
+        repo="owner/repo", runner=lambda args: calls.append(args) or ""
+    )
+
+    client.create_release("v0.22.0")
+
+    assert "--prerelease" not in calls[0]
+
+
 def test_the_gh_client_reports_a_failed_command(monkeypatch):
     def fake_run(command, capture_output, text):
         return subprocess.CompletedProcess(command, 1, "", "boom")

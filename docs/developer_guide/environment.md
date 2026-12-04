@@ -128,6 +128,12 @@ Skrypt publikuje także `plugin-index.json` zbudowany z tych samych paczek i wys
 `<artifactId>-<version>.zip`. Indeks jest deterministyczny i podlega tej samej kontroli
 SHA-256 co paczki. Format opisuje `docs/architecture/plugins/plugins.md`.
 
+Wydanie beta: ustaw `__version__` i `pyproject.toml` na wersję wstępną PEP 440
+(np. `0.22.0b1`), zrób commit i wypchnij tag `v0.22.0b1`. Workflow wykrywa
+wersję wstępną i tworzy GitHub Release jako **prerelease**, więc kanał
+stabilny (`/releases/latest`) jej nie zobaczy. Tag `v0.22.0-beta.1` też jest
+akceptowany i normalizowany do `0.22.0b1`.
+
 ## Aktualizacje wtyczek zewnętrznych
 
 Aktualizacja jest jawną akcją; aplikacja nie sprawdza nic w tle. Domyślny feed to

@@ -17,8 +17,10 @@ import pytest
 
 from app.release_download import DownloadedPackage, ReleaseDownloadError
 from app.update_checker import (
+    DEFAULT_RELEASES_URL,
     STATUS_UP_TO_DATE,
     STATUS_UPDATE_AVAILABLE,
+    UPDATE_CHANNEL_BETA,
     UpdateCheckError,
     UpdateCheckResult,
     check_for_updates,
@@ -105,6 +107,101 @@ def test_version_comparison_is_numeric_not_lexicographic():
     result, _ = run_check(release_payload(tag="v0.21.100"), current="0.21.99")
 
     assert result.status == STATUS_UPDATE_AVAILABLE
+
+
+def test_a_prerelease_tag_is_normalised_to_pep_440():
+    result, _ = run_check(
+        release_payload(tag="v0.22.0-beta.1"), current="0.21.78"
+    )
+
+    assert result.tag == "v0.22.0-beta.1"
+    assert result.latest_version == "0.22.0b1"
+    assert result.status == STATUS_UPDATE_AVAILABLE
+
+
+def test_a_final_release_is_newer_than_its_prerelease():
+    result, _ = run_check(release_payload(tag="v0.22.0"), current="0.22.0b1")
+
+    assert result.status == STATUS_UPDATE_AVAILABLE
+
+
+def releases_payload(*releases):
+    return json.dumps(
+        [
+            {
+                "tag_name": tag,
+                "html_url": url,
+                "draft": draft,
+            }
+            for tag, url, draft in releases
+        ]
+    )
+
+
+def run_beta_check(payload, current="0.21.78"):
+    opener = FakeOpener(FakeResponse(payload))
+    result = check_for_updates(
+        current, channel=UPDATE_CHANNEL_BETA, open_url=opener
+    )
+    return result, opener
+
+
+def test_the_beta_channel_uses_the_releases_list():
+    _, opener = run_beta_check(
+        releases_payload(("v0.22.0b1", "https://example.com/b1", False))
+    )
+
+    request = opener.requests[0]
+    assert request.full_url == DEFAULT_RELEASES_URL
+    assert "application/vnd.github+json" in request.get_header("Accept")
+
+
+def test_the_beta_channel_picks_the_highest_release():
+    result, _ = run_beta_check(
+        releases_payload(
+            ("v0.21.78", "https://example.com/stable", False),
+            ("v0.22.0b2", "https://example.com/b2", False),
+            ("v0.22.0b1", "https://example.com/b1", False),
+        )
+    )
+
+    assert result.latest_version == "0.22.0b2"
+    assert result.tag == "v0.22.0b2"
+    assert result.page_url == "https://example.com/b2"
+    assert result.status == STATUS_UPDATE_AVAILABLE
+
+
+def test_the_beta_channel_prefers_a_final_release_over_its_prerelease():
+    result, _ = run_beta_check(
+        releases_payload(
+            ("v0.22.0b2", "https://example.com/b2", False),
+            ("v0.22.0", "https://example.com/final", False),
+        )
+    )
+
+    assert result.latest_version == "0.22.0"
+
+
+def test_the_beta_channel_skips_drafts_and_invalid_tags():
+    result, _ = run_beta_check(
+        releases_payload(
+            ("v0.23.0", "https://example.com/draft", True),
+            ("nightly", "https://example.com/nightly", False),
+            ("v0.22.0b1", "https://example.com/b1", False),
+        )
+    )
+
+    assert result.latest_version == "0.22.0b1"
+
+
+def test_the_beta_channel_rejects_an_empty_list():
+    with pytest.raises(UpdateCheckError, match="No valid release"):
+        run_beta_check("[]")
+
+
+def test_the_beta_channel_requires_a_list():
+    with pytest.raises(UpdateCheckError, match="JSON array"):
+        run_beta_check("{}")
 
 
 def test_the_github_request_identifies_quickfile():
@@ -224,12 +321,41 @@ def test_the_interactive_check_offers_the_download(monkeypatch):
         parent=None,
         current_version="0.21.73",
         runner=synchronous_runner,
-        checker=lambda version: update_result(),
+        checker=lambda version, **kwargs: update_result(),
     )
 
     assert shown
     assert shown[0][0] == "Update available"
     assert "Download the package now?" in shown[0][1]
+
+
+def test_the_interactive_check_passes_the_update_channel(monkeypatch):
+    seen = []
+    monkeypatch.setattr(
+        update_check_dialog.QMessageBox,
+        "information",
+        lambda *args: None,
+    )
+
+    def checker(version, channel="stable"):
+        seen.append((version, channel))
+        return UpdateCheckResult(
+            status=STATUS_UP_TO_DATE,
+            current_version=version,
+            latest_version=version,
+            page_url="https://example.com",
+            tag="v" + version,
+        )
+
+    update_check_dialog.check_for_updates_interactive(
+        parent=None,
+        current_version="0.21.78",
+        runner=synchronous_runner,
+        checker=checker,
+        channel=UPDATE_CHANNEL_BETA,
+    )
+
+    assert seen == [("0.21.78", UPDATE_CHANNEL_BETA)]
 
 
 def test_the_interactive_check_can_download_the_package(monkeypatch, tmp_path):
@@ -260,7 +386,7 @@ def test_the_interactive_check_can_download_the_package(monkeypatch, tmp_path):
         parent=None,
         current_version="0.21.73",
         runner=synchronous_runner,
-        checker=lambda version: update_result(),
+        checker=lambda version, **kwargs: update_result(),
         downloader=downloader,
         kind_detector=lambda: INSTALL_NIX,
         choose_path=lambda parent, result: destination,
@@ -306,7 +432,7 @@ def test_a_pip_copy_offers_to_install_the_downloaded_package(
         parent=None,
         current_version="0.21.73",
         runner=synchronous_runner,
-        checker=lambda version: update_result(),
+        checker=lambda version, **kwargs: update_result(),
         downloader=downloader,
         installer=installer,
         kind_detector=lambda: INSTALL_PIP,
@@ -348,7 +474,7 @@ def test_declining_the_installation_does_nothing(monkeypatch, tmp_path):
         parent=None,
         current_version="0.21.73",
         runner=synchronous_runner,
-        checker=lambda version: update_result(),
+        checker=lambda version, **kwargs: update_result(),
         downloader=downloader,
         installer=lambda *args, **kwargs: calls.append((args, kwargs)),
         kind_detector=lambda: INSTALL_PIP,
@@ -386,7 +512,7 @@ def test_a_failed_installation_is_reported(monkeypatch, tmp_path):
         parent=None,
         current_version="0.21.73",
         runner=synchronous_runner,
-        checker=lambda version: update_result(),
+        checker=lambda version, **kwargs: update_result(),
         downloader=downloader,
         installer=installer,
         kind_detector=lambda: INSTALL_PIP,
@@ -410,7 +536,7 @@ def test_declining_the_download_does_nothing(monkeypatch):
         parent=None,
         current_version="0.21.73",
         runner=synchronous_runner,
-        checker=lambda version: update_result(),
+        checker=lambda version, **kwargs: update_result(),
         downloader=lambda *args: calls.append(args),
         choose_path=lambda parent, result: "/tmp/never.whl",
     )
@@ -438,7 +564,7 @@ def test_a_failed_download_is_reported(monkeypatch):
         parent=None,
         current_version="0.21.73",
         runner=synchronous_runner,
-        checker=lambda version: update_result(),
+        checker=lambda version, **kwargs: update_result(),
         downloader=downloader,
         choose_path=lambda parent, result: "/tmp/package.whl",
     )
@@ -462,7 +588,7 @@ def test_the_interactive_check_shows_network_errors(monkeypatch):
         except UpdateCheckError as error:
             on_error(str(error))
 
-    def failing_checker(version):
+    def failing_checker(version, **kwargs):
         raise UpdateCheckError("no network")
 
     update_check_dialog.check_for_updates_interactive(
