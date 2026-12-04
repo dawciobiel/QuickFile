@@ -10,28 +10,42 @@ import re
 from PyQt6.QtCore import QObject, pyqtSignal
 from PyQt6.QtWidgets import QApplication
 
+from app.theme_installer import default_themes_dir
 from utils.resource_path import get_resource_path
 
 
 class ThemeManager(QObject):
     theme_changed = pyqtSignal(str)
 
-    def __init__(self, settings_manager):
+    def __init__(self, settings_manager, user_themes_dir=None):
         super().__init__()
         self.settings_manager = settings_manager
-        self.themes_dir = get_resource_path("themes")
+        self.bundled_themes_dir = get_resource_path("themes")
+        self.user_themes_dir = (
+            user_themes_dir
+            if user_themes_dir is not None
+            else default_themes_dir()
+        )
         self.themes = self._discover_themes()
         self.current_theme_name = None
         self.current_theme_data = {}
 
     def _discover_themes(self):
-        themes = []
-        if os.path.isdir(self.themes_dir):
-            for item in os.listdir(self.themes_dir):
-                if os.path.isdir(os.path.join(self.themes_dir, item)):
-                    themes.append(item)
+        names = set(self._theme_names(self.bundled_themes_dir))
+        names.update(self._theme_names(self.user_themes_dir))
+        themes = sorted(names)
         logging.info(f"Discovered themes: {themes}")
         return themes
+
+    @staticmethod
+    def _theme_names(directory):
+        if not os.path.isdir(directory):
+            return []
+        return [
+            item
+            for item in os.listdir(directory)
+            if os.path.isdir(os.path.join(directory, item))
+        ]
 
     def get_themes(self):
         return self.themes
@@ -39,17 +53,23 @@ class ThemeManager(QObject):
     def get_current_theme_data(self):
         return self.current_theme_data
 
+    def _theme_path(self, theme_name):
+        user_path = os.path.join(self.user_themes_dir, theme_name)
+        if os.path.isdir(user_path):
+            return user_path
+        return os.path.join(self.bundled_themes_dir, theme_name)
+
     def get_theme_path(self):
         if self.current_theme_name:
-            return os.path.join(self.themes_dir, self.current_theme_name)
+            return self._theme_path(self.current_theme_name)
         return None
 
     def apply_theme(self, theme_name):
-        theme_path = os.path.join(self.themes_dir, theme_name)
-        if not os.path.isdir(theme_path):
+        if theme_name not in self.themes:
             logging.warning(f"Theme '{theme_name}' not found.")
             return
 
+        theme_path = self._theme_path(theme_name)
         self.current_theme_name = theme_name
         
         # Load palette

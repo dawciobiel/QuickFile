@@ -107,6 +107,17 @@ Budowanie jest deterministyczne i kończy się instalacją własnego wyniku w ka
 tymczasowym — paczka, której nie da się zainstalować, nie powstaje. Wtyczki zewnętrzne mają
 źródła w `plugins-external/`, więc buduje się je drugim wywołaniem z `--source-root`.
 
+Paczki motywów buduje:
+
+```bash
+python scripts/build_theme_package.py --all
+python scripts/build_theme_package.py resources/themes/dark
+```
+
+Instalacja paczki motywu: `python -m app.theme_installer dist/themes/nord-1.0.0.zip`.
+Motywy użytkownika trafiają do `~/.config/QuickFile/themes/<id>` i zastępują
+wbudowane o tym samym `id`.
+
 Publikacja paczek w GitHub Release:
 
 ```bash
