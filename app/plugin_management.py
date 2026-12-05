@@ -11,7 +11,8 @@ testable with a temporary directory and a ``file://`` feed.
 """
 
 import os
-from typing import Optional, Sequence
+from dataclasses import dataclass
+from typing import Optional, Sequence, Tuple
 
 from app.plugin_installer import InstalledPlugin, install
 from app.plugin_state import (
@@ -22,6 +23,7 @@ from app.plugin_state import (
 )
 from app.plugin_updater import (
     DEFAULT_FEED,
+    STATUS_UPDATE_AVAILABLE,
     CheckReport,
     RollbackResult,
     UpdateResult,
@@ -29,6 +31,15 @@ from app.plugin_updater import (
     rollback,
     update_plugin,
 )
+
+
+@dataclass(frozen=True)
+class UpdateAllResult:
+    """Outcome of updating every plugin the feed marks as outdated."""
+
+    available: int
+    updated: Tuple[UpdateResult, ...]
+    failures: Tuple[Tuple[str, str], ...]
 
 
 class PluginManagementService:
@@ -66,6 +77,39 @@ class PluginManagementService:
             version=version,
             dest=self.dest,
             install_dir=self.install_dir,
+        )
+
+    def update_all(self) -> UpdateAllResult:
+        """Update every plugin marked ``update-available``, in one pass.
+
+        The feed is checked once, then each plugin is updated by the same
+        function as the single-plugin action. One failure is recorded and the
+        remaining plugins are still updated; the UI can show both lists.
+        """
+        report = self.check()
+        available = [
+            item
+            for item in report.packages
+            if item.status == STATUS_UPDATE_AVAILABLE
+        ]
+
+        updated = []
+        failures = []
+        for item in available:
+            try:
+                result = self.update(
+                    item.plugin_id, version=item.available
+                )
+            except Exception as error:  # noqa: BLE001 - one failure must not stop the batch
+                failures.append((item.plugin_id, str(error)))
+                continue
+            if result.status != "up-to-date":
+                updated.append(result)
+
+        return UpdateAllResult(
+            available=len(available),
+            updated=tuple(updated),
+            failures=tuple(failures),
         )
 
     def rollback(self, plugin_id: str) -> RollbackResult:

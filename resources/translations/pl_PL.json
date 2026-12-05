@@ -902,5 +902,11 @@
     "ThemeUpdater.Theme updates installed": "Zainstalowano aktualizacje motywów",
     "ThemeUpdater.Installed {count} theme update(s).": "Zainstalowano aktualizacje motywów: {count}.",
     "ThemeUpdater.Theme update failed": "Aktualizacja motywu nie powiodła się",
-    "SettingsDialog.Check for Theme Updates": "Sprawdź aktualizacje motywów"
+    "SettingsDialog.Check for Theme Updates": "Sprawdź aktualizacje motywów",
+    "PluginManagement.Update all": "Aktualizuj wszystkie",
+    "PluginManagement.Updating plugins...": "Aktualizowanie wtyczek...",
+    "PluginManagement.No plugin updates are available.": "Brak dostępnych aktualizacji wtyczek.",
+    "PluginManagement.Updated plugins: {count}. Restart QuickFile to load them.": "Zaktualizowano wtyczki: {count}. Uruchom QuickFile ponownie, aby je załadować.",
+    "PluginManagement.Updated plugins: {count}. Restart QuickFile to load them.\n\nFailures:\n{failures}": "Zaktualizowano wtyczki: {count}. Uruchom QuickFile ponownie, aby je załadować.\n\nBłędy:\n{failures}",
+    "PluginManagement.Plugin updates failed:\n{failures}": "Aktualizacja wtyczek nie powiodła się:\n{failures}"
 }
