@@ -1,0 +1,132 @@
+# Resource packages
+
+This document describes how QuickFile updates its own icons and images without
+replacing the application. It follows the same explicit, verified model as
+themes and translations.
+
+## Scope
+
+An update package may contain files from two bundled families:
+
+- `icons` — `resources/icons/`, including `fonts.google.com/`
+- `images` — `resources/images/`
+
+Everything else under `resources/` (themes, translations, `ui/`, config, sounds)
+is **not** updatable this way. `.ui` files and configuration require a merge
+strategy of their own; sounds are currently disabled in the application.
+
+## Package format
+
+A package is a zip named `<id>-<version>.zip` containing `metadata.json` at its
+root and the payload files next to it:
+
+```
+metadata.json
+cancel.svg
+fonts.google.com/copy.svg
+```
+
+```json
+{
+  "id": "icons",
+  "version": "1.0.1",
+  "name": "Icons"
+}
+```
+
+- `id` must be one of the updatable families and match the archive name.
+- `version` is digits and dots; it is independent of the application version.
+- `name` is optional and informational.
+- Every payload file must be a regular file with an image suffix (`.svg`, `.png`,
+  `.jpg`, `.jpeg`, `.gif`, `.ico`, `.icns`, `.bmp`, `.webp`).
+- Absolute paths, `..`, backslashes, drive letters and symlinks are refused
+  before anything is installed.
+
+The bundled versions are declared in `resources/resource-packages.json`:
+
+```json
+{
+  "icons": {"name": "Icons", "version": "1.0.0"},
+  "images": {"name": "Images", "version": "1.0.0"}
+}
+```
+
+Bump the family version whenever one of its files changes. The package is built
+from the bundled directory, so its content always matches the declared version.
+
+## Installation
+
+`app.resource_installer` validates a directory or a zip and installs it to:
+
+```
+~/.config/QuickFile/resources/<id>/
+```
+
+Reinstalling a family replaces the previous directory atomically: the new
+package is staged next to the target and swapped in only after validation. A
+failed install leaves the previous version untouched.
+
+The installed directory keeps `metadata.json` next to the payload, which is how
+`read_resource_versions()` discovers the effective version.
+
+## Overlay
+
+`utils.resource_path.get_resource_path()` checks the user directory **per file**
+before the bundled copy:
+
+1. `~/.config/QuickFile/resources/<family>/<relative path>` when it is a file
+2. `resources/<relative path>` from the application
+
+The overlay applies only to `icons` and `images`, only to relative paths, and
+only when the requested target is a file. A package may therefore contain just
+the changed files; icons that only exist in the application keep working. This
+also means an update cannot shadow a theme, a translation, a `.ui` file or a
+configuration file.
+
+## Resource feed
+
+Each release publishes `resource-index.json`:
+
+```json
+{
+  "schema_version": 1,
+  "resources": [
+    {
+      "id": "icons",
+      "version": "1.0.1",
+      "file": "icons-1.0.1.zip",
+      "sha256": "<64 lowercase hex>",
+      "size": 12345
+    }
+  ]
+}
+```
+
+The feed is read from the release tag selected by the stable/beta update
+channel, exactly like the application, theme and translation checks.
+`app.resource_updater`:
+
+- refuses unknown schema versions, duplicate ids and malformed entries,
+- updates only families that are already available (bundled or installed),
+- updates only when the feed version is strictly newer,
+- downloads with a size limit, verifies size and SHA-256, then requires the
+  package identity to match the feed entry before calling the installer.
+
+## User interface
+
+**Settings → Appearance → Icons and Images → Check for Resource Updates** reads
+the feed, lists newer families and asks before installing. New icons take effect
+after restarting QuickFile; the dialog says so.
+
+## Publishing
+
+`scripts/build_resource_package.py` builds deterministic packages and verifies
+its own output by installing it into a scratch directory:
+
+```bash
+python scripts/build_resource_package.py --all --output dist/resources
+```
+
+`scripts/publish_plugin_packages.py --resources dist/resources` uploads the
+packages, writes `resource-index.json` and includes both in `SHA256SUMS`. The
+release workflow runs the same steps for every tag.

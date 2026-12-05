@@ -146,6 +146,21 @@ class SettingsDialog(QDialog):
         """The dialog reloads the manager; a restart repaints every widget."""
         return None
 
+    def check_resource_updates(self):
+        from utils.resource_update_dialog import (
+            check_resource_updates_interactive,
+        )
+
+        check_resource_updates_interactive(
+            self,
+            self.settings_manager,
+            on_installed=self._resource_updates_installed,
+        )
+
+    def _resource_updates_installed(self, installed):
+        """New icons and images are picked up on the next start."""
+        return None
+
     def refresh_themes(self):
         selected = self.theme_combo.currentData()
         self.theme_combo.clear()
@@ -271,6 +286,23 @@ class SettingsDialog(QDialog):
         self.check_theme_updates_button.clicked.connect(
             self.check_theme_updates
         )
+
+        self.resource_group = QGroupBox(
+            translation_manager.translate("SettingsDialog", "Icons and Images")
+        )
+        self.resource_group.setLayout(QVBoxLayout(self.resource_group))
+        self.check_resource_updates_button = QPushButton(
+            translation_manager.translate(
+                "SettingsDialog", "Check for Resource Updates"
+            )
+        )
+        self.resource_group.layout().addWidget(
+            self.check_resource_updates_button
+        )
+        self.check_resource_updates_button.clicked.connect(
+            self.check_resource_updates
+        )
+        self.appearance_page.layout().insertWidget(1, self.resource_group)
 
         self.external_editors_group.setTitle(translation_manager.translate("SettingsDialog", "External Editors"))
         self.use_internal_viewer_checkbox.setText(translation_manager.translate("SettingsDialog", "Use built-in viewer (F3)"))

@@ -890,3 +890,110 @@ def test_the_cli_accepts_translation_directories(tmp_path, capsys):
     output = capsys.readouterr().out
     assert "would upload pl_PL-1.0.0.zip" in output
     assert "would upload translation-index.json" in output
+
+
+def test_resource_packages_get_their_own_index(tmp_path):
+    package = make_package(tmp_path / "plugins")
+    resource = make_package(
+        tmp_path / "resources",
+        name="icons-1.0.0.zip",
+        plugin_id="icons",
+    )
+    gh = FakeGh()
+
+    publish_packages(
+        "v1",
+        [tmp_path / "plugins"],
+        gh,
+        resources=[tmp_path / "resources"],
+    )
+
+    assert gh.uploads == [
+        ("v1", package.name),
+        ("v1", resource.name),
+        ("v1", "plugin-index.json"),
+        ("v1", "resource-index.json"),
+        ("v1", "SHA256SUMS"),
+    ]
+    index = json.loads(gh.uploaded["resource-index.json"])
+    assert [item["id"] for item in index["resources"]] == ["icons"]
+    assert index["resources"][0]["file"] == resource.name
+    assert index["resources"][0]["version"] == "1.0.0"
+    assert index["resources"][0]["sha256"] == digest(
+        resource.read_bytes()
+    )
+
+
+def test_the_checksum_manifest_covers_resource_assets(tmp_path):
+    make_package(tmp_path / "plugins")
+    make_package(
+        tmp_path / "resources",
+        name="icons-1.0.0.zip",
+        plugin_id="icons",
+    )
+    gh = FakeGh()
+
+    publish_packages(
+        "v1",
+        [tmp_path / "plugins"],
+        gh,
+        resources=[tmp_path / "resources"],
+    )
+
+    lines = gh.uploaded["SHA256SUMS"].decode().splitlines()
+    names = {line.split("  ", 1)[1] for line in lines}
+    assert names == {
+        "zip_archiver-1.0.4.zip",
+        "icons-1.0.0.zip",
+        "plugin-index.json",
+        "resource-index.json",
+    }
+
+
+def test_without_resource_directories_no_resource_index_is_created(tmp_path):
+    make_package(tmp_path / "plugins")
+    gh = FakeGh()
+
+    publish_packages("v1", [tmp_path / "plugins"], gh)
+
+    assert "resource-index.json" not in gh.uploaded
+
+
+def test_a_missing_resource_directory_is_an_error(tmp_path):
+    make_package(tmp_path / "plugins")
+
+    with pytest.raises(PublishError, match="not found"):
+        publish_packages(
+            "v1",
+            [tmp_path / "plugins"],
+            FakeGh(),
+            resources=[tmp_path / "missing"],
+        )
+
+
+def test_the_cli_accepts_resource_directories(tmp_path, capsys):
+    make_package(tmp_path / "plugins")
+    make_package(
+        tmp_path / "resources",
+        name="icons-1.0.0.zip",
+        plugin_id="icons",
+    )
+    gh = FakeGh()
+
+    exit_code = publisher.main(
+        [
+            "--tag",
+            "v1",
+            "--packages",
+            str(tmp_path / "plugins"),
+            "--resources",
+            str(tmp_path / "resources"),
+            "--dry-run",
+        ],
+        client=gh,
+    )
+
+    assert exit_code == 0
+    output = capsys.readouterr().out
+    assert "would upload icons-1.0.0.zip" in output
+    assert "would upload resource-index.json" in output
