@@ -65,6 +65,20 @@ prerelease. Pobranie jest weryfikowane rozmiarem i SHA-256 z indeksu, a paczka
 musi zawierać dokładnie ten motyw i wersję, które opisuje wpis. Szczegóły:
 `docs/architecture/themes.md`.
 
+## Tłumaczenia
+
+Aktualizacje tłumaczeń korzystają z tego samego tagu co sprawdzenie aplikacji:
+`app.translation_updater` czyta `translation-index.json` z
+`https://github.com/dawciobiel/QuickFile/releases/download/<tag>/translation-index.json`.
+Kanał stabilny wskazuje więc najnowsze wydanie finalne, a beta może wskazać
+prerelease. Pobranie jest weryfikowane rozmiarem i SHA-256 z indeksu, a paczka
+musi zawierać dokładnie ten język i wersję, które opisuje wpis. Instalacja trafia
+do `~/.config/QuickFile/translations/<id>` i jest scalana z wbudowanym plikiem:
+klucze z paczki wygrywają, brakujące pochodzą z aplikacji. Akcja **Ustawienia →
+General → Check for Translation Updates** pokazuje listę i pyta przed instalacją;
+nowe teksty zaczną obowiązywać po restarcie. Szczegóły:
+`docs/architecture/translations.md`.
+
 ## Pobieranie paczki
 
 Przy nowszym wydaniu okno pyta „Czy pobrać teraz paczkę?”. Po wybraniu

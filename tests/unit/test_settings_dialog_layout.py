@@ -191,3 +191,28 @@ def test_settings_dialog_refreshes_the_theme_list(
         assert dialog.theme_combo.findData("nord") >= 0
     finally:
         dialog.deleteLater()
+
+
+def test_settings_dialog_starts_a_translation_update_check(
+    qapp, tmp_path, monkeypatch, mocker
+):
+    monkeypatch.setenv("HOME", str(tmp_path))
+    from app.settings_manager import SettingsManager
+    from app.theme_manager import ThemeManager
+    from utils.settings_dialog import SettingsDialog
+
+    calls = []
+    mocker.patch(
+        "utils.translation_update_dialog.check_translation_updates_interactive",
+        side_effect=lambda *args, **kwargs: calls.append((args, kwargs)),
+    )
+    settings = SettingsManager()
+    dialog = SettingsDialog(None, settings, ThemeManager(settings))
+    try:
+        dialog.check_translation_updates_button.click()
+
+        assert len(calls) == 1
+        assert calls[0][0][0] is dialog
+        assert calls[0][1]["on_installed"] == dialog._translation_updates_installed
+    finally:
+        dialog.deleteLater()

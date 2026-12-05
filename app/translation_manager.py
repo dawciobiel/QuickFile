@@ -6,7 +6,18 @@ import json
 import os
 import locale
 import logging
+import re
 from utils.resource_path import get_resource_path
+
+VERSION_PATTERN = re.compile(r"^\d+(\.\d+)*$")
+
+
+def default_translations_dir():
+    """Return the directory for translation packages installed by the user."""
+    return os.path.join(
+        os.path.expanduser("~/.config/QuickFile"), "translations"
+    )
+
 
 class TranslationManager:
     _instance = None
@@ -20,8 +31,61 @@ class TranslationManager:
     def _initialize(self):
         self.translations = {}
         self.settings_manager = None
+        self.user_translations_dir = default_translations_dir()
         self.current_locale = self._determine_effective_locale()
         self._load_translations(self.current_locale)
+
+    def reload(self):
+        """Reload the effective locale and its installed package."""
+        self.current_locale = self._determine_effective_locale()
+        self._load_translations(self.current_locale)
+        return self.translations
+
+    def get_translation_versions(self):
+        """Return the effective version of every available translation.
+
+        A package installed in the user directory wins over the bundled
+        version with the same id.
+        """
+        versions = self._bundled_translation_versions()
+        # Imported here: the installer imports this module for its messages.
+        from app.translation_installer import read_translation_versions
+
+        versions.update(
+            read_translation_versions(self.user_translations_dir)
+        )
+        return versions
+
+    def _bundled_translation_versions(self):
+        path = get_resource_path(
+            os.path.join("translations", "metadata.json")
+        )
+        try:
+            with open(path, encoding="utf-8") as handle:
+                metadata = json.load(handle)
+        except (OSError, json.JSONDecodeError) as error:
+            logging.error(
+                f"Cannot read bundled translation metadata {path}: {error}"
+            )
+            return {}
+        if not isinstance(metadata, dict):
+            logging.error(
+                f"Bundled translation metadata {path} must contain an object."
+            )
+            return {}
+
+        versions = {}
+        for translation_id, info in metadata.items():
+            if not isinstance(info, dict):
+                continue
+            version = info.get("version")
+            if (
+                isinstance(translation_id, str)
+                and isinstance(version, str)
+                and VERSION_PATTERN.match(version)
+            ):
+                versions[translation_id] = version
+        return versions
 
     def _settings(self):
         """Return the settings manager, importing Qt only when it is available.
@@ -72,51 +136,97 @@ class TranslationManager:
             return "en_US"
 
     def _load_translations(self, lang_code):
-        self.translations = {} # Clear existing translations
-        
-        # Try to load the specific language file, e.g., 'pl_PL.json'
-        file_path = get_resource_path(os.path.join("translations", f"{lang_code}.json"))
-        if os.path.exists(file_path):
+        self.translations = {}  # Clear existing translations
+
+        base_lang = lang_code.split('_')[0]
+        candidates = [lang_code]
+        if base_lang != lang_code:
+            candidates.append(base_lang)
+        if "en_US" not in candidates:
+            candidates.append("en_US")
+
+        bundled_locale = None
+        for candidate in candidates:
+            file_path = get_resource_path(
+                os.path.join("translations", f"{candidate}.json")
+            )
+            if not os.path.exists(file_path):
+                continue
             try:
                 with open(file_path, 'r', encoding='utf-8') as f:
-                    self.translations = json.load(f)
-                logging.info(f"Loaded translations for {lang_code}")
-                self.current_locale = lang_code # Update current_locale
-                return
-            except json.JSONDecodeError as e:
-                logging.error(f"Error decoding translation file {file_path}: {e}")
-            except IOError as e:
-                logging.error(f"Error reading translation file {file_path}: {e}")
-        
-        # Fallback to base language if specific locale fails (e.g., 'en_US' if 'en_GB' fails)
-        base_lang = lang_code.split('_')[0]
-        if base_lang != lang_code:
-            file_path = get_resource_path(os.path.join("translations", f"{base_lang}.json"))
-            if os.path.exists(file_path):
-                try:
-                    with open(file_path, 'r', encoding='utf-8') as f:
-                        self.translations = json.load(f)
-                    logging.info(f"Loaded translations for {base_lang}")
-                    self.current_locale = base_lang # Update current_locale
-                    return
-                except (json.JSONDecodeError, IOError) as e:
-                    logging.error(f"Error loading base language translation file {file_path}: {e}")
+                    loaded = json.load(f)
+            except (json.JSONDecodeError, OSError) as e:
+                logging.error(
+                    f"Error loading translation file {file_path}: {e}"
+                )
+                continue
+            if not isinstance(loaded, dict):
+                logging.error(
+                    f"Translation file {file_path} must contain an object."
+                )
+                continue
+            self.translations = loaded
+            bundled_locale = candidate
+            break
 
-        # Fallback to default English if all else fails
-        if lang_code != "en_US":
-            file_path = get_resource_path(os.path.join("translations", "en_US.json"))
-            if os.path.exists(file_path):
-                try:
-                    with open(file_path, 'r', encoding='utf-8') as f:
-                        self.translations = json.load(f)
-                    logging.info("Loaded default English translations.")
-                    self.current_locale = "en_US" # Update current_locale
-                except (json.JSONDecodeError, IOError) as e:
-                    logging.error(f"Error loading default English translation file {file_path}: {e}")
-            else:
-                logging.error("Default English translation file 'en_US.json' not found!")
-        else:
-            logging.warning("No translations loaded, 'en_US.json' not found or errored.")
+        if bundled_locale is None:
+            logging.error(
+                "Default English translation file 'en_US.json' not found!"
+            )
+            return
+
+        self.current_locale = bundled_locale
+        pack_locale = self._find_user_translation(lang_code, base_lang)
+        if pack_locale is None:
+            logging.info(f"Loaded translations for {bundled_locale}")
+            return
+
+        package = self._read_user_translation(pack_locale)
+        if package:
+            # Installed keys win; keys only present in the application stay
+            # available after an update.
+            self.translations.update(package)
+        self.current_locale = pack_locale
+        logging.info(
+            f"Loaded translations for {pack_locale} with installed package"
+        )
+
+    def _find_user_translation(self, lang_code, base_lang):
+        for candidate in (lang_code, base_lang):
+            path = os.path.join(
+                self.user_translations_dir,
+                candidate,
+                "translations.json",
+            )
+            if os.path.isfile(path):
+                return candidate
+        return None
+
+    def _read_user_translation(self, locale):
+        path = os.path.join(
+            self.user_translations_dir, locale, "translations.json"
+        )
+        try:
+            with open(path, encoding="utf-8") as handle:
+                package = json.load(handle)
+        except (OSError, json.JSONDecodeError) as error:
+            logging.error(
+                f"Cannot read installed translation {path}: {error}"
+            )
+            return {}
+        if not isinstance(package, dict):
+            logging.error(
+                f"Installed translation {path} must contain an object."
+            )
+            return {}
+        return {
+            key: value
+            for key, value in package.items()
+            if isinstance(key, str)
+            and key.strip()
+            and isinstance(value, str)
+            and value.strip()
+        }
 
     def translate(self, context, text):
         key = f"{context}.{text}"
