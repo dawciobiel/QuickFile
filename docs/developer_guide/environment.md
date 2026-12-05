@@ -132,6 +132,20 @@ Pakiety trafiają do `~/.config/QuickFile/translations/<id>` i są scalane z
 wbudowanym plikiem: klucze z paczki wygrywają, brakujące pochodzą z aplikacji.
 Format opisuje `docs/architecture/translations.md`.
 
+Paczki ikon i obrazów buduje:
+
+```bash
+python scripts/build_resource_package.py --all
+python scripts/build_resource_package.py icons
+```
+
+Wersje zasobów są niezależne od wersji aplikacji i pochodzą z
+`resources/resource-packages.json`. Instalacja paczki:
+`python -m app.resource_installer dist/resources/icons-1.0.0.zip`.
+Pakiety trafiają do `~/.config/QuickFile/resources/<id>` i są nakładane plik po
+pliku na wbudowane katalogi `resources/icons` oraz `resources/images`. Format
+opisuje `docs/architecture/resources.md`.
+
 Publikacja paczek w GitHub Release:
 
 ```bash
@@ -139,14 +153,16 @@ python scripts/publish_plugin_packages.py --tag v0.21.15 \
     --packages dist/plugins dist/plugins-external \
     --themes dist/themes \
     --translations dist/translations \
+    --resources dist/resources \
     --extra-asset dist/app/*.whl
 ```
 
 Workflow buduje wheel aplikacji (`python -m build --wheel --outdir dist/app`), przekazuje
 go przez `--extra-asset` i publikuje `SHA256SUMS` obejmujący wszystkie assety wydania.
-Workflow buduje też paczki motywów (`scripts/build_theme_package.py --all`) i tłumaczeń
-(`scripts/build_translation_package.py --all`) oraz publikuje `theme-index.json` i
-`translation-index.json` obok `plugin-index.json`.
+Workflow buduje też paczki motywów (`scripts/build_theme_package.py --all`), tłumaczeń
+(`scripts/build_translation_package.py --all`) i zasobów
+(`scripts/build_resource_package.py --all`) oraz publikuje `theme-index.json`,
+`translation-index.json` i `resource-index.json` obok `plugin-index.json`.
 
 Skrypt jest idempotentny i odmawia nadpisania assetu o innym SHA-256. `--dry-run` pokazuje
 plan, a `--create-release` tworzy wydanie dla istniejącego tagu. Workflow
@@ -167,6 +183,11 @@ Gdy podano `--translations`, skrypt tworzy `translation-index.json` w tym samym 
 i wysyła go po paczkach tłumaczeń. Klient instaluje tylko nowsze wersje języków, które są
 już dostępne (wbudowane albo zainstalowane), a pobranie weryfikuje rozmiarem i SHA-256.
 Format opisuje `docs/architecture/translations.md`.
+
+Gdy podano `--resources`, skrypt tworzy `resource-index.json` w tym samym formacie
+i wysyła go po paczkach zasobów. Klient aktualizuje tylko rodziny już dostępne
+(`icons`, `images`), wyłącznie gdy wersja w feedzie jest ściśle nowsza. Format
+opisuje `docs/architecture/resources.md`.
 
 Wydanie beta: ustaw `__version__` i `pyproject.toml` na wersję wstępną PEP 440
 (np. `0.22.0b1`), zrób commit i wypchnij tag `v0.22.0b1`. Workflow wykrywa

@@ -79,6 +79,21 @@ General → Check for Translation Updates** pokazuje listę i pyta przed instala
 nowe teksty zaczną obowiązywać po restarcie. Szczegóły:
 `docs/architecture/translations.md`.
 
+## Zasoby (ikony i obrazy)
+
+Aktualizacje zasobów korzystają z tego samego tagu co sprawdzenie aplikacji:
+`app.resource_updater` czyta `resource-index.json` z
+`https://github.com/dawciobiel/QuickFile/releases/download/<tag>/resource-index.json`.
+Kanał stabilny wskazuje więc najnowsze wydanie finalne, a beta może wskazać
+prerelease. Pobranie jest weryfikowane rozmiarem i SHA-256 z indeksu, a paczka
+musi zawierać dokładnie tę rodzinę zasobów i wersję, które opisuje wpis.
+Instalacja trafia do `~/.config/QuickFile/resources/<id>` i jest nakładana
+plik po pliku na wbudowane `resources/icons` oraz `resources/images`; motywy,
+tłumaczenia, pliki `.ui` i konfiguracja nie podlegają tej aktualizacji. Akcja
+**Ustawienia → Appearance → Icons and Images → Check for Resource Updates**
+pokazuje listę i pyta przed instalacją; nowe pliki obowiązują po restarcie.
+Szczegóły: `docs/architecture/resources.md`.
+
 ## Pobieranie paczki
 
 Przy nowszym wydaniu okno pyta „Czy pobrać teraz paczkę?”. Po wybraniu
