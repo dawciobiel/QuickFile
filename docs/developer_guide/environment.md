@@ -123,11 +123,14 @@ Publikacja paczek w GitHub Release:
 ```bash
 python scripts/publish_plugin_packages.py --tag v0.21.15 \
     --packages dist/plugins dist/plugins-external \
+    --themes dist/themes \
     --extra-asset dist/app/*.whl
 ```
 
 Workflow buduje wheel aplikacji (`python -m build --wheel --outdir dist/app`), przekazuje
 go przez `--extra-asset` i publikuje `SHA256SUMS` obejmujący wszystkie assety wydania.
+Workflow buduje też paczki motywów (`scripts/build_theme_package.py --all`) i publikuje
+`theme-index.json` obok `plugin-index.json`.
 
 Skrypt jest idempotentny i odmawia nadpisania assetu o innym SHA-256. `--dry-run` pokazuje
 plan, a `--create-release` tworzy wydanie dla istniejącego tagu. Workflow
@@ -138,6 +141,11 @@ Skrypt publikuje także `plugin-index.json` zbudowany z tych samych paczek i wys
 `id` i `version` pochodzą z `metadata.json` wewnątrz paczki; nazwa pliku musi być równa
 `<artifactId>-<version>.zip`. Indeks jest deterministyczny i podlega tej samej kontroli
 SHA-256 co paczki. Format opisuje `docs/architecture/plugins/plugins.md`.
+
+Gdy podano `--themes`, skrypt tworzy również `theme-index.json` z tymi samymi polami
+(`id`, `version`, `file`, `sha256`, `size`) i wysyła go po paczkach motywów. Klient czyta
+ten indeks z tagu wybranego przez kanał aktualizacji i instaluje tylko nowsze wersje
+zainstalowanych motywów. Format opisuje `docs/architecture/themes.md`.
 
 Wydanie beta: ustaw `__version__` i `pyproject.toml` na wersję wstępną PEP 440
 (np. `0.22.0b1`), zrób commit i wypchnij tag `v0.22.0b1`. Workflow wykrywa

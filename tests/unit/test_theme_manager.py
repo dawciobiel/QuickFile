@@ -124,3 +124,25 @@ def test_user_themes_are_discovered_next_to_bundled_ones(tmp_path, mocker):
     manager = ThemeManager(MagicMock(), user_themes_dir=str(user))
 
     assert manager.get_themes() == ["dark", "nord"]
+
+
+def test_theme_versions_prefer_the_user_copy(tmp_path, mocker):
+    bundled = tmp_path / "bundled"
+    user = tmp_path / "user"
+    write_theme(bundled / "dark", {"foreground": "#000"})
+    write_theme(user / "dark", {"foreground": "#111"})
+    write_theme(user / "nord", {"foreground": "#222"})
+    (bundled / "dark" / "metadata.json").write_text(
+        '{"id": "dark", "version": "1.0.0"}'
+    )
+    (user / "dark" / "metadata.json").write_text(
+        '{"id": "dark", "version": "1.1.0"}'
+    )
+    (user / "nord" / "metadata.json").write_text(
+        '{"id": "nord", "version": "2.0.0"}'
+    )
+    mocker.patch("app.theme_manager.get_resource_path", return_value=str(bundled))
+
+    manager = ThemeManager(MagicMock(), user_themes_dir=str(user))
+
+    assert manager.get_theme_versions() == {"dark": "1.1.0", "nord": "2.0.0"}

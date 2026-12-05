@@ -10,10 +10,13 @@ the same bytes is skipped, and an asset with different bytes is an error rather
 than a silent replacement. The decision logic lives here so it can be tested
 without network access; ``gh`` is only the transport.
 
-The release also carries ``plugin-index.json``, generated from the same files
-and uploaded last so a client never sees an index pointing at a missing asset.
+The release also carries ``plugin-index.json`` and, when theme packages are
+supplied, ``theme-index.json``. Both are generated from the same files and
+uploaded after the packages, so a client never sees an index pointing at a
+missing asset.
 
-Specification: ``docs/architecture/plugins/plugins.md`` ("Publikacja paczek").
+Specification: ``docs/architecture/plugins/plugins.md`` ("Publikacja paczek")
+and ``docs/architecture/themes.md`` ("Theme feed").
 """
 
 import argparse
@@ -43,6 +46,7 @@ from app.release_manifest import (
 )
 
 INDEX_NAME = "plugin-index.json"
+THEME_INDEX_NAME = "theme-index.json"
 INDEX_SCHEMA_VERSION = 1
 VERSION_PATTERN = re.compile(r"^\d+(\.\d+)*$")
 
@@ -57,8 +61,9 @@ class Package:
     name: str
     size: int
     sha256: str
-    plugin_id: str = ""
+    artifact_id: str = ""
     version: str = ""
+    package_id: str = ""
 
 
 @dataclass(frozen=True)
@@ -140,7 +145,7 @@ class GhClient:
             "--title",
             tag,
             "--notes",
-            f"Plugin packages for {tag}.",
+            f"Packages for {tag}.",
         ]
         if _is_prerelease_tag(tag):
             command.append("--prerelease")
@@ -154,11 +159,13 @@ def publish_packages(
     dry_run: bool = False,
     create_release: bool = False,
     extra_assets: Sequence[str] = (),
+    themes: Sequence[str] = (),
 ) -> List[Action]:
     """Upload every missing package; leave identical assets alone."""
     packages = _collect_packages(package_dirs)
     extras = _collect_extra_assets(extra_assets)
-    _reject_duplicate_names(packages + extras)
+    theme_packages = _collect_packages(themes) if themes else []
+    _reject_duplicate_names(packages + extras + theme_packages)
     actions: List[Action] = []
 
     try:
@@ -172,18 +179,29 @@ def publish_packages(
         assets = {}
 
     with tempfile.TemporaryDirectory(prefix="quickfile-publish-") as scratch:
-        for package in packages + extras:
+        for package in packages + extras + theme_packages:
             _publish_asset(tag, package, gh, assets, actions, dry_run, scratch)
 
-        index = _write_index(packages, scratch)
+        index = _write_index(packages, scratch, INDEX_NAME, "packages")
         _publish_asset(
             tag, index, gh, assets, actions, dry_run, scratch
         )
 
         entries = {
-            package.name: package.sha256 for package in packages + extras
+            package.name: package.sha256
+            for package in packages + extras + theme_packages
         }
         entries[index.name] = index.sha256
+
+        if theme_packages:
+            theme_index = _write_index(
+                theme_packages, scratch, THEME_INDEX_NAME, "themes"
+            )
+            _publish_asset(
+                tag, theme_index, gh, assets, actions, dry_run, scratch
+            )
+            entries[theme_index.name] = theme_index.sha256
+
         _publish_asset(
             tag,
             _write_checksum_manifest(entries, scratch),
@@ -237,15 +255,18 @@ def _collect_packages(package_dirs: Sequence[str]) -> List[Package]:
                     f"Duplicate package name {name} in {seen[name]} and {path}."
                 )
             seen[name] = path
-            plugin_id, version = _read_package_identity(path, name)
+            artifact_id, version, package_id = _read_package_identity(
+                path, name
+            )
             packages.append(
                 Package(
                     path,
                     name,
                     os.path.getsize(path),
                     _hash_file(path),
-                    plugin_id,
+                    artifact_id,
                     version,
+                    package_id,
                 )
             )
 
@@ -318,14 +339,16 @@ def _read_package_identity(path: str, name: str):
             f"Package {name} does not match metadata id {plugin_id!r} and "
             f"version {version!r} (expected {expected})."
         )
-    return plugin_id, version
+    return artifact_id, version, plugin_id
 
 
-def _write_index(packages: Sequence[Package], scratch: str) -> Package:
-    """Render the deterministic index and store it in the scratch directory."""
+def _write_index(
+    packages: Sequence[Package], scratch: str, name: str, key: str
+) -> Package:
+    """Render a deterministic index and store it in the scratch directory."""
     entries = [
         {
-            "id": package.plugin_id,
+            "id": package.package_id,
             "version": package.version,
             "file": package.name,
             "sha256": package.sha256,
@@ -333,18 +356,18 @@ def _write_index(packages: Sequence[Package], scratch: str) -> Package:
         }
         for package in sorted(
             packages,
-            key=lambda item: (item.plugin_id, _version_key(item.version)),
+            key=lambda item: (item.package_id, _version_key(item.version)),
         )
     ]
     content = json.dumps(
-        {"schema_version": INDEX_SCHEMA_VERSION, "packages": entries},
+        {"schema_version": INDEX_SCHEMA_VERSION, key: entries},
         indent=2,
         sort_keys=True,
     )
-    path = os.path.join(scratch, INDEX_NAME)
+    path = os.path.join(scratch, name)
     with open(path, "w", encoding="utf-8", newline="\n") as handle:
         handle.write(content + "\n")
-    return Package(path, INDEX_NAME, os.path.getsize(path), _hash_file(path))
+    return Package(path, name, os.path.getsize(path), _hash_file(path))
 
 
 def _write_checksum_manifest(
@@ -404,14 +427,22 @@ def _format_action(action: Action, dry_run: bool) -> str:
 def main(argv: Optional[List[str]] = None, client: Optional[object] = None) -> int:
     parser = argparse.ArgumentParser(
         prog="python scripts/publish_plugin_packages.py",
-        description="Publish plugin package zips as GitHub Release assets.",
+        description=(
+            "Publish plugin and theme package zips as GitHub Release assets."
+        ),
     )
     parser.add_argument("--tag", required=True, help="Existing release tag.")
     parser.add_argument(
         "--packages",
         nargs="+",
         required=True,
-        help="Directories containing the built .zip packages.",
+        help="Directories containing the built plugin .zip packages.",
+    )
+    parser.add_argument(
+        "--themes",
+        nargs="+",
+        default=[],
+        help="Directories containing the built theme .zip packages.",
     )
     parser.add_argument(
         "--repo", default=None, help="Owner/name; gh infers it when omitted."
@@ -444,6 +475,7 @@ def main(argv: Optional[List[str]] = None, client: Optional[object] = None) -> i
             dry_run=arguments.dry_run,
             create_release=arguments.create_release,
             extra_assets=arguments.extra_asset,
+            themes=arguments.themes,
         )
     except (PublishError, OSError) as error:
         print(f"error: {error}", file=sys.stderr)

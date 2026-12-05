@@ -38,6 +38,10 @@ jobs:
           python scripts/build_plugin_package.py --all --source-root plugins --output dist/plugins
           python scripts/build_plugin_package.py --all --source-root plugins-external --output dist/plugins-external
 
+      - name: Build theme packages
+        run: |
+          python scripts/build_theme_package.py --all --output dist/themes
+
       - name: Build application wheel
         run: |
           python -m pip install build
@@ -51,6 +55,7 @@ jobs:
           python scripts/publish_plugin_packages.py \
             --tag "$TAG" \
             --packages dist/plugins dist/plugins-external \
+            --themes dist/themes \
             --extra-asset dist/app/*.whl \
             --repo "$GITHUB_REPOSITORY" \
             --create-release

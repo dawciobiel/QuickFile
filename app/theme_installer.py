@@ -23,7 +23,7 @@ import tempfile
 import uuid
 import zipfile
 from dataclasses import dataclass
-from typing import Optional
+from typing import Dict, Optional, Tuple
 
 from app.translation_manager import translation_manager
 
@@ -56,8 +56,15 @@ def default_themes_dir() -> str:
     return os.path.join(os.path.expanduser("~/.config/QuickFile"), "themes")
 
 
-def install(source, dest: Optional[str] = None) -> InstalledTheme:
-    """Install one theme package into ``dest``."""
+def install(
+    source, dest: Optional[str] = None, expected: Optional[Tuple[str, str]] = None
+) -> InstalledTheme:
+    """Install one theme package into ``dest``.
+
+    ``expected`` is an optional ``(id, version)`` pair. When given, a package
+    that contains another theme is refused before it replaces anything; the
+    updater uses this to keep the feed and the installed copy in sync.
+    """
     source = os.fspath(source)
     destination_root = os.path.abspath(dest or default_themes_dir())
 
@@ -73,6 +80,22 @@ def install(source, dest: Optional[str] = None) -> InstalledTheme:
     try:
         package_root = _materialise(source, os.path.join(staging, "package"))
         metadata = validate_theme_directory(package_root)
+        if expected is not None and (
+            metadata.theme_id, metadata.version
+        ) != tuple(expected):
+            expected_id, expected_version = expected
+            raise ThemeInstallationError(
+                translation_manager.translate(
+                    "ThemeInstaller",
+                    "Package contains theme {theme_id} {version}, expected "
+                    "{expected_id} {expected_version}.",
+                ).format(
+                    theme_id=metadata.theme_id,
+                    version=metadata.version,
+                    expected_id=expected_id,
+                    expected_version=expected_version,
+                )
+            )
         target = os.path.join(destination_root, metadata.theme_id)
         _replace(package_root, target, destination_root)
         return InstalledTheme(
@@ -82,6 +105,38 @@ def install(source, dest: Optional[str] = None) -> InstalledTheme:
         )
     finally:
         shutil.rmtree(staging, ignore_errors=True)
+
+
+def read_theme_versions(directory: str) -> Dict[str, str]:
+    """Return ``{id: version}`` for every readable theme in ``directory``.
+
+    Directories without valid metadata are skipped: a bundled theme from an
+    older installation may predate ``metadata.json`` and must not break the
+    discovery of the others.
+    """
+    versions: Dict[str, str] = {}
+    if not os.path.isdir(directory):
+        return versions
+
+    for name in sorted(os.listdir(directory)):
+        path = os.path.join(directory, name)
+        if not os.path.isdir(path):
+            continue
+        try:
+            metadata = _read_metadata(path)
+        except ThemeInstallationError:
+            continue
+
+        theme_id = metadata.get("id")
+        version = metadata.get("version")
+        if (
+            isinstance(theme_id, str)
+            and THEME_ID_PATTERN.match(theme_id)
+            and isinstance(version, str)
+            and VERSION_PATTERN.match(version)
+        ):
+            versions[theme_id] = version
+    return versions
 
 
 def validate_theme_directory(path: str) -> ThemeMetadata:

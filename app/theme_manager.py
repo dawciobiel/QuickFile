@@ -10,7 +10,7 @@ import re
 from PyQt6.QtCore import QObject, pyqtSignal
 from PyQt6.QtWidgets import QApplication
 
-from app.theme_installer import default_themes_dir
+from app.theme_installer import default_themes_dir, read_theme_versions
 from utils.resource_path import get_resource_path
 
 
@@ -49,6 +49,21 @@ class ThemeManager(QObject):
 
     def get_themes(self):
         return self.themes
+
+    def refresh(self):
+        """Rediscover themes after an install or an update."""
+        self.themes = self._discover_themes()
+        return self.themes
+
+    def get_theme_versions(self):
+        """Return the effective version of every theme.
+
+        The user directory is read second so an installed copy wins over the
+        bundled theme with the same id.
+        """
+        versions = read_theme_versions(self.bundled_themes_dir)
+        versions.update(read_theme_versions(self.user_themes_dir))
+        return versions
 
     def get_current_theme_data(self):
         return self.current_theme_data

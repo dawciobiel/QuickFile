@@ -50,10 +50,13 @@
     - Ustawienie `update_channel` w **Ustawienia → Updates** wybiera kanał stabilny lub beta. Stabilny korzysta z `/releases/latest`, beta z listy wydań i wybiera najwyższą wersję łącznie z prerelease. Tagi są normalizowane do PEP 440 (`v0.22.0-beta.1` → `0.22.0b1`), a skrypt publikujący oznacza takie wydania jako prerelease.
     - Implementacja: `app/update_checker.py`, `utils/settings_dialog.py`, `utils/update_check_dialog.py`, `scripts/publish_plugin_packages.py`; testy: `tests/unit/test_update_checker.py`, `tests/unit/test_settings_dialog_layout.py`, `tests/unit/test_publish_plugin_packages.py`; opis: `docs/architecture/update-check.md`.
 - [x] **Feature: Motywy użytkownika i paczki motywów** (piąty etap):
-    - `ThemeManager` odkrywa motywy z `resources/themes` i `~/.config/QuickFile/themes`; motyw użytkownika o tym samym id zastępuje wbudowany. Dodano format paczki (`metadata.json`, `palette.json`, `style.qss`, opcjonalny `file_styles.json`), instalator z walidacją i atomową podmianą oraz `scripts/build_theme_package.py`. Kolejny etap doda feed i aktualizację z UI.
+    - `ThemeManager` odkrywa motywy z `resources/themes` i `~/.config/QuickFile/themes`; motyw użytkownika o tym samym id zastępuje wbudowany. Dodano format paczki (`metadata.json`, `palette.json`, `style.qss`, opcjonalny `file_styles.json`), instalator z walidacją i atomową podmianą oraz `scripts/build_theme_package.py`.
     - Implementacja: `app/theme_manager.py`, `app/theme_installer.py`, `scripts/build_theme_package.py`; testy: `tests/unit/test_theme_manager.py`, `tests/unit/test_theme_installer.py`, `tests/unit/test_build_theme_package.py`; opis: `docs/architecture/themes.md`.
+- [x] **Feature: Feed i aktualizacja motywów z UI** (szósty etap):
+    - Każde wydanie publikuje paczki motywów i `theme-index.json` (osobno od `plugin-index.json`). Feed jest czytany dla tagu wybranego przez kanał aktualizacji; aktualizowane są tylko zainstalowane motywy, wyłącznie gdy wersja w feedzie jest ściśle nowsza. Pobranie jest weryfikowane rozmiarem i SHA-256, tożsamość paczki musi zgadzać się z feedem, a instalacja trafia do katalogu użytkownika. Przycisk **Ustawienia → Appearance → Check for Theme Updates** pokazuje listę i pyta przed instalacją.
+    - Implementacja: `app/theme_updater.py`, `utils/theme_update_dialog.py`, `app/theme_installer.py`, `utils/settings_dialog.py`, `scripts/publish_plugin_packages.py`; testy: `tests/unit/test_theme_updater.py`, `tests/unit/test_theme_update_dialog.py`, `tests/unit/test_publish_plugin_packages.py`; opis: `docs/architecture/themes.md`.
 - [ ] **Feature: System aktualizacji** (kolejne etapy):
-    - Instalowanie aktualizacji motywów, zasobów, tłumaczeń i pluginów.
+    - Instalowanie aktualizacji zasobów, tłumaczeń i pluginów.
     - System aktualizacji powinien wspierać wersję oficjalną aplikacji.
     - Pozostaje dystrybucja wersji beta jako binariów bez kodu źródłowego.
 
