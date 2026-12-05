@@ -172,6 +172,9 @@ class PluginManagementPage(QWidget):
         self.update_button = QPushButton(
             translation_manager.translate("PluginManagement", "Update")
         )
+        self.update_all_button = QPushButton(
+            translation_manager.translate("PluginManagement", "Update all")
+        )
         self.rollback_button = QPushButton(
             translation_manager.translate("PluginManagement", "Rollback")
         )
@@ -185,6 +188,7 @@ class PluginManagementPage(QWidget):
             self.install_button,
             self.check_button,
             self.update_button,
+            self.update_all_button,
             self.rollback_button,
             self.toggle_button,
             self.refresh_button,
@@ -195,6 +199,7 @@ class PluginManagementPage(QWidget):
         self.install_button.clicked.connect(self.install_from_file)
         self.check_button.clicked.connect(self.check)
         self.update_button.clicked.connect(self.update_selected)
+        self.update_all_button.clicked.connect(self.update_all)
         self.rollback_button.clicked.connect(self.rollback_selected)
         self.toggle_button.clicked.connect(self.toggle_selected)
         self.refresh_button.clicked.connect(self.refresh)
@@ -254,6 +259,16 @@ class PluginManagementPage(QWidget):
             lambda: self.service.update(plugin_id),
             self._updated,
             self._failed,
+        )
+
+    def update_all(self):
+        self.message_label.setText(
+            translation_manager.translate(
+                "PluginManagement", "Updating plugins..."
+            )
+        )
+        self._run_job(
+            self.service.update_all, self._updated_all, self._failed
         )
 
     def rollback_selected(self):
@@ -337,6 +352,38 @@ class PluginManagementPage(QWidget):
                 "Installed {plugin} {version}. Restart QuickFile to load it.",
             ).format(plugin=result.plugin_id, version=result.version)
         )
+
+    def _updated_all(self, result):
+        self._report = None
+        self.refresh()
+        if result.available == 0:
+            self.message_label.setText(
+                translation_manager.translate(
+                    "PluginManagement", "No plugin updates are available."
+                )
+            )
+            return
+
+        details = "\n".join(
+            "- {plugin}: {error}".format(plugin=plugin_id, error=error)
+            for plugin_id, error in result.failures
+        )
+        if result.failures and not result.updated:
+            message = translation_manager.translate(
+                "PluginManagement", "Plugin updates failed:\n{failures}"
+            ).format(failures=details)
+        elif result.failures:
+            message = translation_manager.translate(
+                "PluginManagement",
+                "Updated plugins: {count}. Restart QuickFile to load them.\n\n"
+                "Failures:\n{failures}",
+            ).format(count=len(result.updated), failures=details)
+        else:
+            message = translation_manager.translate(
+                "PluginManagement",
+                "Updated plugins: {count}. Restart QuickFile to load them.",
+            ).format(count=len(result.updated))
+        self.message_label.setText(message)
 
     def _rolled_back(self, result):
         self._report = None
@@ -441,6 +488,13 @@ class PluginManagementPage(QWidget):
         self.install_button.setEnabled(not self._busy)
         self.check_button.setEnabled(not self._busy)
         self.refresh_button.setEnabled(not self._busy)
+        self.update_all_button.setEnabled(
+            not self._busy
+            and any(
+                status == "update-available"
+                for status in self._statuses.values()
+            )
+        )
         self.update_button.setEnabled(
             not self._busy
             and plugin is not None

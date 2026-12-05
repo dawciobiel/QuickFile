@@ -117,6 +117,20 @@ def feed_with(env, versions, plugin_id=PLUGIN_ID):
     return index.as_uri()
 
 
+def multi_feed(env, plugin_ids, version="1.0.1"):
+    packages = []
+    for plugin_id in plugin_ids:
+        path = make_package(env.feed_dir, version, plugin_id)
+        packages.append(entry_for(path, version, plugin_id))
+    env.feed_dir.mkdir(parents=True, exist_ok=True)
+    index = env.feed_dir / "plugin-index.json"
+    index.write_text(
+        json.dumps({"schema_version": 1, "packages": packages}),
+        encoding="utf-8",
+    )
+    return index.as_uri()
+
+
 def make_page(env, feed=None):
     service = PluginManagementService(
         feed=feed or feed_with(env, []),
@@ -348,3 +362,69 @@ def test_the_settings_dialog_exposes_the_plugins_page(qapp, env, monkeypatch):
         assert isinstance(dialog.pages["Plugins"], PluginManagementPage)
     finally:
         dialog.deleteLater()
+
+
+def test_update_all_updates_every_available_plugin(qapp, env):
+    install_version(env, "1.0.0", "org.example.alpha")
+    install_version(env, "1.0.0", "org.example.zeta")
+    page = make_page(
+        env, multi_feed(env, ["org.example.alpha", "org.example.zeta"])
+    )
+    try:
+        page.check_button.click()
+        assert page.update_all_button.isEnabled()
+
+        page.update_all_button.click()
+
+        for plugin_id in ("alpha", "zeta"):
+            assert (
+                env.dest / "org.example" / plugin_id / "1.0.1"
+            ).is_dir()
+        assert "2" in page.message_label.text()
+        assert "Restart" in page.message_label.text()
+    finally:
+        page.deleteLater()
+
+
+def test_update_all_is_disabled_before_a_check(qapp, env):
+    install_version(env, "1.0.0")
+    page = make_page(env, feed_with(env, ["1.0.1"]))
+    try:
+        assert not page.update_all_button.isEnabled()
+    finally:
+        page.deleteLater()
+
+
+def test_update_all_reports_when_nothing_is_available(qapp, env):
+    install_version(env, "1.0.0")
+    page = make_page(env, feed_with(env, ["1.0.0"]))
+    try:
+        page.update_all()
+
+        assert page.message_label.text() == (
+            "No plugin updates are available."
+        )
+    finally:
+        page.deleteLater()
+
+
+def test_update_all_reports_a_failure_and_keeps_going(qapp, env):
+    install_version(env, "1.0.0", "org.example.alpha")
+    install_version(env, "1.0.0", "org.example.zeta")
+    feed = multi_feed(env, ["org.example.alpha", "org.example.zeta"])
+    (env.feed_dir / "alpha-1.0.1.zip").unlink()
+    page = make_page(env, feed)
+    try:
+        page.check_button.click()
+        page.update_all_button.click()
+
+        assert (
+            env.dest / "org.example" / "zeta" / "1.0.1"
+        ).is_dir()
+        assert (
+            env.dest / "org.example" / "alpha" / "1.0.0"
+        ).is_dir()
+        assert "org.example.alpha" in page.message_label.text()
+        assert "Restart" in page.message_label.text()
+    finally:
+        page.deleteLater()

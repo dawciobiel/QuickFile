@@ -902,5 +902,11 @@
     "ThemeUpdater.Theme updates installed": "Theme updates installed",
     "ThemeUpdater.Installed {count} theme update(s).": "Installed {count} theme update(s).",
     "ThemeUpdater.Theme update failed": "Theme update failed",
-    "SettingsDialog.Check for Theme Updates": "Check for Theme Updates"
+    "SettingsDialog.Check for Theme Updates": "Check for Theme Updates",
+    "PluginManagement.Update all": "Update all",
+    "PluginManagement.Updating plugins...": "Updating plugins...",
+    "PluginManagement.No plugin updates are available.": "No plugin updates are available.",
+    "PluginManagement.Updated plugins: {count}. Restart QuickFile to load them.": "Updated plugins: {count}. Restart QuickFile to load them.",
+    "PluginManagement.Updated plugins: {count}. Restart QuickFile to load them.\n\nFailures:\n{failures}": "Updated plugins: {count}. Restart QuickFile to load them.\n\nFailures:\n{failures}",
+    "PluginManagement.Plugin updates failed:\n{failures}": "Plugin updates failed:\n{failures}"
 }
