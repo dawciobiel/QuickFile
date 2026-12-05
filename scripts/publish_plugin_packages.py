@@ -15,8 +15,12 @@ supplied, ``theme-index.json``. Both are generated from the same files and
 uploaded after the packages, so a client never sees an index pointing at a
 missing asset.
 
-Specification: ``docs/architecture/plugins/plugins.md`` ("Publikacja paczek")
-and ``docs/architecture/themes.md`` ("Theme feed").
+When translation packages are supplied the release carries
+``translation-index.json`` as well, generated and uploaded the same way.
+
+Specification: ``docs/architecture/plugins/plugins.md`` ("Publikacja paczek"),
+``docs/architecture/themes.md`` ("Theme feed") and
+``docs/architecture/translations.md`` ("Translation feed").
 """
 
 import argparse
@@ -47,6 +51,7 @@ from app.release_manifest import (
 
 INDEX_NAME = "plugin-index.json"
 THEME_INDEX_NAME = "theme-index.json"
+TRANSLATION_INDEX_NAME = "translation-index.json"
 INDEX_SCHEMA_VERSION = 1
 VERSION_PATTERN = re.compile(r"^\d+(\.\d+)*$")
 
@@ -160,12 +165,18 @@ def publish_packages(
     create_release: bool = False,
     extra_assets: Sequence[str] = (),
     themes: Sequence[str] = (),
+    translations: Sequence[str] = (),
 ) -> List[Action]:
     """Upload every missing package; leave identical assets alone."""
     packages = _collect_packages(package_dirs)
     extras = _collect_extra_assets(extra_assets)
     theme_packages = _collect_packages(themes) if themes else []
-    _reject_duplicate_names(packages + extras + theme_packages)
+    translation_packages = (
+        _collect_packages(translations) if translations else []
+    )
+    _reject_duplicate_names(
+        packages + extras + theme_packages + translation_packages
+    )
     actions: List[Action] = []
 
     try:
@@ -179,7 +190,9 @@ def publish_packages(
         assets = {}
 
     with tempfile.TemporaryDirectory(prefix="quickfile-publish-") as scratch:
-        for package in packages + extras + theme_packages:
+        for package in (
+            packages + extras + theme_packages + translation_packages
+        ):
             _publish_asset(tag, package, gh, assets, actions, dry_run, scratch)
 
         index = _write_index(packages, scratch, INDEX_NAME, "packages")
@@ -189,7 +202,10 @@ def publish_packages(
 
         entries = {
             package.name: package.sha256
-            for package in packages + extras + theme_packages
+            for package in packages
+            + extras
+            + theme_packages
+            + translation_packages
         }
         entries[index.name] = index.sha256
 
@@ -201,6 +217,24 @@ def publish_packages(
                 tag, theme_index, gh, assets, actions, dry_run, scratch
             )
             entries[theme_index.name] = theme_index.sha256
+
+        if translation_packages:
+            translation_index = _write_index(
+                translation_packages,
+                scratch,
+                TRANSLATION_INDEX_NAME,
+                "translations",
+            )
+            _publish_asset(
+                tag,
+                translation_index,
+                gh,
+                assets,
+                actions,
+                dry_run,
+                scratch,
+            )
+            entries[translation_index.name] = translation_index.sha256
 
         _publish_asset(
             tag,
@@ -428,7 +462,8 @@ def main(argv: Optional[List[str]] = None, client: Optional[object] = None) -> i
     parser = argparse.ArgumentParser(
         prog="python scripts/publish_plugin_packages.py",
         description=(
-            "Publish plugin and theme package zips as GitHub Release assets."
+            "Publish plugin, theme and translation package zips as GitHub "
+            "Release assets."
         ),
     )
     parser.add_argument("--tag", required=True, help="Existing release tag.")
@@ -443,6 +478,12 @@ def main(argv: Optional[List[str]] = None, client: Optional[object] = None) -> i
         nargs="+",
         default=[],
         help="Directories containing the built theme .zip packages.",
+    )
+    parser.add_argument(
+        "--translations",
+        nargs="+",
+        default=[],
+        help="Directories containing the built translation .zip packages.",
     )
     parser.add_argument(
         "--repo", default=None, help="Owner/name; gh infers it when omitted."
@@ -476,6 +517,7 @@ def main(argv: Optional[List[str]] = None, client: Optional[object] = None) -> i
             create_release=arguments.create_release,
             extra_assets=arguments.extra_asset,
             themes=arguments.themes,
+            translations=arguments.translations,
         )
     except (PublishError, OSError) as error:
         print(f"error: {error}", file=sys.stderr)

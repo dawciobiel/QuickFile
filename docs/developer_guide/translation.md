@@ -8,6 +8,18 @@ Translations are flat JSON dictionaries in `resources/translations/`:
 Both files must contain the same keys. There is no compilation step and no `.ts`/`.qm`
 file: `TranslationManager` loads the JSON file for the selected locale at startup.
 
+### Installed language packages
+
+A language can also be updated without replacing the application. Each release
+publishes `translation-index.json` and one package per locale; **Settings → General →
+Check for Translation Updates** verifies the download and installs it under
+`~/.config/QuickFile/translations/<id>/`. At startup `TranslationManager` merges the
+installed `translations.json` over the bundled file: keys from the package win, and
+keys that only exist in the application keep their bundled text. Version metadata for
+the bundled files lives in `resources/translations/metadata.json`; bump a language
+version whenever its JSON file changes. The package format and feed are described in
+`docs/architecture/translations.md`.
+
 `SettingsManager` is imported only when the manager needs the language setting, so
 command-line tools without PyQt6 (the plugin package builder) can still import the
 translation manager; they fall back to the system locale.

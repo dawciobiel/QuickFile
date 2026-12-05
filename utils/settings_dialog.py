@@ -130,6 +130,22 @@ class SettingsDialog(QDialog):
     def _theme_updates_installed(self, installed):
         self.refresh_themes()
 
+    def check_translation_updates(self):
+        from utils.translation_update_dialog import (
+            check_translation_updates_interactive,
+        )
+
+        check_translation_updates_interactive(
+            self,
+            translation_manager,
+            self.settings_manager,
+            on_installed=self._translation_updates_installed,
+        )
+
+    def _translation_updates_installed(self, installed):
+        """The dialog reloads the manager; a restart repaints every widget."""
+        return None
+
     def refresh_themes(self):
         selected = self.theme_combo.currentData()
         self.theme_combo.clear()
@@ -228,6 +244,18 @@ class SettingsDialog(QDialog):
         self.manual_language_radio.setText(translation_manager.translate("SettingsDialog", "Manual language selection"))
         self.language_combo.addItem("English (en_US)", "en_US")
         self.language_combo.addItem("Polski (pl_PL)", "pl_PL")
+
+        self.check_translation_updates_button = QPushButton(
+            translation_manager.translate(
+                "SettingsDialog", "Check for Translation Updates"
+            )
+        )
+        self.language_group.layout().addWidget(
+            self.check_translation_updates_button
+        )
+        self.check_translation_updates_button.clicked.connect(
+            self.check_translation_updates
+        )
         
         self.theme_group.setTitle(translation_manager.translate("SettingsDialog", "Theme"))
         available_themes = self.theme_manager.get_themes()

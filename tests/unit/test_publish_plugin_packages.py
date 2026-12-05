@@ -781,3 +781,112 @@ def test_the_cli_accepts_theme_directories(tmp_path, capsys):
     output = capsys.readouterr().out
     assert "would upload dark-1.0.0.zip" in output
     assert "would upload theme-index.json" in output
+
+
+def test_translation_packages_get_their_own_index(tmp_path):
+    package = make_package(tmp_path / "plugins")
+    translation = make_package(
+        tmp_path / "translations",
+        name="pl_PL-1.0.0.zip",
+        plugin_id="pl_PL",
+    )
+    gh = FakeGh()
+
+    publish_packages(
+        "v1",
+        [tmp_path / "plugins"],
+        gh,
+        translations=[tmp_path / "translations"],
+    )
+
+    assert gh.uploads == [
+        ("v1", package.name),
+        ("v1", translation.name),
+        ("v1", "plugin-index.json"),
+        ("v1", "translation-index.json"),
+        ("v1", "SHA256SUMS"),
+    ]
+    index = json.loads(gh.uploaded["translation-index.json"])
+    assert [item["id"] for item in index["translations"]] == ["pl_PL"]
+    assert index["translations"][0]["file"] == translation.name
+    assert index["translations"][0]["version"] == "1.0.0"
+    assert index["translations"][0]["sha256"] == digest(
+        translation.read_bytes()
+    )
+
+
+def test_the_checksum_manifest_covers_translation_assets(tmp_path):
+    make_package(tmp_path / "plugins")
+    make_package(
+        tmp_path / "translations",
+        name="pl_PL-1.0.0.zip",
+        plugin_id="pl_PL",
+    )
+    gh = FakeGh()
+
+    publish_packages(
+        "v1",
+        [tmp_path / "plugins"],
+        gh,
+        translations=[tmp_path / "translations"],
+    )
+
+    lines = gh.uploaded["SHA256SUMS"].decode().splitlines()
+    names = {line.split("  ", 1)[1] for line in lines}
+    assert names == {
+        "zip_archiver-1.0.4.zip",
+        "pl_PL-1.0.0.zip",
+        "plugin-index.json",
+        "translation-index.json",
+    }
+
+
+def test_without_translation_directories_no_translation_index_is_created(
+    tmp_path,
+):
+    make_package(tmp_path / "plugins")
+    gh = FakeGh()
+
+    publish_packages("v1", [tmp_path / "plugins"], gh)
+
+    assert "translation-index.json" not in gh.uploaded
+
+
+def test_a_missing_translation_directory_is_an_error(tmp_path):
+    make_package(tmp_path / "plugins")
+
+    with pytest.raises(PublishError, match="not found"):
+        publish_packages(
+            "v1",
+            [tmp_path / "plugins"],
+            FakeGh(),
+            translations=[tmp_path / "missing"],
+        )
+
+
+def test_the_cli_accepts_translation_directories(tmp_path, capsys):
+    make_package(tmp_path / "plugins")
+    make_package(
+        tmp_path / "translations",
+        name="pl_PL-1.0.0.zip",
+        plugin_id="pl_PL",
+    )
+    gh = FakeGh()
+
+    exit_code = publisher.main(
+        [
+            "--tag",
+            "v1",
+            "--packages",
+            str(tmp_path / "plugins"),
+            "--translations",
+            str(tmp_path / "translations"),
+            "--dry-run",
+        ],
+        client=gh,
+    )
+
+    assert exit_code == 0
+    output = capsys.readouterr().out
+    assert "would upload pl_PL-1.0.0.zip" in output
+    assert "would upload translation-index.json" in output
