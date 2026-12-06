@@ -106,6 +106,17 @@ wymagane przez dynamicznie ładowane wtyczki (m.in. `utils.encoding`,
 `utils.icon_manager`, `PyQt6.QtMultimedia`). Dzięki temu binarium ma motywy,
 tłumaczenia, ikony, dźwięki i wbudowane wtyczki bez katalogu źródeł.
 
+Archiwum wydania tworzy `scripts/package_builder/archive_binary.py`:
+
+```bash
+python scripts/package_builder/archive_binary.py \
+  --source dist/QuickFile --output dist/release
+```
+
+Powstaje `QuickFile-<wersja>-linux-<arch>.tar.gz` z katalogiem `QuickFile/`,
+bitem wykonywalnym i deterministyczną zawartością. Workflow wydania buduje to
+archiwum automatycznie i publikuje je obok koła aplikacji.
+
 Paczki pojedynczych wtyczek (format przyjmowany przez instalator) buduje:
 
 ```bash
