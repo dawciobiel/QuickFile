@@ -132,19 +132,20 @@ Pakiety trafiają do `~/.config/QuickFile/translations/<id>` i są scalane z
 wbudowanym plikiem: klucze z paczki wygrywają, brakujące pochodzą z aplikacji.
 Format opisuje `docs/architecture/translations.md`.
 
-Paczki ikon i obrazów buduje:
+Paczki ikon, obrazów i dźwięków buduje:
 
 ```bash
 python scripts/build_resource_package.py --all
 python scripts/build_resource_package.py icons
+python scripts/build_resource_package.py sounds
 ```
 
 Wersje zasobów są niezależne od wersji aplikacji i pochodzą z
 `resources/resource-packages.json`. Instalacja paczki:
 `python -m app.resource_installer dist/resources/icons-1.0.0.zip`.
 Pakiety trafiają do `~/.config/QuickFile/resources/<id>` i są nakładane plik po
-pliku na wbudowane katalogi `resources/icons` oraz `resources/images`. Format
-opisuje `docs/architecture/resources.md`.
+pliku na wbudowane katalogi `resources/icons`, `resources/images` oraz
+`resources/sounds`. Format opisuje `docs/architecture/resources.md`.
 
 Publikacja paczek w GitHub Release:
 
@@ -186,7 +187,8 @@ Format opisuje `docs/architecture/translations.md`.
 
 Gdy podano `--resources`, skrypt tworzy `resource-index.json` w tym samym formacie
 i wysyła go po paczkach zasobów. Klient aktualizuje tylko rodziny już dostępne
-(`icons`, `images`), wyłącznie gdy wersja w feedzie jest ściśle nowsza. Format
+(`icons`, `images`, `sounds`), wyłącznie gdy wersja w feedzie jest ściśle
+nowsza. Format
 opisuje `docs/architecture/resources.md`.
 
 Wydanie beta: ustaw `__version__` i `pyproject.toml` na wersję wstępną PEP 440

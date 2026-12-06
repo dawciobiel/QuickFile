@@ -7,7 +7,7 @@ import sys
 
 #: Resource families that may be overlaid by an installed update package.
 #: Everything else under ``resources`` is shipped with the application only.
-RESOURCE_FAMILIES = ("icons", "images")
+RESOURCE_FAMILIES = ("icons", "images", "sounds")
 
 
 def default_resources_dir():

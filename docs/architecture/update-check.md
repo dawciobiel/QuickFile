@@ -79,7 +79,7 @@ General → Check for Translation Updates** pokazuje listę i pyta przed instala
 nowe teksty zaczną obowiązywać po restarcie. Szczegóły:
 `docs/architecture/translations.md`.
 
-## Zasoby (ikony i obrazy)
+## Zasoby (ikony, obrazy i dźwięki)
 
 Aktualizacje zasobów korzystają z tego samego tagu co sprawdzenie aplikacji:
 `app.resource_updater` czyta `resource-index.json` z
@@ -88,11 +88,12 @@ Kanał stabilny wskazuje więc najnowsze wydanie finalne, a beta może wskazać
 prerelease. Pobranie jest weryfikowane rozmiarem i SHA-256 z indeksu, a paczka
 musi zawierać dokładnie tę rodzinę zasobów i wersję, które opisuje wpis.
 Instalacja trafia do `~/.config/QuickFile/resources/<id>` i jest nakładana
-plik po pliku na wbudowane `resources/icons` oraz `resources/images`; motywy,
-tłumaczenia, pliki `.ui` i konfiguracja nie podlegają tej aktualizacji. Akcja
-**Ustawienia → Appearance → Icons and Images → Check for Resource Updates**
-pokazuje listę i pyta przed instalacją; nowe pliki obowiązują po restarcie.
-Szczegóły: `docs/architecture/resources.md`.
+plik po pliku na wbudowane `resources/icons`, `resources/images` oraz
+`resources/sounds`; motywy, tłumaczenia, pliki `.ui` i konfiguracja nie
+podlegają tej aktualizacji. Akcja
+**Ustawienia → Appearance → Icons, Images and Sounds → Check for Resource
+Updates** pokazuje listę i pyta przed instalacją; nowe pliki obowiązują po
+restarcie. Szczegóły: `docs/architecture/resources.md`.
 
 ## Pobieranie paczki
 

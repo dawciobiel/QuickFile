@@ -288,7 +288,9 @@ class SettingsDialog(QDialog):
         )
 
         self.resource_group = QGroupBox(
-            translation_manager.translate("SettingsDialog", "Icons and Images")
+            translation_manager.translate(
+                "SettingsDialog", "Icons, Images and Sounds"
+            )
         )
         self.resource_group.setLayout(QVBoxLayout(self.resource_group))
         self.check_resource_updates_button = QPushButton(

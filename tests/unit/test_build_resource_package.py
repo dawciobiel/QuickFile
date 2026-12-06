@@ -22,7 +22,8 @@ def write_source(directory, families=None, files=None):
     for family in families:
         family_dir = directory / family
         family_dir.mkdir(parents=True, exist_ok=True)
-        (family_dir / "cancel.svg").write_bytes(b"<svg/>")
+        payload = "success.wav" if family == "sounds" else "cancel.svg"
+        (family_dir / payload).write_bytes(b"<svg/>")
     for name, content in (files or {}).items():
         path = directory / name
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -135,6 +136,24 @@ def test_an_unknown_family_is_refused(tmp_path):
         )
 
 
+def test_a_sound_package_is_built(tmp_path):
+    source = write_source(
+        tmp_path / "source",
+        families={"sounds": {"name": "Sounds", "version": "1.1.0"}},
+    )
+
+    package = builder.build_package(
+        "sounds", source_root=str(source), output_dir=str(tmp_path / "dist")
+    )
+
+    assert package.name == "sounds-1.1.0.zip"
+    with zipfile.ZipFile(package) as archive:
+        assert sorted(archive.namelist()) == [
+            "metadata.json",
+            "success.wav",
+        ]
+
+
 def test_main_builds_every_bundled_family(tmp_path):
     exit_code = builder.main(["--all", "--output", str(tmp_path)])
 
@@ -142,4 +161,5 @@ def test_main_builds_every_bundled_family(tmp_path):
     assert sorted(path.name for path in tmp_path.glob("*.zip")) == [
         "icons-1.0.0.zip",
         "images-1.0.0.zip",
+        "sounds-1.0.0.zip",
     ]

@@ -6,5 +6,9 @@
   "images": {
     "name": "Images",
     "version": "1.0.0"
+  },
+  "sounds": {
+    "name": "Sounds",
+    "version": "1.0.0"
   }
 }

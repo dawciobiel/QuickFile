@@ -160,6 +160,42 @@ def test_a_package_without_payload_is_refused(tmp_path):
         install(source, dest=tmp_path / "resources")
 
 
+def test_a_sound_package_is_installed(tmp_path):
+    source = write_resource(
+        tmp_path / "source",
+        resource_id="sounds",
+        files={"success.wav": b"wav"},
+    )
+
+    result = install(source, dest=tmp_path / "resources")
+
+    assert result.resource_id == "sounds"
+    assert (tmp_path / "resources" / "sounds" / "success.wav").read_bytes() == (
+        b"wav"
+    )
+
+
+def test_an_audio_file_in_an_image_family_is_refused(tmp_path):
+    source = write_resource(
+        tmp_path / "source",
+        files={"success.wav": b"wav"},
+    )
+
+    with pytest.raises(ResourceInstallationError, match="unsupported file"):
+        install(source, dest=tmp_path / "resources")
+
+
+def test_an_image_file_in_the_sound_family_is_refused(tmp_path):
+    source = write_resource(
+        tmp_path / "source",
+        resource_id="sounds",
+        files={"cancel.svg": b"<svg/>"},
+    )
+
+    with pytest.raises(ResourceInstallationError, match="unsupported file"):
+        install(source, dest=tmp_path / "resources")
+
+
 def test_a_non_image_payload_is_refused(tmp_path):
     source = write_resource(
         tmp_path / "source", files={"cancel.svg": b"<svg/>", "run.py": b"x"}
@@ -265,6 +301,7 @@ def test_bundled_versions_come_from_the_resource_metadata(tmp_path):
             {
                 "icons": {"version": "1.0.0"},
                 "images": {"version": "2.0.0"},
+                "sounds": {"version": "3.0.0"},
                 "themes": {"version": "9.0.0"},
             }
         )
@@ -273,6 +310,7 @@ def test_bundled_versions_come_from_the_resource_metadata(tmp_path):
     assert bundled_resource_versions(metadata) == {
         "icons": "1.0.0",
         "images": "2.0.0",
+        "sounds": "3.0.0",
     }
 
 
