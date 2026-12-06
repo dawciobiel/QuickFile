@@ -17,7 +17,9 @@ permissions:
 
 jobs:
   publish:
-    runs-on: ubuntu-latest
+    # Ubuntu 22.04 keeps the binary usable on systems with glibc 2.35+;
+    # ubuntu-latest would require a much newer glibc.
+    runs-on: ubuntu-22.04
     steps:
       - uses: actions/checkout@v4
 
@@ -30,6 +32,12 @@ jobs:
         run: |
           python -m pip install --upgrade pip
           pip install -r requirements.txt
+          pip install pyinstaller
+
+      - name: Install Qt dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libgl1 libegl1 libxkbcommon0 libxkbcommon-x11-0 libdbus-1-3 libxcb-cursor0
 
       # Each build verifies its own output with the installer, so a broken
       # package fails here instead of becoming a release asset.
@@ -55,6 +63,28 @@ jobs:
           python -m pip install build
           python -m build --wheel --outdir dist/app
 
+      - name: Build Linux binary
+        env:
+          QT_QPA_PLATFORM: offscreen
+        run: |
+          python scripts/package_builder/build_app.py --dist dist/binary --work build/binary
+          python scripts/package_builder/archive_binary.py \
+            --source dist/binary/QuickFile \
+            --output dist/release \
+            --version "$(python -c 'import __version__; print(__version__.__version__)')"
+
+      - name: Verify the Linux binary starts
+        env:
+          QT_QPA_PLATFORM: offscreen
+        run: |
+          scratch="$RUNNER_TEMP/quickfile-smoke"
+          mkdir -p "$scratch/home"
+          archive=$(find dist/release -name '*.tar.gz' -print -quit)
+          tar -xzf "$archive" -C "$scratch"
+          HOME="$scratch/home" timeout 15s "$scratch/QuickFile/QuickFile" || status=$?
+          test "${status:-0}" -eq 124
+          grep -q "Applied theme" logs/main.log
+
       - name: Publish release assets
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -67,5 +97,6 @@ jobs:
             --translations dist/translations \
             --resources dist/resources \
             --extra-asset dist/app/*.whl \
+            --extra-asset dist/release/*.tar.gz \
             --repo "$GITHUB_REPOSITORY" \
             --create-release

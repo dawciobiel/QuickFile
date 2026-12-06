@@ -89,3 +89,19 @@ python scripts/package_builder/build_app.py --dist dist --work build
 ```
 
 If the build process fails, check the output for any `ModuleNotFoundError` or `FileNotFoundError` messages, as they may indicate that a new dependency or data file needs to be added to the build script.
+
+## Release Archive
+
+The release workflow wraps the Linux build in
+`QuickFile-<version>-linux-<machine>.tar.gz`:
+
+```sh
+python scripts/package_builder/archive_binary.py \
+  --source dist/QuickFile \
+  --output dist/release \
+  --version 0.21.90
+```
+
+Unpacking the archive creates a `QuickFile/` directory with the executable and
+all bundled data. The archive is deterministic, keeps the executable bit and
+is published next to the wheel by `.github/workflows/plugin-release.yml`.

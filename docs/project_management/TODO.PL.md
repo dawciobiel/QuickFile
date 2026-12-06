@@ -71,9 +71,11 @@
     - `scripts/package_builder/build_app.py` buduje katalog (`--onedir`, domyślnie) albo pojedynczy plik (`--onefile`), dołącza `ui/`, `resources/` i `plugins/` oraz ukryte importy wymagane przez dynamicznie ładowane wtyczki (`utils.encoding`, `utils.icon_manager`, `PyQt6.QtMultimedia`, `pygments.lexers`). Obsługuje `--dry-run`, `--console`, `--dist` i `--work`. Testy: `tests/unit/test_build_app.py`; opis: `BUILDING.md`.
 - [x] **Decyzja: `.ui` i konfiguracja poza feedem zasobów**:
     - Pliki `.ui` są związane z kodem Pythona, który je ładuje, więc podróżują z aplikacją (wheel i binarium), a `ui` nie jest rodziną zasobów i nie jest nakładane z katalogu użytkownika. `settings.json` jest scalany przy starcie: nowe klucze dostają wartości domyślne, a zapisane wybory użytkownika wygrywają, więc osobny feed konfiguracji nie jest potrzebny. Opis: `docs/architecture/configuration.md`; testy: `tests/unit/test_settings_merge.py`, `tests/unit/test_resource_path.py`, `tests/unit/test_resource_installer.py`.
+- [x] **Feature: Archiwum binarium Linux w wydaniu**:
+    - `scripts/package_builder/archive_binary.py` pakuje build PyInstaller do deterministycznego `QuickFile-<wersja>-linux-<arch>.tar.gz`, zachowuje bit wykonywalny i katalog najwyższego poziomu `QuickFile/`. Workflow `.github/workflows/plugin-release.yml` buduje binarium, sprawdza jego start i publikuje archiwum razem z kołem aplikacji. Testy: `tests/unit/test_archive_binary.py`; opis: `BUILDING.md`.
 - [ ] **Feature: System aktualizacji** (kolejne etapy):
     - System aktualizacji powinien wspierać wersję oficjalną aplikacji.
-    - Pozostaje dystrybucja wersji beta jako binariów bez kodu źródłowego.
+    - Pozostaje dystrybucja wersji beta jako binariów bez kodu źródłowego dla Windows i macOS.
 
 - [ ] **Zabezpieczenie kodu źródłowego**:
     - Zabezpieczenie kodu źródłowego aplikacji przed kradzieżą.
