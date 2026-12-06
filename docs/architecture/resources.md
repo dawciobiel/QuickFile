@@ -73,6 +73,24 @@ failed install leaves the previous version untouched.
 The installed directory keeps `metadata.json` next to the payload, which is how
 `read_resource_versions()` discovers the effective version.
 
+## Restoring bundled resources
+
+The Settings group shows, for every family, whether the executable is using the
+bundled copy or an installed package and which versions are involved.
+**Restore Bundled Resources** removes the installed directories and returns to
+the files shipped with QuickFile:
+
+- the user is asked for confirmation first,
+- only the whitelisted family directories under
+  `~/.config/QuickFile/resources/` are deleted,
+- unrelated directories (including unknown or manually created ones) are left
+  untouched,
+- the change takes effect after a restart.
+
+`app.resource_installer.remove_installed_resources()` performs the deletion and
+returns the removed family ids. It never follows symlinks outside the resource
+root.
+
 ## Overlay
 
 `utils.resource_path.get_resource_path()` checks the user directory **per file**

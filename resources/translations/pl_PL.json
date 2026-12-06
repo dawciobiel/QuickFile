@@ -1006,5 +1006,14 @@
     "ResourceUpdater.Installed {count} resource update(s). Restart QuickFile to apply them.": "Zainstalowano aktualizacje zasobów: {count}. Uruchom ponownie QuickFile, aby je zastosować.",
     "ResourceUpdater.Resource update failed": "Aktualizacja zasobu nie powiodła się",
     "SettingsDialog.Check for Resource Updates": "Sprawdź aktualizacje zasobów",
-    "SettingsDialog.Icons, Images and Sounds": "Ikony, obrazy i dźwięki"
+    "SettingsDialog.Icons, Images and Sounds": "Ikony, obrazy i dźwięki",
+    "SettingsDialog.bundled": "wbudowane",
+    "SettingsDialog.installed": "zainstalowane",
+    "SettingsDialog.Resource versions:": "Wersje zasobów:",
+    "SettingsDialog.Restore Bundled Resources": "Przywróć wbudowane zasoby",
+    "SettingsDialog.Restore bundled resources?": "Przywrócić wbudowane zasoby?",
+    "SettingsDialog.This removes installed icon, image and sound packages and returns to the files shipped with QuickFile. Restart QuickFile to apply. Continue?": "To usuwa zainstalowane paczki ikon, obrazów i dźwięków i przywraca pliki dostarczane z QuickFile. Uruchom ponownie QuickFile, aby je zastosować. Kontynuować?",
+    "SettingsDialog.Resources restored": "Przywrócono zasoby",
+    "SettingsDialog.Restored {count} resource package(s). Restart QuickFile to apply the bundled files.": "Przywrócono paczki zasobów: {count}. Uruchom ponownie QuickFile, aby zastosować wbudowane pliki.",
+    "SettingsDialog.No installed resource packages to remove.": "Brak zainstalowanych paczek zasobów do usunięcia."
 }

@@ -1006,5 +1006,14 @@
     "ResourceUpdater.Installed {count} resource update(s). Restart QuickFile to apply them.": "Installed {count} resource update(s). Restart QuickFile to apply them.",
     "ResourceUpdater.Resource update failed": "Resource update failed",
     "SettingsDialog.Check for Resource Updates": "Check for Resource Updates",
-    "SettingsDialog.Icons, Images and Sounds": "Icons, Images and Sounds"
+    "SettingsDialog.Icons, Images and Sounds": "Icons, Images and Sounds",
+    "SettingsDialog.bundled": "bundled",
+    "SettingsDialog.installed": "installed",
+    "SettingsDialog.Resource versions:": "Resource versions:",
+    "SettingsDialog.Restore Bundled Resources": "Restore Bundled Resources",
+    "SettingsDialog.Restore bundled resources?": "Restore bundled resources?",
+    "SettingsDialog.This removes installed icon, image and sound packages and returns to the files shipped with QuickFile. Restart QuickFile to apply. Continue?": "This removes installed icon, image and sound packages and returns to the files shipped with QuickFile. Restart QuickFile to apply. Continue?",
+    "SettingsDialog.Resources restored": "Resources restored",
+    "SettingsDialog.Restored {count} resource package(s). Restart QuickFile to apply the bundled files.": "Restored {count} resource package(s). Restart QuickFile to apply the bundled files.",
+    "SettingsDialog.No installed resource packages to remove.": "No installed resource packages to remove."
 }
