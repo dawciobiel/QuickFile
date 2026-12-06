@@ -64,6 +64,9 @@
 - [x] **Feature: Paczki i aktualizacja dźwięków** (dziewiąty etap):
     - Rodzina `sounds` dołączyła do `icons` i `images`: `resource-index.json` publikuje też `sounds-<wersja>.zip`, a instalator przyjmuje wyłącznie sufiksy audio (`.wav`, `.ogg`, `.mp3`, `.flac`) dla tej rodziny i wyłącznie sufiksy obrazów dla `icons`/`images`. `get_resource_path()` nakłada dźwięki plik po pliku, więc powiadomienia korzystają z zaktualizowanych plików po restarcie. Przycisk w Ustawieniach to teraz **Appearance → Icons, Images and Sounds → Check for Resource Updates**.
     - Implementacja: `utils/resource_path.py`, `app/resource_installer.py`, `resources/resource-packages.json`, `utils/settings_dialog.py`; testy: `tests/unit/test_resource_path.py`, `tests/unit/test_resource_installer.py`, `tests/unit/test_build_resource_package.py`; opis: `docs/architecture/resources.md`.
+- [x] **Feature: Zarządzanie zainstalowanymi zasobami** (dziesiąty etap):
+    - Grupa **Appearance → Icons, Images and Sounds** pokazuje wersje wbudowane i zainstalowane dla każdej rodziny oraz pozwala przywrócić wbudowane zasoby po potwierdzeniu. Usuwane są wyłącznie katalogi rodzin `icons`, `images` i `sounds`; nieznane katalogi i dane użytkownika pozostają nietknięte. Zmiana obowiązuje po restarcie.
+    - Implementacja: `app/resource_installer.py`, `utils/settings_dialog.py`; testy: `tests/unit/test_resource_installer.py`, `tests/unit/test_settings_dialog_layout.py`; opis: `docs/architecture/resources.md`.
 - [ ] **Feature: System aktualizacji** (kolejne etapy):
     - `.ui` i config wymagają osobnej strategii scalania.
     - System aktualizacji powinien wspierać wersję oficjalną aplikacji.

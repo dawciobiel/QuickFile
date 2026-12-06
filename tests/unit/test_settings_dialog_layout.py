@@ -241,3 +241,89 @@ def test_settings_dialog_starts_a_resource_update_check(
         assert calls[0][1]["on_installed"] == dialog._resource_updates_installed
     finally:
         dialog.deleteLater()
+
+
+def test_settings_dialog_shows_resource_versions(
+    qapp, tmp_path, monkeypatch
+):
+    monkeypatch.setenv("HOME", str(tmp_path))
+    from app.settings_manager import SettingsManager
+    from app.theme_manager import ThemeManager
+    from utils.settings_dialog import SettingsDialog
+
+    settings = SettingsManager()
+    dialog = SettingsDialog(None, settings, ThemeManager(settings))
+    try:
+        text = dialog.resource_status_label.text()
+        assert "icons 1.0.0" in text
+        assert "images 1.0.0" in text
+        assert "sounds 1.0.0" in text
+    finally:
+        dialog.deleteLater()
+
+
+def test_settings_dialog_restores_bundled_resources(
+    qapp, tmp_path, monkeypatch, mocker
+):
+    monkeypatch.setenv("HOME", str(tmp_path))
+    import json
+    from pathlib import Path
+
+    from PyQt6.QtWidgets import QMessageBox
+
+    from app.resource_installer import default_resources_dir, install
+    from app.settings_manager import SettingsManager
+    from app.theme_manager import ThemeManager
+    from utils.settings_dialog import SettingsDialog
+
+    source = tmp_path / "package"
+    source.mkdir()
+    (source / "metadata.json").write_text(
+        json.dumps({"id": "sounds", "version": "2.0.0"})
+    )
+    (source / "success.wav").write_bytes(b"wav")
+    install(source, dest=default_resources_dir())
+
+    settings = SettingsManager()
+    dialog = SettingsDialog(None, settings, ThemeManager(settings))
+    question = mocker.patch(
+        "utils.settings_dialog.QMessageBox.question",
+        return_value=QMessageBox.StandardButton.Yes,
+    )
+    information = mocker.patch(
+        "utils.settings_dialog.QMessageBox.information"
+    )
+    try:
+        assert "sounds 2.0.0" in dialog.resource_status_label.text()
+
+        dialog.restore_resources_button.click()
+
+        question.assert_called_once()
+        information.assert_called_once()
+        assert not Path(default_resources_dir(), "sounds").exists()
+        assert "sounds 2.0.0" not in dialog.resource_status_label.text()
+    finally:
+        dialog.deleteLater()
+
+
+def test_restoring_without_installed_resources_only_informs(
+    qapp, tmp_path, monkeypatch, mocker
+):
+    monkeypatch.setenv("HOME", str(tmp_path))
+    from app.settings_manager import SettingsManager
+    from app.theme_manager import ThemeManager
+    from utils.settings_dialog import SettingsDialog
+
+    settings = SettingsManager()
+    dialog = SettingsDialog(None, settings, ThemeManager(settings))
+    question = mocker.patch("utils.settings_dialog.QMessageBox.question")
+    information = mocker.patch(
+        "utils.settings_dialog.QMessageBox.information"
+    )
+    try:
+        dialog.restore_resources_button.click()
+
+        question.assert_not_called()
+        information.assert_called_once()
+    finally:
+        dialog.deleteLater()

@@ -23,7 +23,9 @@ from app.resource_installer import (
     default_resources_dir,
     effective_resource_versions,
     install,
+    installed_resource_ids,
     read_resource_versions,
+    remove_installed_resources,
 )
 
 
@@ -335,6 +337,45 @@ def test_effective_versions_let_installed_packages_win(tmp_path):
     assert effective_resource_versions(
         metadata_path=metadata, user_dir=destination
     ) == {"icons": "1.1.0", "images": "1.0.0"}
+
+
+def test_installed_resources_can_be_removed(tmp_path):
+    destination = tmp_path / "resources"
+    install(write_resource(tmp_path / "icons"), dest=destination)
+    install(
+        write_resource(
+            tmp_path / "sounds",
+            resource_id="sounds",
+            files={"success.wav": b"wav"},
+        ),
+        dest=destination,
+    )
+    unrelated = destination / "themes" / "dark"
+    unrelated.mkdir(parents=True)
+    (unrelated / "style.qss").write_text("body {}")
+
+    removed = remove_installed_resources(destination)
+
+    assert removed == ["icons", "sounds"]
+    assert not (destination / "icons").exists()
+    assert not (destination / "sounds").exists()
+    assert (unrelated / "style.qss").is_file()
+    assert read_resource_versions(destination) == {}
+
+
+def test_removing_resources_without_a_directory_is_a_no_op(tmp_path):
+    assert remove_installed_resources(tmp_path / "missing") == []
+
+
+def test_installed_ids_include_a_broken_package(tmp_path):
+    destination = tmp_path / "resources"
+    broken = destination / "sounds"
+    broken.mkdir(parents=True)
+    (broken / "metadata.json").write_text("{not json")
+    (destination / "themes").mkdir()
+
+    assert installed_resource_ids(destination) == ["sounds"]
+    assert read_resource_versions(destination) == {}
 
 
 def test_the_default_directory_is_in_the_user_config(monkeypatch, tmp_path):

@@ -4,11 +4,11 @@
 
 """Install a resource package into the user resource directory.
 
-A package is a zip of one resource family (``icons`` or ``images``), or that
-directory itself. The archive is validated before anything is moved into place:
-metadata, family id, every archive path and every payload suffix. Reinstalling
-the same family replaces the previous version atomically, which the update
-stage needs.
+A package is a zip of one updatable family (``icons``, ``images`` or
+``sounds``), or that directory itself. The archive is validated before anything
+is moved into place: metadata, family id, every archive path and every payload
+suffix. Reinstalling the same family replaces the previous version atomically,
+which the update stage needs.
 
 Specification: ``docs/architecture/resources.md``.
 """
@@ -25,7 +25,7 @@ import tempfile
 import uuid
 import zipfile
 from dataclasses import dataclass
-from typing import Dict, Optional, Tuple
+from typing import Dict, List, Optional, Tuple
 
 from app.translation_manager import translation_manager
 from utils.resource_path import (
@@ -167,6 +167,38 @@ def read_resource_versions(directory: str) -> Dict[str, str]:
         ):
             versions[resource_id] = version
     return versions
+
+
+def remove_installed_resources(dest: Optional[str] = None) -> List[str]:
+    """Delete installed family directories and return the removed ids.
+
+    Only the whitelisted families inside the resource root are touched. Unknown
+    directories, files and symlinks pointing outside are left alone: restoring
+    the bundled resources must never remove user data.
+    """
+    root = os.path.abspath(dest or default_resources_dir())
+    removed = []
+    for resource_id in installed_resource_ids(root):
+        path = os.path.join(root, resource_id)
+        if os.path.islink(path):
+            os.unlink(path)
+        else:
+            shutil.rmtree(path)
+        removed.append(resource_id)
+    return removed
+
+
+def installed_resource_ids(dest: Optional[str] = None) -> List[str]:
+    """Return family directories that exist, even if their metadata is broken."""
+    root = os.path.abspath(dest or default_resources_dir())
+    if not os.path.isdir(root):
+        return []
+    return [
+        resource_id
+        for resource_id in RESOURCE_FAMILIES
+        if os.path.islink(os.path.join(root, resource_id))
+        or os.path.isdir(os.path.join(root, resource_id))
+    ]
 
 
 def bundled_resource_versions(

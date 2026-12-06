@@ -5,15 +5,22 @@
 from PyQt6 import uic
 from PyQt6.QtCore import Qt, QSize
 from PyQt6.QtGui import QColor, QPixmap, QIcon, QStandardItemModel, QStandardItem
-from PyQt6.QtWidgets import QDialog, QPushButton, QColorDialog, QDialogButtonBox, QCheckBox, QComboBox, QFrame, QGroupBox, QLabel, QSystemTrayIcon, QVBoxLayout, QWidget
+from PyQt6.QtWidgets import QDialog, QPushButton, QColorDialog, QDialogButtonBox, QCheckBox, QComboBox, QFrame, QGroupBox, QLabel, QMessageBox, QSystemTrayIcon, QVBoxLayout, QWidget
 
+from app.resource_installer import (
+    bundled_resource_versions,
+    default_resources_dir,
+    installed_resource_ids,
+    read_resource_versions,
+    remove_installed_resources,
+)
 from app.settings_manager import SettingsManager
 from app.theme_manager import ThemeManager
 from app.translation_manager import translation_manager
 from app.task_queue_manager import TaskType
 from app.ui_translation import translate_widgets
 from utils.plugin_management_page import PluginManagementPage
-from utils.resource_path import get_resource_path
+from utils.resource_path import RESOURCE_FAMILIES, get_resource_path
 
 
 class SettingsDialog(QDialog):
@@ -37,6 +44,7 @@ class SettingsDialog(QDialog):
         self._setup_tree_model()
         self._init_ui()
         self._load_current_settings()
+        self._refresh_resource_status()
         self._connect_signals()
 
     def _setup_tree_model(self):
@@ -158,8 +166,83 @@ class SettingsDialog(QDialog):
         )
 
     def _resource_updates_installed(self, installed):
-        """New icons and images are picked up on the next start."""
-        return None
+        """Refresh the versions label; a restart repaints the resources."""
+        self._refresh_resource_status()
+
+    def _refresh_resource_status(self):
+        bundled = bundled_resource_versions()
+        installed = read_resource_versions(default_resources_dir())
+        bundled_label = translation_manager.translate(
+            "SettingsDialog", "bundled"
+        )
+        installed_label = translation_manager.translate(
+            "SettingsDialog", "installed"
+        )
+
+        lines = []
+        for resource_id in RESOURCE_FAMILIES:
+            if resource_id in installed:
+                line = f"{resource_id} {installed[resource_id]} - {installed_label}"
+                if resource_id in bundled:
+                    line += f" ({bundled_label} {bundled[resource_id]})"
+            elif resource_id in bundled:
+                line = f"{resource_id} {bundled[resource_id]} - {bundled_label}"
+            else:
+                continue
+            lines.append(line)
+
+        if not lines:
+            self.resource_status_label.setText("")
+            return
+
+        header = translation_manager.translate(
+            "SettingsDialog", "Resource versions:"
+        )
+        self.resource_status_label.setText(header + "\n" + "\n".join(lines))
+
+    def restore_bundled_resources(self):
+        if not installed_resource_ids(default_resources_dir()):
+            QMessageBox.information(
+                self,
+                translation_manager.translate(
+                    "SettingsDialog", "Restore Bundled Resources"
+                ),
+                translation_manager.translate(
+                    "SettingsDialog",
+                    "No installed resource packages to remove.",
+                ),
+            )
+            return
+
+        answer = QMessageBox.question(
+            self,
+            translation_manager.translate(
+                "SettingsDialog", "Restore bundled resources?"
+            ),
+            translation_manager.translate(
+                "SettingsDialog",
+                "This removes installed icon, image and sound packages and "
+                "returns to the files shipped with QuickFile. Restart "
+                "QuickFile to apply. Continue?",
+            ),
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+        )
+        if answer != QMessageBox.StandardButton.Yes:
+            return
+
+        removed = remove_installed_resources()
+        self._refresh_resource_status()
+        QMessageBox.information(
+            self,
+            translation_manager.translate(
+                "SettingsDialog", "Resources restored"
+            ),
+            translation_manager.translate(
+                "SettingsDialog",
+                "Restored {count} resource package(s). Restart QuickFile to "
+                "apply the bundled files.",
+            ).format(count=len(removed)),
+        )
 
     def refresh_themes(self):
         selected = self.theme_combo.currentData()
@@ -293,6 +376,9 @@ class SettingsDialog(QDialog):
             )
         )
         self.resource_group.setLayout(QVBoxLayout(self.resource_group))
+        self.resource_status_label = QLabel("")
+        self.resource_status_label.setWordWrap(True)
+        self.resource_group.layout().addWidget(self.resource_status_label)
         self.check_resource_updates_button = QPushButton(
             translation_manager.translate(
                 "SettingsDialog", "Check for Resource Updates"
@@ -303,6 +389,15 @@ class SettingsDialog(QDialog):
         )
         self.check_resource_updates_button.clicked.connect(
             self.check_resource_updates
+        )
+        self.restore_resources_button = QPushButton(
+            translation_manager.translate(
+                "SettingsDialog", "Restore Bundled Resources"
+            )
+        )
+        self.resource_group.layout().addWidget(self.restore_resources_button)
+        self.restore_resources_button.clicked.connect(
+            self.restore_bundled_resources
         )
         self.appearance_page.layout().insertWidget(1, self.resource_group)
 
