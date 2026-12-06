@@ -2,10 +2,13 @@
 # This file is part of QuickFile and is licensed under the GPLv3.
 # See LICENSE file for details.
 
-"""Notifications can use the operating system's own notification service.
+"""Notifications can use sounds and the operating system's own service.
 
 Specification: ``docs/architecture/notifications.md``.
 """
+
+import os
+from pathlib import Path
 
 import pytest
 from PyQt6.QtWidgets import QApplication, QWidget
@@ -41,9 +44,33 @@ def parent(qapp):
     widget.deleteLater()
 
 
-def test_success_uses_a_system_notification_when_enabled(tray, popup, parent, qapp):
-    manager = NotificationManager(
-        parent, FakeSettings(system_notifications_enabled=True)
+@pytest.fixture
+def sounds(mocker):
+    """Build mock effects and record them by sound name."""
+    effects = {}
+
+    def factory(path):
+        effect = mocker.MagicMock()
+        effect.path = path
+        name = os.path.splitext(os.path.basename(path))[0]
+        effects[name] = effect
+        return effect
+
+    factory.effects = effects
+    return factory
+
+
+def make_manager(parent, settings, sounds):
+    return NotificationManager(
+        parent, settings, sound_factory=sounds
+    )
+
+
+def test_success_uses_a_system_notification_when_enabled(
+    tray, popup, parent, qapp, sounds
+):
+    manager = make_manager(
+        parent, FakeSettings(system_notifications_enabled=True), sounds
     )
 
     manager.show_success("Done")
@@ -57,9 +84,9 @@ def test_success_uses_a_system_notification_when_enabled(tray, popup, parent, qa
     popup.assert_not_called()
 
 
-def test_error_uses_the_critical_icon(tray, popup, parent, qapp):
-    manager = NotificationManager(
-        parent, FakeSettings(system_notifications_enabled=True)
+def test_error_uses_the_critical_icon(tray, popup, parent, qapp, sounds):
+    manager = make_manager(
+        parent, FakeSettings(system_notifications_enabled=True), sounds
     )
 
     manager.show_error("Failed")
@@ -68,8 +95,8 @@ def test_error_uses_the_critical_icon(tray, popup, parent, qapp):
     assert icon == module.QSystemTrayIcon.MessageIcon.Critical
 
 
-def test_system_notifications_are_opt_in(tray, popup, parent, qapp):
-    manager = NotificationManager(parent, FakeSettings())
+def test_system_notifications_are_opt_in(tray, popup, parent, qapp, sounds):
+    manager = make_manager(parent, FakeSettings(), sounds)
 
     manager.show_info("Hello")
 
@@ -78,11 +105,11 @@ def test_system_notifications_are_opt_in(tray, popup, parent, qapp):
 
 
 def test_falls_back_when_the_system_tray_is_unavailable(
-    tray, popup, parent, qapp
+    tray, popup, parent, qapp, sounds
 ):
     tray.isSystemTrayAvailable.return_value = False
-    manager = NotificationManager(
-        parent, FakeSettings(system_notifications_enabled=True)
+    manager = make_manager(
+        parent, FakeSettings(system_notifications_enabled=True), sounds
     )
 
     manager.show_info("Hello")
@@ -91,9 +118,11 @@ def test_falls_back_when_the_system_tray_is_unavailable(
     tray.return_value.showMessage.assert_not_called()
 
 
-def test_system_notifications_do_not_need_a_parent_window(tray, popup, qapp):
-    manager = NotificationManager(
-        None, FakeSettings(system_notifications_enabled=True)
+def test_system_notifications_do_not_need_a_parent_window(
+    tray, popup, qapp, sounds
+):
+    manager = make_manager(
+        None, FakeSettings(system_notifications_enabled=True), sounds
     )
 
     manager.show_info("Hello")
@@ -102,9 +131,11 @@ def test_system_notifications_do_not_need_a_parent_window(tray, popup, qapp):
     popup.assert_not_called()
 
 
-def test_the_tray_icon_is_created_only_once(tray, popup, parent, qapp):
-    manager = NotificationManager(
-        parent, FakeSettings(system_notifications_enabled=True)
+def test_the_tray_icon_is_created_only_once(
+    tray, popup, parent, qapp, sounds
+):
+    manager = make_manager(
+        parent, FakeSettings(system_notifications_enabled=True), sounds
     )
 
     manager.show_success("One")
@@ -115,11 +146,11 @@ def test_the_tray_icon_is_created_only_once(tray, popup, parent, qapp):
 
 
 def test_blocking_errors_still_use_a_message_box(
-    tray, popup, parent, qapp, mocker
+    tray, popup, parent, qapp, sounds, mocker
 ):
     critical = mocker.patch.object(module.QMessageBox, "critical")
-    manager = NotificationManager(
-        parent, FakeSettings(system_notifications_enabled=True)
+    manager = make_manager(
+        parent, FakeSettings(system_notifications_enabled=True), sounds
     )
 
     manager.show_blocking_error("Error", "Something failed")
@@ -128,9 +159,11 @@ def test_blocking_errors_still_use_a_message_box(
     tray.return_value.showMessage.assert_not_called()
 
 
-def test_the_caller_can_force_the_system_channel(tray, popup, parent, qapp):
-    manager = NotificationManager(
-        parent, FakeSettings(system_notifications_enabled=False)
+def test_the_caller_can_force_the_system_channel(
+    tray, popup, parent, qapp, sounds
+):
+    manager = make_manager(
+        parent, FakeSettings(system_notifications_enabled=False), sounds
     )
 
     manager.show_info("Hello", use_system=True)
@@ -139,12 +172,110 @@ def test_the_caller_can_force_the_system_channel(tray, popup, parent, qapp):
     popup.assert_not_called()
 
 
-def test_the_caller_can_force_the_in_app_channel(tray, popup, parent, qapp):
-    manager = NotificationManager(
-        parent, FakeSettings(system_notifications_enabled=True)
+def test_the_caller_can_force_the_in_app_channel(
+    tray, popup, parent, qapp, sounds
+):
+    manager = make_manager(
+        parent, FakeSettings(system_notifications_enabled=True), sounds
     )
 
     manager.show_info("Hello", use_system=False)
 
     popup.assert_called_once()
     tray.return_value.showMessage.assert_not_called()
+
+
+def test_success_plays_a_sound_by_default(parent, qapp, sounds):
+    manager = make_manager(parent, FakeSettings(), sounds)
+
+    manager.show_success("Done")
+
+    sounds.effects["success"].play.assert_called_once_with()
+
+
+def test_sound_can_be_disabled(parent, qapp, sounds):
+    manager = make_manager(
+        parent, FakeSettings(sound_notifications_enabled=False), sounds
+    )
+
+    manager.show_success("Done")
+
+    assert sounds.effects == {}
+
+
+def test_each_level_plays_its_own_sound(parent, qapp, sounds):
+    manager = make_manager(parent, FakeSettings(), sounds)
+
+    manager.show_success("Done")
+    manager.show_error("Failed")
+    manager.show_info("Note")
+
+    sounds.effects["success"].play.assert_called_once_with()
+    sounds.effects["error"].play.assert_called_once_with()
+    sounds.effects["info"].play.assert_called_once_with()
+
+
+def test_blocking_errors_play_the_error_sound(parent, qapp, sounds, mocker):
+    mocker.patch.object(module.QMessageBox, "critical")
+    manager = make_manager(parent, FakeSettings(), sounds)
+
+    manager.show_blocking_error("Error", "Something failed")
+
+    sounds.effects["error"].play.assert_called_once_with()
+    sounds.effects["success"].play.assert_not_called()
+
+
+def test_a_disabled_sound_applies_to_blocking_errors(
+    parent, qapp, sounds, mocker
+):
+    mocker.patch.object(module.QMessageBox, "critical")
+    manager = make_manager(
+        parent, FakeSettings(sound_notifications_enabled=False), sounds
+    )
+
+    manager.show_blocking_error("Error", "Something failed")
+
+    assert sounds.effects == {}
+
+
+def test_system_notifications_also_play_a_sound(
+    tray, popup, parent, qapp, sounds
+):
+    manager = make_manager(
+        parent, FakeSettings(system_notifications_enabled=True), sounds
+    )
+
+    manager.show_success("Done")
+
+    sounds.effects["success"].play.assert_called_once_with()
+
+
+def test_sound_effects_point_at_the_bundled_files(
+    parent, qapp, sounds
+):
+    manager = make_manager(parent, FakeSettings(), sounds)
+    manager.show_success("Done")
+    manager.show_error("Failed")
+    manager.show_info("Note")
+
+    assert set(sounds.effects) == {"success", "error", "info"}
+    project_root = Path(module.__file__).resolve().parent.parent
+    for effect in sounds.effects.values():
+        assert effect.path == os.path.join(
+            "resources",
+            "sounds",
+            os.path.basename(effect.path),
+        )
+        assert (project_root / effect.path).is_file()
+
+
+def test_a_missing_multimedia_backend_is_tolerated(
+    parent, qapp, mocker
+):
+    mocker.patch.object(module, "QSoundEffect", None)
+    manager = NotificationManager(parent, FakeSettings())
+
+    assert manager.sound_success is None
+    assert manager.sound_error is None
+    assert manager.sound_info is None
+    manager.show_success("Done")

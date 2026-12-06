@@ -108,6 +108,7 @@
     - Dodano opcjonalne natywne powiadomienia systemowe przez `QSystemTrayIcon.showMessage`, z automatycznym fallbackiem do dymków w aplikacji; opcja `system_notifications_enabled` w Ustawieniach. Specyfikacja: `docs/architecture/notifications.md`.
     - Powiadomienia są tworzone po każdym zakończonym zadaniu (`task_finished`) dla statusów sukcesu, błędu i anulowania, z respektowaniem opcji `notify_on_<typ zadania>`.
     - Strona powiadomień w Ustawieniach pokazuje dostępność zasobnika systemowego i pozwala wysłać powiadomienie testowe wybranym kanałem.
+    - Przywrócono dźwięki powiadomień (`success.wav`, `error.wav`, `info.wav`): efekty `QSoundEffect` są tworzone leniwie, a brak backendu audio nie blokuje startu aplikacji.
 
 - [x] **Testowanie (E2E)**:
     - Stworzono solidny fundament pod testy End-to-End przy użyciu `pytest-qt`.

@@ -36,6 +36,21 @@ Błędy blokujące (`show_blocking_error`) nadal otwierają modalny
 `QMessageBox.critical` i nie wysyłają powiadomienia systemowego — użytkownik
 musi potwierdzić błąd.
 
+## Dźwięki
+
+Każde powiadomienie nieblokujące (`show_success`, `show_error`, `show_info`)
+oraz błąd blokujący (`show_blocking_error`) odtwarzają dźwięk z
+`resources/sounds/` (`success.wav`, `error.wav`, `info.wav`). Dźwięki są
+niezależne od kanału: grają zarówno przy dymku, jak i przy powiadomieniu
+systemowym. Wyłącza je odznaczenie
+**Ustawienia → Notifications → Enable sound notifications**
+(`sound_notifications_enabled`, domyślnie `True`).
+
+Efekty `QSoundEffect` są tworzone leniwie, przy pierwszym powiadomieniu.
+Brak modułu `PyQt6.QtMultimedia` lub błędy audio nie blokują startu aplikacji:
+`create_sound_effect()` zwraca wtedy `None`, a odtwarzanie jest pomijane.
+Testy wstrzykują własną fabrykę efektów przez `NotificationManager(..., sound_factory=...)`.
+
 ## Kiedy powstają powiadomienia
 
 `MainWindow.on_task_finished` jest podłączony do
@@ -72,7 +87,8 @@ w Ustawieniach nie musi tymczasowo zmieniać `settings.json`.
 
 `tests/unit/test_notification_manager.py` sprawdza wybór kanału, mapowanie
 ikon, fallback przy braku zasobnika, działanie bez okna głównego, tworzenie
-ikony tylko raz oraz to, że błędy blokujące nadal używają okna modalnego.
+ikony tylko raz, odtwarzanie i wyłączanie dźwięków oraz to, że błędy blokujące
+nadal używają okna modalnego.
 `tests/unit/test_task_notifications.py` sprawdza powiadomienia po zakończeniu
 zadania dla statusów sukcesu, błędu i anulowania oraz respektowanie opcji
 `notify_on_<type>`.

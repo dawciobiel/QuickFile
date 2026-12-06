@@ -4,40 +4,114 @@
 
 import os
 import logging
-from PyQt6.QtCore import QObject
-# from PyQt6.QtMultimedia import QSoundEffect # Temporarily disabled
+
+from PyQt6.QtCore import QObject, QUrl
 from PyQt6.QtWidgets import QApplication, QMessageBox, QSystemTrayIcon
+
+try:
+    from PyQt6.QtMultimedia import QSoundEffect
+except ImportError:  # pragma: no cover - depends on the Qt build
+    QSoundEffect = None
+
 from ui.notification_popup import NotificationPopup
 from utils.resource_path import get_resource_path
 
 #: How long an operating-system notification stays on screen (milliseconds).
 SYSTEM_NOTIFICATION_TIMEOUT_MS = 5000
 
+
+def create_sound_effect(path):
+    """Build a ``QSoundEffect`` for a bundled ``.wav`` file.
+
+    Returns ``None`` when QtMultimedia is unavailable. Sound creation stays
+    lazy: the application must start even on a machine without an audio
+    backend.
+    """
+    if QSoundEffect is None:
+        logging.warning(
+            "QtMultimedia is unavailable; sound notifications are disabled."
+        )
+        return None
+
+    sound_effect = QSoundEffect()
+    sound_effect.setSource(QUrl.fromLocalFile(get_resource_path(path)))
+    return sound_effect
+
+
 class NotificationManager(QObject):
-    def __init__(self, parent_window, settings_manager):
+    def __init__(self, parent_window, settings_manager, sound_factory=None):
         super().__init__()
         self.parent_window = parent_window
         self.settings_manager = settings_manager
         self.notifications = []
         self.padding = 10
         self._system_tray_icon = None
+        self._sound_factory = sound_factory or create_sound_effect
 
         icon_base_path = os.path.join("resources", "icons", "fonts.google.com")
         self.icon_success = get_resource_path(os.path.join(icon_base_path, "library_add_check.svg"))
         self.icon_error = get_resource_path(os.path.join(icon_base_path, "close_tab.svg"))
         self.icon_info = get_resource_path(os.path.join(icon_base_path, "share.svg"))
 
-        # Temporarily disable sound to avoid blocking issues
+        sound_base_path = os.path.join("resources", "sounds")
+        self._sound_paths = {
+            "success": os.path.join(sound_base_path, "success.wav"),
+            "error": os.path.join(sound_base_path, "error.wav"),
+            "info": os.path.join(sound_base_path, "info.wav"),
+        }
+        # Created on the first played notification, so a machine without an
+        # audio backend never blocks application startup.
         self.sound_success = None
         self.sound_error = None
         self.sound_info = None
-        logging.warning("Sound notifications are temporarily disabled due to initialization issues.")
+        self._sounds_created = False
 
     def _create_sound_effect(self, path):
-        # sound_effect = QSoundEffect()
-        # sound_effect.setSource(QUrl.fromLocalFile(get_resource_path(path)))
-        # return sound_effect
-        return None
+        try:
+            return self._sound_factory(path)
+        except Exception as error:  # noqa: BLE001 - audio is optional
+            logging.warning(f"Cannot prepare sound {path}: {error}")
+            return None
+
+    def _ensure_sounds(self):
+        if self._sounds_created:
+            return
+        self._sounds_created = True
+        self.sound_success = self._create_sound_effect(
+            self._sound_paths["success"]
+        )
+        self.sound_error = self._create_sound_effect(
+            self._sound_paths["error"]
+        )
+        self.sound_info = self._create_sound_effect(
+            self._sound_paths["info"]
+        )
+
+    def sound_notifications_enabled(self):
+        """Whether the user opted in to sound notifications."""
+        if not self.settings_manager:
+            return False
+        return bool(
+            self.settings_manager.get_setting(
+                "sound_notifications_enabled", True
+            )
+        )
+
+    def _play_sound(self, name):
+        if name not in self._sound_paths:
+            return
+        if not self.sound_notifications_enabled():
+            return
+
+        self._ensure_sounds()
+        sound_effect = getattr(self, f"sound_{name}")
+        if sound_effect is None:
+            return
+
+        try:
+            sound_effect.play()
+        except Exception as error:  # noqa: BLE001 - audio is optional
+            logging.warning(f"Cannot play the {name} sound: {error}")
 
     def system_notifications_enabled(self):
         """Whether the user opted in to operating-system notifications."""
@@ -68,12 +142,11 @@ class NotificationManager(QObject):
         self,
         message,
         icon_path,
-        sound_effect,
+        sound_name,
         level_icon=QSystemTrayIcon.MessageIcon.Information,
         use_system=None,
     ):
-        # if self.settings_manager.get_setting("sound_notifications_enabled", True) and sound_effect:
-        #     sound_effect.play()
+        self._play_sound(sound_name)
 
         if use_system is None:
             use_system = self.system_notifications_enabled()
@@ -97,7 +170,7 @@ class NotificationManager(QObject):
         self.show_notification(
             message,
             self.icon_success,
-            self.sound_success,
+            "success",
             QSystemTrayIcon.MessageIcon.Information,
             use_system=use_system,
         )
@@ -106,7 +179,7 @@ class NotificationManager(QObject):
         self.show_notification(
             message,
             self.icon_error,
-            self.sound_error,
+            "error",
             QSystemTrayIcon.MessageIcon.Critical,
             use_system=use_system,
         )
@@ -115,14 +188,13 @@ class NotificationManager(QObject):
         self.show_notification(
             message,
             self.icon_info,
-            self.sound_info,
+            "info",
             QSystemTrayIcon.MessageIcon.Information,
             use_system=use_system,
         )
 
     def show_blocking_error(self, title, message):
-        # if self.settings_manager.get_setting("sound_notifications_enabled", True) and self.sound_error:
-        #     self.sound_error.play()
+        self._play_sound("error")
         if self.parent_window:
             QMessageBox.critical(self.parent_window, title, message)
         else:
