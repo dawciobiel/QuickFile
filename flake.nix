@@ -43,6 +43,7 @@
             pkgs.qt6.qtsvg
             pkgs.qt6.qtwayland
             pkgs.qt6.qtdeclarative
+            pkgs.qt6.qtmultimedia
 
             # OpenGL + X11 + fonts + glib
             pkgs.libglvnd
