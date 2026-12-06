@@ -41,7 +41,7 @@ The project includes a dedicated build script that handles the `PyInstaller` con
 1.  **Run the build script**:
     From the root of the project directory, execute the following command:
     ```sh
-    python scripts/packaging/build_app.py
+    python scripts/package_builder/build_app.py
     ```
 
 2.  **Locate the output**:
@@ -64,10 +64,28 @@ The project includes a dedicated build script that handles the `PyInstaller` con
 
 ## Build Script Details
 
-The `scripts/packaging/build_app.py` script automates the process by passing the correct arguments to `PyInstaller`. This includes:
+The `scripts/package_builder/build_app.py` script automates the process by passing the correct arguments to `PyInstaller`. This includes:
 *   Specifying the main entry point (`main.py`).
 *   Bundling all necessary data files (UI files, icons, themes, translations, configs, and bundled plugins) using the `--add-data` flag.
 *   Including hidden imports that `PyInstaller` might miss due to dynamic loading (e.g., in `PluginManager`).
 *   Setting the application name and output directories.
+*   Including hidden imports used only by bundled plugins and Qt modules
+    loaded dynamically (for example `PyQt6.QtMultimedia`).
+
+Useful options:
+
+```sh
+# Single executable instead of a directory
+python scripts/package_builder/build_app.py --onefile
+
+# Keep a console for debugging
+python scripts/package_builder/build_app.py --console
+
+# Print the PyInstaller command without running it
+python scripts/package_builder/build_app.py --dry-run
+
+# Choose output directories
+python scripts/package_builder/build_app.py --dist dist --work build
+```
 
 If the build process fails, check the output for any `ModuleNotFoundError` or `FileNotFoundError` messages, as they may indicate that a new dependency or data file needs to be added to the build script.

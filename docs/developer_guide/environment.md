@@ -93,7 +93,18 @@ Wheel zawiera kod aplikacji, zasoby (`resources/`), pliki `.ui` oraz wtyczki wbu
 `QuickFile` jest dostępny jako komenda GUI i przy pierwszym starcie instaluje wbudowane
 wtyczki w `~/.config/QuickFile/plugins`.
 
-Dystrybucja desktopowa odbywa się przez PyInstaller: `scripts/package_builder/build_app.py`.
+Dystrybucja desktopowa odbywa się przez PyInstaller:
+
+```bash
+python scripts/package_builder/build_app.py            # katalog dist/QuickFile
+python scripts/package_builder/build_app.py --onefile  # pojedynczy plik
+python scripts/package_builder/build_app.py --dry-run  # tylko wydruk komendy
+```
+
+Skrypt dołącza `ui/`, `resources/` i `plugins/` jako dane oraz ukryte importy
+wymagane przez dynamicznie ładowane wtyczki (m.in. `utils.encoding`,
+`utils.icon_manager`, `PyQt6.QtMultimedia`). Dzięki temu binarium ma motywy,
+tłumaczenia, ikony, dźwięki i wbudowane wtyczki bez katalogu źródeł.
 
 Paczki pojedynczych wtyczek (format przyjmowany przez instalator) buduje:
 
