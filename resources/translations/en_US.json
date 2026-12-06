@@ -1005,6 +1005,6 @@
     "ResourceUpdater.Resource updates installed": "Resource updates installed",
     "ResourceUpdater.Installed {count} resource update(s). Restart QuickFile to apply them.": "Installed {count} resource update(s). Restart QuickFile to apply them.",
     "ResourceUpdater.Resource update failed": "Resource update failed",
-    "SettingsDialog.Icons and Images": "Icons and Images",
-    "SettingsDialog.Check for Resource Updates": "Check for Resource Updates"
+    "SettingsDialog.Check for Resource Updates": "Check for Resource Updates",
+    "SettingsDialog.Icons, Images and Sounds": "Icons, Images and Sounds"
 }

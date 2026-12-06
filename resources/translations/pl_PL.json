@@ -1005,6 +1005,6 @@
     "ResourceUpdater.Resource updates installed": "Zainstalowano aktualizacje zasobów",
     "ResourceUpdater.Installed {count} resource update(s). Restart QuickFile to apply them.": "Zainstalowano aktualizacje zasobów: {count}. Uruchom ponownie QuickFile, aby je zastosować.",
     "ResourceUpdater.Resource update failed": "Aktualizacja zasobu nie powiodła się",
-    "SettingsDialog.Icons and Images": "Ikony i obrazy",
-    "SettingsDialog.Check for Resource Updates": "Sprawdź aktualizacje zasobów"
+    "SettingsDialog.Check for Resource Updates": "Sprawdź aktualizacje zasobów",
+    "SettingsDialog.Icons, Images and Sounds": "Ikony, obrazy i dźwięki"
 }

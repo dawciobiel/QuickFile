@@ -1,19 +1,20 @@
 # Resource packages
 
-This document describes how QuickFile updates its own icons and images without
-replacing the application. It follows the same explicit, verified model as
-themes and translations.
+This document describes how QuickFile updates its own icons, images and
+notification sounds without replacing the application. It follows the same
+explicit, verified model as themes and translations.
 
 ## Scope
 
-An update package may contain files from two bundled families:
+An update package may contain files from three bundled families:
 
 - `icons` — `resources/icons/`, including `fonts.google.com/`
 - `images` — `resources/images/`
+- `sounds` — `resources/sounds/` (notification sounds)
 
-Everything else under `resources/` (themes, translations, `ui/`, config, sounds)
-is **not** updatable this way. `.ui` files and configuration require a merge
-strategy of their own; sounds are currently disabled in the application.
+Everything else under `resources/` (themes, translations, `ui/`, config) is
+**not** updatable this way. `.ui` files and configuration require a merge
+strategy of their own.
 
 ## Package format
 
@@ -37,8 +38,10 @@ fonts.google.com/copy.svg
 - `id` must be one of the updatable families and match the archive name.
 - `version` is digits and dots; it is independent of the application version.
 - `name` is optional and informational.
-- Every payload file must be a regular file with an image suffix (`.svg`, `.png`,
-  `.jpg`, `.jpeg`, `.gif`, `.ico`, `.icns`, `.bmp`, `.webp`).
+- Every payload file must be a regular file whose suffix matches its family:
+  images for `icons`/`images` (`.svg`, `.png`, `.jpg`, `.jpeg`, `.gif`, `.ico`,
+  `.icns`, `.bmp`, `.webp`) and audio for `sounds` (`.wav`, `.ogg`, `.mp3`,
+  `.flac`). A family cannot ship another family's suffix.
 - Absolute paths, `..`, backslashes, drive letters and symlinks are refused
   before anything is installed.
 
@@ -47,7 +50,8 @@ The bundled versions are declared in `resources/resource-packages.json`:
 ```json
 {
   "icons": {"name": "Icons", "version": "1.0.0"},
-  "images": {"name": "Images", "version": "1.0.0"}
+  "images": {"name": "Images", "version": "1.0.0"},
+  "sounds": {"name": "Sounds", "version": "1.0.0"}
 }
 ```
 
@@ -77,11 +81,11 @@ before the bundled copy:
 1. `~/.config/QuickFile/resources/<family>/<relative path>` when it is a file
 2. `resources/<relative path>` from the application
 
-The overlay applies only to `icons` and `images`, only to relative paths, and
-only when the requested target is a file. A package may therefore contain just
-the changed files; icons that only exist in the application keep working. This
-also means an update cannot shadow a theme, a translation, a `.ui` file or a
-configuration file.
+The overlay applies only to `icons`, `images` and `sounds`, only to relative
+paths, and only when the requested target is a file. A package may therefore
+contain just the changed files; resources that only exist in the application
+keep working. This also means an update cannot shadow a theme, a translation, a
+`.ui` file or a configuration file.
 
 ## Resource feed
 
@@ -114,9 +118,9 @@ channel, exactly like the application, theme and translation checks.
 
 ## User interface
 
-**Settings → Appearance → Icons and Images → Check for Resource Updates** reads
-the feed, lists newer families and asks before installing. New icons take effect
-after restarting QuickFile; the dialog says so.
+**Settings → Appearance → Icons, Images and Sounds → Check for Resource
+Updates** reads the feed, lists newer families and asks before installing. New
+files take effect after restarting QuickFile; the dialog says so.
 
 ## Publishing
 

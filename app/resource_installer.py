@@ -36,7 +36,7 @@ from utils.resource_path import (
 
 RESOURCE_ID_PATTERN = re.compile(r"^[a-z][a-z0-9-]*$")
 VERSION_PATTERN = re.compile(r"^\d+(\.\d+)*$")
-ALLOWED_SUFFIXES = {
+ALLOWED_IMAGE_SUFFIXES = {
     ".svg",
     ".png",
     ".jpg",
@@ -46,6 +46,17 @@ ALLOWED_SUFFIXES = {
     ".icns",
     ".bmp",
     ".webp",
+}
+ALLOWED_AUDIO_SUFFIXES = {
+    ".wav",
+    ".ogg",
+    ".mp3",
+    ".flac",
+}
+FAMILY_SUFFIXES = {
+    "icons": ALLOWED_IMAGE_SUFFIXES,
+    "images": ALLOWED_IMAGE_SUFFIXES,
+    "sounds": ALLOWED_AUDIO_SUFFIXES,
 }
 METADATA_NAME = "metadata.json"
 BUNDLED_METADATA_NAME = "resource-packages.json"
@@ -232,7 +243,7 @@ def validate_resource_directory(path: str) -> ResourceMetadata:
     if name is not None:
         name = _require_string(metadata, "name")
 
-    _validate_payload(path)
+    _validate_payload(path, resource_id)
     return ResourceMetadata(
         resource_id=resource_id,
         version=version,
@@ -240,7 +251,8 @@ def validate_resource_directory(path: str) -> ResourceMetadata:
     )
 
 
-def _validate_payload(package_root: str) -> None:
+def _validate_payload(package_root: str, resource_id: str) -> None:
+    allowed_suffixes = FAMILY_SUFFIXES[resource_id]
     count = 0
     for dirpath, dirnames, filenames in os.walk(package_root):
         keep = []
@@ -278,7 +290,7 @@ def _validate_payload(package_root: str) -> None:
                     ).format(name=relative)
                 )
             suffix = os.path.splitext(filename)[1].lower()
-            if suffix not in ALLOWED_SUFFIXES:
+            if suffix not in allowed_suffixes:
                 raise ResourceInstallationError(
                     translation_manager.translate(
                         "ResourceInstaller",

@@ -67,6 +67,16 @@ def test_images_are_overlaid(monkeypatch, tmp_path):
     assert get_resource_path("images/logo.png") == str(installed)
 
 
+def test_sounds_are_overlaid(monkeypatch, tmp_path):
+    monkeypatch.setenv("HOME", str(tmp_path))
+    installed = install_file(
+        tmp_path, "sounds/success.wav", content=b"wav"
+    )
+
+    assert get_resource_path("sounds/success.wav") == str(installed)
+    assert get_resource_path("resources/sounds/success.wav") == str(installed)
+
+
 def test_other_resource_families_are_not_overlaid(monkeypatch, tmp_path):
     monkeypatch.setenv("HOME", str(tmp_path))
     install_file(tmp_path, "themes/dark/style.qss", content=b"body {}")
