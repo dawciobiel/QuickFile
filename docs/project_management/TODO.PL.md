@@ -67,6 +67,8 @@
 - [x] **Feature: Zarządzanie zainstalowanymi zasobami** (dziesiąty etap):
     - Grupa **Appearance → Icons, Images and Sounds** pokazuje wersje wbudowane i zainstalowane dla każdej rodziny oraz pozwala przywrócić wbudowane zasoby po potwierdzeniu. Usuwane są wyłącznie katalogi rodzin `icons`, `images` i `sounds`; nieznane katalogi i dane użytkownika pozostają nietknięte. Zmiana obowiązuje po restarcie.
     - Implementacja: `app/resource_installer.py`, `utils/settings_dialog.py`; testy: `tests/unit/test_resource_installer.py`, `tests/unit/test_settings_dialog_layout.py`; opis: `docs/architecture/resources.md`.
+- [x] **Feature: Kompletne binarium PyInstaller**:
+    - `scripts/package_builder/build_app.py` buduje katalog (`--onedir`, domyślnie) albo pojedynczy plik (`--onefile`), dołącza `ui/`, `resources/` i `plugins/` oraz ukryte importy wymagane przez dynamicznie ładowane wtyczki (`utils.encoding`, `utils.icon_manager`, `PyQt6.QtMultimedia`, `pygments.lexers`). Obsługuje `--dry-run`, `--console`, `--dist` i `--work`. Testy: `tests/unit/test_build_app.py`; opis: `BUILDING.md`.
 - [ ] **Feature: System aktualizacji** (kolejne etapy):
     - `.ui` i config wymagają osobnej strategii scalania.
     - System aktualizacji powinien wspierać wersję oficjalną aplikacji.
