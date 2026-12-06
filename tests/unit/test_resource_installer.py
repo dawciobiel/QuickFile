@@ -141,6 +141,14 @@ def test_an_unknown_resource_family_is_refused(tmp_path):
         install(source, dest=tmp_path / "resources")
 
 
+@pytest.mark.parametrize("family", ["ui", "config"])
+def test_ui_and_config_cannot_be_installed(tmp_path, family):
+    source = write_resource(tmp_path / "source", resource_id=family)
+
+    with pytest.raises(ResourceInstallationError, match="resource family"):
+        install(source, dest=tmp_path / "resources")
+
+
 def test_an_invalid_id_is_refused(tmp_path):
     source = write_resource(tmp_path / "source", resource_id="Icons!")
 

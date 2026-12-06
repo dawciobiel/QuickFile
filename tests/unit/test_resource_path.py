@@ -67,6 +67,23 @@ def test_images_are_overlaid(monkeypatch, tmp_path):
     assert get_resource_path("images/logo.png") == str(installed)
 
 
+def test_ui_files_are_shipped_with_the_application(monkeypatch, tmp_path):
+    monkeypatch.setenv("HOME", str(tmp_path))
+    install_file(
+        tmp_path, "ui/settings_dialog.ui", content=b"<ui/>"
+    )
+    root = Path(resource_path.__file__).resolve().parent.parent
+
+    assert get_resource_path("ui/settings_dialog.ui") == str(
+        root / "ui" / "settings_dialog.ui"
+    )
+
+
+def test_ui_and_config_are_not_updatable_families():
+    assert "ui" not in resource_path.RESOURCE_FAMILIES
+    assert "config" not in resource_path.RESOURCE_FAMILIES
+
+
 def test_sounds_are_overlaid(monkeypatch, tmp_path):
     monkeypatch.setenv("HOME", str(tmp_path))
     installed = install_file(

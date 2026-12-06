@@ -69,8 +69,9 @@
     - Implementacja: `app/resource_installer.py`, `utils/settings_dialog.py`; testy: `tests/unit/test_resource_installer.py`, `tests/unit/test_settings_dialog_layout.py`; opis: `docs/architecture/resources.md`.
 - [x] **Feature: Kompletne binarium PyInstaller**:
     - `scripts/package_builder/build_app.py` buduje katalog (`--onedir`, domyślnie) albo pojedynczy plik (`--onefile`), dołącza `ui/`, `resources/` i `plugins/` oraz ukryte importy wymagane przez dynamicznie ładowane wtyczki (`utils.encoding`, `utils.icon_manager`, `PyQt6.QtMultimedia`, `pygments.lexers`). Obsługuje `--dry-run`, `--console`, `--dist` i `--work`. Testy: `tests/unit/test_build_app.py`; opis: `BUILDING.md`.
+- [x] **Decyzja: `.ui` i konfiguracja poza feedem zasobów**:
+    - Pliki `.ui` są związane z kodem Pythona, który je ładuje, więc podróżują z aplikacją (wheel i binarium), a `ui` nie jest rodziną zasobów i nie jest nakładane z katalogu użytkownika. `settings.json` jest scalany przy starcie: nowe klucze dostają wartości domyślne, a zapisane wybory użytkownika wygrywają, więc osobny feed konfiguracji nie jest potrzebny. Opis: `docs/architecture/configuration.md`; testy: `tests/unit/test_settings_merge.py`, `tests/unit/test_resource_path.py`, `tests/unit/test_resource_installer.py`.
 - [ ] **Feature: System aktualizacji** (kolejne etapy):
-    - `.ui` i config wymagają osobnej strategii scalania.
     - System aktualizacji powinien wspierać wersję oficjalną aplikacji.
     - Pozostaje dystrybucja wersji beta jako binariów bez kodu źródłowego.
 
