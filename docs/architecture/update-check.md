@@ -95,6 +95,20 @@ podlegają tej aktualizacji. Akcja
 Updates** pokazuje listę i pyta przed instalacją; nowe pliki obowiązują po
 restarcie. Szczegóły: `docs/architecture/resources.md`.
 
+## Konfiguracja i `.ui`
+
+Konfiguracja użytkownika (`~/.config/QuickFile/settings.json`) nie jest
+pobierana z feedu i nigdy nie jest zastępowana. `SettingsManager` wczytuje
+najpierw wartości domyślne bieżącej wersji, a następnie nakłada zapisane
+wybory użytkownika — nowe klucze pojawiają się więc automatycznie z
+domyślnymi wartościami, a stare wybory przetrwają aktualizację.
+
+Pliki `.ui` są związane z kodem Pythona, który je ładuje, i dlatego są
+dostarczane razem z aplikacją (wheel oraz binarium PyInstaller), a nie przez
+`app.resource_installer`. `ui` nie jest rodziną zasobów i nie podlega
+nakładaniu z katalogu użytkownika. Pełna polityka:
+`docs/architecture/configuration.md`.
+
 ## Pobieranie paczki
 
 Przy nowszym wydaniu okno pyta „Czy pobrać teraz paczkę?”. Po wybraniu

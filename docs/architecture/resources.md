@@ -13,8 +13,9 @@ An update package may contain files from three bundled families:
 - `sounds` — `resources/sounds/` (notification sounds)
 
 Everything else under `resources/` (themes, translations, `ui/`, config) is
-**not** updatable this way. `.ui` files and configuration require a merge
-strategy of their own.
+**not** updatable this way. `.ui` files are coupled to the Python code and ship
+with the application; configuration is user data and is merged at load. See
+`docs/architecture/configuration.md` for the full policy.
 
 ## Package format
 
