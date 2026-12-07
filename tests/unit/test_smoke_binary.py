@@ -112,6 +112,55 @@ def test_reached_main_window_ignores_a_missing_log(tmp_path):
     assert smoke_binary.reached_main_window(Path(tmp_path) / "missing") is False
 
 
+class FakeProcess:
+    pid = 1234
+
+    def __init__(self):
+        self.terminated = False
+        self.waited = False
+
+    def poll(self):
+        return None
+
+    def terminate(self):
+        self.terminated = True
+
+    def wait(self, timeout=None):
+        self.waited = True
+        return 0
+
+
+def test_windows_cleanup_kills_the_whole_process_tree(monkeypatch):
+    calls = []
+    process = FakeProcess()
+    monkeypatch.setattr(smoke_binary.os, "name", "nt")
+    monkeypatch.setattr(
+        smoke_binary.subprocess,
+        "run",
+        lambda args, **kwargs: calls.append(args),
+    )
+
+    smoke_binary._stop(process)
+
+    assert calls == [["taskkill", "/F", "/T", "/PID", "1234"]]
+    assert process.waited
+
+
+def test_windows_cleanup_falls_back_to_terminate(monkeypatch):
+    process = FakeProcess()
+    monkeypatch.setattr(smoke_binary.os, "name", "nt")
+
+    def unavailable(*args, **kwargs):
+        raise OSError("taskkill is missing")
+
+    monkeypatch.setattr(smoke_binary.subprocess, "run", unavailable)
+
+    smoke_binary._stop(process)
+
+    assert process.terminated
+    assert process.waited
+
+
 @pytest.mark.skipif(
     os.name == "nt", reason="POSIX process groups are used for cleanup"
 )

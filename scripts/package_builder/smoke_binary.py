@@ -47,12 +47,15 @@ def _stop(process: subprocess.Popen) -> None:
         if os.name == "nt":
             # ``terminate`` only kills the main process. Sandboxed plugins are
             # separate processes, so remove the whole tree.
-            subprocess.run(
-                ["taskkill", "/F", "/T", "/PID", str(process.pid)],
-                stdout=subprocess.DEVNULL,
-                stderr=subprocess.DEVNULL,
-                check=False,
-            )
+            try:
+                subprocess.run(
+                    ["taskkill", "/F", "/T", "/PID", str(process.pid)],
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                    check=False,
+                )
+            except OSError:
+                process.terminate()
         else:
             try:
                 os.killpg(process.pid, signal.SIGTERM)
