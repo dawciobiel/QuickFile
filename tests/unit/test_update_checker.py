@@ -12,9 +12,11 @@ injected, so these tests never reach the internet or run pip.
 
 import json
 import urllib.error
+from pathlib import Path
 
 import pytest
 
+from app.binary_update import BinaryUpdateError, StagedBinaryUpdate
 from app.release_download import DownloadedPackage, ReleaseDownloadError
 from app.update_checker import (
     DEFAULT_RELEASES_URL,
@@ -403,6 +405,7 @@ def test_the_interactive_check_can_download_the_package(monkeypatch, tmp_path):
 def test_a_frozen_copy_downloads_the_platform_archive(monkeypatch, tmp_path):
     shown = []
     calls = []
+    staged_calls = []
     monkeypatch.setattr(
         update_check_dialog.QMessageBox,
         "question",
@@ -425,6 +428,18 @@ def test_a_frozen_copy_downloads_the_platform_archive(monkeypatch, tmp_path):
             sha256="a" * 64,
         )
 
+    def stager(path, version):
+        staged_calls.append((path, version))
+        staging_root = tmp_path / ".quickfile-update-test"
+        return StagedBinaryUpdate(
+            version=version,
+            archive_path=Path(path),
+            install_root=tmp_path / "QuickFile",
+            staging_root=staging_root,
+            payload_root=staging_root / "payload" / "QuickFile",
+            backup_root=staging_root / "backup",
+        )
+
     def wheel_downloader(*args):
         raise AssertionError("a frozen copy must not download the wheel")
 
@@ -445,17 +460,74 @@ def test_a_frozen_copy_downloads_the_platform_archive(monkeypatch, tmp_path):
         kind_detector=lambda: INSTALL_FROZEN,
         choose_path=choose_path,
         binary_asset=lambda version: archive_name,
+        stager=stager,
     )
 
     destination = str(tmp_path / archive_name)
     assert calls == [("v0.21.75", "0.21.75", destination)]
+    assert staged_calls == [(destination, "0.21.75")]
     assert seen["asset_name"] == archive_name
     assert "*.tar.gz" in seen["file_filter"]
     assert shown
-    assert shown[0][0] == "Package downloaded"
-    assert destination in shown[0][1]
-    assert "standalone build" in shown[0][1]
-    assert "replace the current QuickFile installation" in shown[0][1]
+    assert shown[0][0] == "Update prepared"
+    assert str(tmp_path / "QuickFile") in shown[0][1]
+    assert str(tmp_path / ".quickfile-update-test" / "backup") in shown[0][1]
+
+
+def test_a_failed_binary_staging_shows_the_manual_instructions(
+    monkeypatch, tmp_path
+):
+    shown = []
+    warnings = []
+    monkeypatch.setattr(
+        update_check_dialog.QMessageBox,
+        "question",
+        lambda *args: update_check_dialog.QMessageBox.StandardButton.Yes,
+    )
+    monkeypatch.setattr(
+        update_check_dialog.QMessageBox,
+        "information",
+        lambda parent, title, message: shown.append((title, message)),
+    )
+    monkeypatch.setattr(
+        update_check_dialog.QMessageBox,
+        "warning",
+        lambda parent, title, message: warnings.append((title, message)),
+    )
+
+    archive_name = "QuickFile-0.21.75-linux-x86_64.tar.gz"
+
+    def binary_downloader(tag, version, destination):
+        return DownloadedPackage(
+            path=destination,
+            asset_name=archive_name,
+            size=10,
+            sha256="a" * 64,
+        )
+
+    def stager(path, version):
+        raise BinaryUpdateError("disk full")
+
+    update_check_dialog.check_for_updates_interactive(
+        parent=None,
+        current_version="0.21.73",
+        runner=synchronous_runner,
+        checker=lambda version, **kwargs: update_result(),
+        binary_downloader=binary_downloader,
+        kind_detector=lambda: INSTALL_FROZEN,
+        choose_path=lambda parent, result, asset_name, file_filter: str(
+            tmp_path / asset_name
+        ),
+        binary_asset=lambda version: archive_name,
+        stager=stager,
+    )
+
+    assert shown == []
+    assert warnings
+    assert warnings[0][0] == "Update preparation failed"
+    assert "disk full" in warnings[0][1]
+    assert "standalone build" in warnings[0][1]
+    assert "replace the current QuickFile installation" in warnings[0][1]
 
 
 def test_a_pip_copy_offers_to_install_the_downloaded_package(

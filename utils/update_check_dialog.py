@@ -16,6 +16,7 @@ import os
 from PyQt6.QtCore import QStandardPaths
 from PyQt6.QtWidgets import QFileDialog, QMessageBox
 
+from app.binary_update import stage_binary_update
 from app.release_assets import archive_name as binary_archive_name
 from app.release_download import (
     download_binary_package,
@@ -49,6 +50,7 @@ def check_for_updates_interactive(
     kind_detector=installation_kind,
     choose_path=None,
     binary_asset=binary_archive_name,
+    stager=stage_binary_update,
 ):
     """Run ``checker`` in the background and report the outcome."""
     if choose_path is None:
@@ -97,6 +99,7 @@ def check_for_updates_interactive(
             downloader=downloader,
             binary_downloader=binary_downloader,
             installer=installer,
+            stager=stager,
         )
 
     def on_error(error):
@@ -123,6 +126,7 @@ def _download_package(
     downloader,
     binary_downloader,
     installer,
+    stager,
 ):
     def on_success(package):
         saved = translation_manager.translate(
@@ -135,18 +139,8 @@ def _download_package(
         )
 
         if is_binary:
-            QMessageBox.information(
-                parent,
-                title,
-                saved
-                + "\n\n"
-                + translation_manager.translate(
-                    "UpdateChecker",
-                    "This QuickFile copy is a standalone build. Close "
-                    "QuickFile, unpack the downloaded archive and replace the "
-                    "current QuickFile installation with the unpacked files. "
-                    "Start QuickFile again.",
-                ),
+            _stage_binary_package(
+                parent, package, result, runner, stager, saved
             )
             return
 
@@ -196,6 +190,49 @@ def _download_package(
         return downloader(result.tag, result.latest_version, destination)
 
     runner(download, on_success, on_error)
+
+
+def _stage_binary_package(parent, package, result, runner, stager, saved):
+    def on_success(staged):
+        QMessageBox.information(
+            parent,
+            translation_manager.translate("UpdateChecker", "Update prepared"),
+            translation_manager.translate(
+                "UpdateChecker",
+                "The update was unpacked and verified. Close QuickFile, "
+                "replace {install} with {payload} and start QuickFile again. "
+                "A backup of the current installation is at {backup}.",
+            ).format(
+                install=staged.install_root,
+                payload=staged.payload_root,
+                backup=staged.backup_root,
+            ),
+        )
+
+    def on_error(error):
+        QMessageBox.warning(
+            parent,
+            translation_manager.translate(
+                "UpdateChecker", "Update preparation failed"
+            ),
+            saved
+            + "\n\n"
+            + str(error)
+            + "\n\n"
+            + translation_manager.translate(
+                "UpdateChecker",
+                "This QuickFile copy is a standalone build. Close QuickFile, "
+                "unpack the downloaded archive and replace the current "
+                "QuickFile installation with the unpacked files. Start "
+                "QuickFile again.",
+            ),
+        )
+
+    runner(
+        lambda: stager(package.path, result.latest_version),
+        on_success,
+        on_error,
+    )
 
 
 def _install_package(parent, package, result, kind, runner, installer):

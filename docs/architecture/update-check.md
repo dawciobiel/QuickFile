@@ -7,13 +7,17 @@ bezpośrednio z okna komunikatu. Kopia zarządzana przez pip pobiera wheel
 `QuickFile-<wersja>-py3-none-any.whl`; build PyInstaller pobiera archiwum
 swojej platformy (`QuickFile-<wersja>-<system>-<machine>.tar.gz` albo `.zip`).
 Pobranie jest weryfikowane sumą SHA-256 z manifestu `SHA256SUMS`. W kopii
-zarządzanej przez pip aplikacja może następnie zainstalować wheel; build
-PyInstaller dostaje instrukcję ręcznej podmiany, a kopie źródłowe i Nix —
-instrukcję ręcznej instalacji wheelu.
+zarządzanej przez pip aplikacja może następnie zainstalować wheel. Build
+PyInstaller rozpakowuje zweryfikowane archiwum do ukrytego katalogu
+stagingowego obok bieżącej instalacji i tworzy jej kopię zapasową; podmiana
+plików i restart pozostają po stronie użytkownika do czasu wdrożenia
+następnego etapu. Kopie źródłowe i Nix dostają instrukcję ręcznej instalacji
+wheelu.
 
 Implementacja: `app/update_checker.py` (pobranie i porównanie wersji),
-`app/release_assets.py` (nazwy archiwów platform), `utils/update_check_dialog.py`
-(wynik w oknie komunikatu) oraz `ApplicationLogicHandler.check_for_updates`.
+`app/release_assets.py` (nazwy archiwów platform), `app/binary_update.py`
+(walidacja i staging archiwum), `utils/update_check_dialog.py` (wynik w oknie
+komunikatu) oraz `ApplicationLogicHandler.check_for_updates`.
 
 ## Przebieg
 
@@ -149,6 +153,45 @@ Wydania publikują wheel i archiwa binarne oraz manifest przez
 obejmuje **wszystkie** assety wydania (paczki wtyczek, indeksy, wheel i
 archiwa platform) i jest wysyłany jako ostatni.
 
+## Przygotowanie aktualizacji binarnej (staging)
+
+Po pobraniu archiwum build PyInstaller nie pokazuje już tylko instrukcji
+ręcznej. Aplikacja wywołuje `app.binary_update.stage_binary_update`, które
+przygotowuje aktualizację bez dotykania uruchomionych plików:
+
+1. Wyznaczany jest katalog bieżącej instalacji. Dla Linuksa i Windows jest to
+   katalog pliku wykonywalnego o nazwie `QuickFile`; dla macOS pełny bundle
+   `QuickFile.app` (`Contents/MacOS/QuickFile`). Zmieniona nazwa katalogu,
+   build `--onefile` i inne nietypowe kopie są odrzucane — użytkownik dostaje
+   instrukcję ręczną zamiast podmiany nie tego katalogu.
+2. Katalog stagingowy powstaje jako ukryty `.quickfile-update-<wersja>-*`
+   w katalogu nadrzędnym instalacji, czyli na tym samym systemie plików co
+   przyszła podmiana. Brak prawa zapisu kończy się czytelnym błędem.
+3. Archiwum jest walidowane przed rozpakowaniem: dokładnie jeden katalog
+   najwyższego poziomu (`QuickFile` albo `QuickFile.app`), dozwolone tylko
+   pliki, katalogi, dowiązania symboliczne i twarde, brak ścieżek
+   absolutnych, `..`, dysków Windows i backslashy. Dowiązanie musi wskazywać
+   wewnątrz swojego katalogu najwyższego poziomu; w ZIP dowiązania są
+   odrzucane. Limit to 50 000 wpisów i 2 GiB rozpakowanych danych.
+4. Pliki i katalogi są zapisywane przed dowiązaniami, więc żadne dowiązanie
+   nie może stać się katalogiem nadrzędnym dla późniejszego wpisu. Uprawnienia
+   (w tym bit wykonywalny) są przenoszone z archiwum.
+5. Sprawdzany jest oczekiwany plik wykonywalny: `QuickFile` na Linuksie,
+   `QuickFile.exe` na Windows i `QuickFile.app/Contents/MacOS/QuickFile` na
+   macOS. Na platformach POSIX musi mieć bit wykonywalny.
+6. Bieżąca instalacja jest kopiowana do `backup` w katalogu stagingowym z
+   zachowaniem dowiązań symbolicznych. Dzięki temu nieudana przyszła podmiana
+   będzie miała punkt powrotu. Kopia jest wykonywana w tle, więc okno nie
+   zamarza.
+
+Każdy błąd usuwa cały katalog stagingowy; bieżąca instalacja pozostaje
+nietknięta. Po sukcesie okno pokazuje ścieżki instalacji, rozpakowanego
+payloadu i kopii zapasowej oraz nadal prosi o ręczną podmianę po zamknięciu
+QuickFile. Automatyczne zastosowanie i restart to kolejny etap.
+
+Implementacja: `app/binary_update.py`; testy:
+`tests/unit/test_binary_update.py`.
+
 ## Instalowanie paczki
 
 Po pobraniu i weryfikacji paczki okno sprawdza, jak zarządzana jest działająca
@@ -159,10 +202,11 @@ kopia QuickFile (`app.update_installer.installation_kind`):
   `python -m pip install --upgrade --no-deps --no-index <wheel>`. Po sukcesie
   okno pokazuje numer wersji i prosi o ponowne uruchomienie QuickFile; nowa
   wersja zaczyna działać dopiero po restarcie.
-* **PyInstaller** (`INSTALL_FROZEN`) — pobierane jest archiwum platformy, a
-  okno pokazuje miejsce zapisania i instrukcję: zamknąć QuickFile, rozpakować
-  archiwum, zastąpić obecną instalację rozpakowanymi plikami i uruchomić
-  aplikację ponownie. Aplikacja nie rozpakowuje ani nie podmienia plików
+* **PyInstaller** (`INSTALL_FROZEN`) — pobierane jest archiwum platformy i
+  przygotowywany jest staging opisany wyżej. Okno pokazuje miejsce zapisania
+  archiwum, katalog rozpakowanego payloadu i kopię zapasową, a następnie
+  instrukcję: zamknąć QuickFile, zastąpić obecną instalację zawartością
+  payloadu i uruchomić aplikację ponownie. Aplikacja nie podmienia plików
   automatycznie, więc nie może przerwać własnej podmiany.
 * **źródła, Nix, nieznana instalacja** — pip nie jest uruchamiany. Okno
   pokazuje, gdzie zapisano wheel, i prosi o instalację ręczną.
@@ -178,10 +222,11 @@ Implementacja: `app/update_installer.py`; testy:
 ## Czego ta wersja nie robi
 
 * Nie instaluje automatycznie aktualizacji w kopiach spoza pip. W buildzie
-  PyInstaller pobiera archiwum platformy i pokazuje instrukcję ręcznej
-  podmiany; w kopiach źródłowych i Nix pokazuje miejsce zapisania wheelu.
-* Nie rozpakowuje archiwum, nie podmienia plików binarium i nie restartuje
-  aplikacji po aktualizacji.
+  PyInstaller pobiera archiwum platformy, przygotowuje staging i kopię
+  zapasową oraz pokazuje instrukcję ręcznej podmiany; w kopiach źródłowych
+  i Nix pokazuje miejsce zapisania wheelu.
+* Nie podmienia automatycznie plików binarium i nie restartuje aplikacji po
+  aktualizacji — staging jest przygotowaniem, nie zastosowaniem paczki.
 * Nie sprawdza niczego automatycznie przy starcie — jedynym wyzwalaczem jest
   jawne polecenie użytkownika.
 * Nie publikuje wersji beta jako binariów bez kodu źródłowego — kanał beta
@@ -190,7 +235,9 @@ Implementacja: `app/update_installer.py`; testy:
 
 Testy: `tests/unit/test_update_checker.py`,
 `tests/unit/test_update_installer.py`,
-`tests/unit/test_release_download.py` i
-`tests/unit/test_publish_plugin_packages.py`. Wszystkie połączenia sieciowe
-i wywołania pip są wstrzykiwane, więc testy nie łączą się z GitHubem ani nie
+`tests/unit/test_release_download.py`,
+`tests/unit/test_binary_update.py` i
+`tests/unit/test_publish_plugin_packages.py`. Wszystkie połączenia sieciowe,
+wywołania pip i operacje na archiwach są wstrzykiwane lub wykonywane na
+katalogach tymczasowych, więc testy nie łączą się z GitHubem ani nie
 modyfikują środowiska.
