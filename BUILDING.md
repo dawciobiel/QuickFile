@@ -92,16 +92,37 @@ If the build process fails, check the output for any `ModuleNotFoundError` or `F
 
 ## Release Archive
 
-The release workflow wraps the Linux build in
-`QuickFile-<version>-linux-<machine>.tar.gz`:
+The release workflow wraps every platform build in a deterministic archive:
+
+| Platform | Source | Asset |
+| --- | --- | --- |
+| Linux | `dist/QuickFile` | `QuickFile-<version>-linux-<machine>.tar.gz` |
+| Windows | `dist\QuickFile` | `QuickFile-<version>-windows-<machine>.zip` |
+| macOS | `dist/QuickFile.app` | `QuickFile-<version>-macos-<machine>.tar.gz` |
 
 ```sh
 python scripts/package_builder/archive_binary.py \
   --source dist/QuickFile \
   --output dist/release \
-  --version 0.21.90
+  --version 0.21.91
+
+# macOS app bundle
+python scripts/package_builder/archive_binary.py \
+  --source dist/QuickFile.app \
+  --output dist/release \
+  --version 0.21.91
 ```
 
-Unpacking the archive creates a `QuickFile/` directory with the executable and
-all bundled data. The archive is deterministic, keeps the executable bit and
-is published next to the wheel by `.github/workflows/plugin-release.yml`.
+Unpacking a Linux or Windows archive creates a `QuickFile/` directory with the
+executable and all bundled data. The macOS archive contains the complete
+`QuickFile.app` bundle. Archives are deterministic and keep the executable bit.
+
+The release workflow builds all three platforms, starts each binary with
+`scripts/package_builder/smoke_binary.py` and only then publishes the archives
+next to the wheel. The macOS build is not signed or notarized yet, so Gatekeeper
+may ask for confirmation on first launch.
+
+```sh
+python scripts/package_builder/smoke_binary.py \
+  --executable dist/QuickFile/QuickFile --timeout 25
+```

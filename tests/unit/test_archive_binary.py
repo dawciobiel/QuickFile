@@ -13,6 +13,7 @@ Specification: ``BUILDING.md``.
 import gzip
 import os
 import tarfile
+import zipfile
 from pathlib import Path
 
 import pytest
@@ -31,10 +32,43 @@ def make_build(root, name="QuickFile"):
     return root
 
 
+def make_windows_build(root):
+    root.mkdir(parents=True, exist_ok=True)
+    (root / "QuickFile.exe").write_bytes(b"MZ")
+    (root / "resources").mkdir()
+    (root / "resources" / "icons").mkdir()
+    (root / "resources" / "icons" / "cancel.svg").write_bytes(b"<svg/>")
+    return root
+
+
+def make_macos_build(root):
+    app = root / "QuickFile.app"
+    executable = app / "Contents" / "MacOS" / "QuickFile"
+    executable.parent.mkdir(parents=True)
+    executable.write_bytes(b"#!/bin/sh\nexit 0\n")
+    executable.chmod(0o755)
+    resources = app / "Contents" / "Resources"
+    resources.mkdir()
+    (resources / "cancel.svg").write_bytes(b"<svg/>")
+    return app
+
+
 def test_the_archive_name_contains_version_and_platform():
     assert archive_binary.archive_name(
         "0.21.90", system="Linux", machine="x86_64"
     ) == "QuickFile-0.21.90-linux-x86_64.tar.gz"
+
+
+def test_windows_uses_a_zip_archive():
+    assert archive_binary.archive_name(
+        "0.21.91", system="Windows", machine="AMD64"
+    ) == "QuickFile-0.21.91-windows-x86_64.zip"
+
+
+def test_macos_uses_a_tar_archive():
+    assert archive_binary.archive_name(
+        "0.21.91", system="Darwin", machine="arm64"
+    ) == "QuickFile-0.21.91-macos-aarch64.tar.gz"
 
 
 def test_common_machine_names_are_normalised():
@@ -98,6 +132,80 @@ def test_the_archive_is_deterministic(tmp_path):
         assert handle.read()
 
 
+def test_windows_archive_has_a_top_level_directory(tmp_path):
+    build = make_windows_build(tmp_path / "build")
+
+    archive = archive_binary.create_archive(
+        build,
+        tmp_path / "release",
+        version="0.21.91",
+        system="Windows",
+        machine="AMD64",
+    )
+
+    assert archive.name == "QuickFile-0.21.91-windows-x86_64.zip"
+    with zipfile.ZipFile(archive) as bundle:
+        names = sorted(bundle.namelist())
+    assert "QuickFile/" in names
+    assert "QuickFile/QuickFile.exe" in names
+    assert "QuickFile/resources/icons/cancel.svg" in names
+
+
+def test_windows_archive_is_deterministic(tmp_path):
+    build = make_windows_build(tmp_path / "build")
+
+    first = archive_binary.create_archive(
+        build,
+        tmp_path / "a",
+        version="0.21.91",
+        system="Windows",
+        machine="AMD64",
+    )
+    second = archive_binary.create_archive(
+        build,
+        tmp_path / "b",
+        version="0.21.91",
+        system="Windows",
+        machine="AMD64",
+    )
+
+    assert first.read_bytes() == second.read_bytes()
+
+
+def test_macos_archive_keeps_the_app_bundle_and_executable_bit(tmp_path):
+    app = make_macos_build(tmp_path / "dist")
+
+    archive = archive_binary.create_archive(
+        app,
+        tmp_path / "release",
+        version="0.21.91",
+        system="Darwin",
+        machine="arm64",
+    )
+
+    assert archive.name == "QuickFile-0.21.91-macos-aarch64.tar.gz"
+    with tarfile.open(archive) as tar:
+        names = sorted(tar.getnames())
+        member = tar.getmember("QuickFile.app/Contents/MacOS/QuickFile")
+    assert "QuickFile.app/Contents/Resources/cancel.svg" in names
+    assert member.mode & 0o111
+
+
+def test_macos_accepts_a_directory_containing_one_app(tmp_path):
+    make_macos_build(tmp_path / "dist")
+
+    archive = archive_binary.create_archive(
+        tmp_path / "dist",
+        tmp_path / "release",
+        version="0.21.91",
+        system="Darwin",
+        machine="arm64",
+    )
+
+    with tarfile.open(archive) as tar:
+        assert "QuickFile.app/Contents/MacOS/QuickFile" in tar.getnames()
+
+
 def test_a_missing_build_is_refused(tmp_path):
     with pytest.raises(archive_binary.ArchiveError, match="not found"):
         archive_binary.create_archive(
@@ -142,7 +250,7 @@ def test_main_prints_the_archive_path(tmp_path, capsys):
     assert os.path.basename(output) == "QuickFile-0.21.90-linux-x86_64.tar.gz"
 
 
-def test_the_release_workflow_publishes_the_linux_archive():
+def test_the_release_workflow_publishes_platform_archives():
     workflow_path = (
         Path(__file__).resolve().parents[2]
         / ".github"
@@ -153,6 +261,11 @@ def test_the_release_workflow_publishes_the_linux_archive():
 
     assert "scripts/package_builder/build_app.py" in workflow
     assert "scripts/package_builder/archive_binary.py" in workflow
+    assert "scripts/package_builder/smoke_binary.py" in workflow
     assert "--extra-asset dist/release/*.tar.gz" in workflow
-    assert "Verify the Linux binary starts" in workflow
-    assert "runs-on: ubuntu-22.04" in workflow
+    assert "--extra-asset dist/release/*.zip" in workflow
+    assert "Verify the binary starts" in workflow
+    assert "ubuntu-22.04" in workflow
+    assert "windows-latest" in workflow
+    assert "macos-latest" in workflow
+    assert "actions/download-artifact@v4" in workflow

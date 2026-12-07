@@ -113,9 +113,13 @@ python scripts/package_builder/archive_binary.py \
   --source dist/QuickFile --output dist/release
 ```
 
-Powstaje `QuickFile-<wersja>-linux-<arch>.tar.gz` z katalogiem `QuickFile/`,
-bitem wykonywalnym i deterministyczną zawartością. Workflow wydania buduje to
-archiwum automatycznie i publikuje je obok koła aplikacji.
+Linux i macOS dostają deterministyczne `.tar.gz` (Linux: katalog `QuickFile/`,
+macOS: pełny `QuickFile.app`), a Windows `.zip` z katalogiem `QuickFile/`.
+Archiwum zachowuje bit wykonywalny. Workflow wydania buduje wszystkie trzy
+platformy, uruchamia każdy binarny plik przez
+`scripts/package_builder/smoke_binary.py` i publikuje archiwa obok koła
+aplikacji. Build macOS nie jest jeszcze podpisywany ani notaryzowany, więc
+Gatekeeper może poprosić o potwierdzenie przy pierwszym uruchomieniu.
 
 Paczki pojedynczych wtyczek (format przyjmowany przez instalator) buduje:
 
