@@ -3,6 +3,7 @@
 # See LICENSE file for details.
 
 import logging
+import multiprocessing
 import os
 import sys
 
@@ -125,5 +126,17 @@ def main():
         sys.exit(1)
 
 
-if __name__ == "__main__":
+def run():
+    """Start QuickFile, enabling multiprocessing in frozen builds.
+
+    Without ``freeze_support`` a Windows or macOS PyInstaller build starts a
+    new copy of the application for every sandboxed plugin process. That copy
+    starts more plugin processes, so the binary appears to hang and fights
+    with itself over the plugin directory.
+    """
+    multiprocessing.freeze_support()
     main()
+
+
+if __name__ == "__main__":
+    run()

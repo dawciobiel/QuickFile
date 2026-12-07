@@ -689,6 +689,34 @@ def test_the_cli_accepts_extra_assets(tmp_path, capsys):
     assert "would upload SHA256SUMS" in capsys.readouterr().out
 
 
+def test_the_cli_accepts_multiple_extra_assets_per_flag(tmp_path, capsys):
+    make_package(tmp_path / "dist")
+    first = tmp_path / "QuickFile-1.0.0-py3-none-any.whl"
+    second = tmp_path / "QuickFile-1.0.0-linux-x86_64.tar.gz"
+    first.write_bytes(b"wheel")
+    second.write_bytes(b"archive")
+    gh = FakeGh()
+
+    exit_code = publisher.main(
+        [
+            "--tag",
+            "v1",
+            "--packages",
+            str(tmp_path / "dist"),
+            "--extra-asset",
+            str(first),
+            str(second),
+            "--dry-run",
+        ],
+        client=gh,
+    )
+
+    assert exit_code == 0
+    output = capsys.readouterr().out
+    assert first.name in output
+    assert second.name in output
+
+
 def test_theme_packages_get_their_own_index(tmp_path):
     package = make_package(tmp_path / "plugins")
     theme = make_package(

@@ -20,7 +20,18 @@ Python 3.12, PyQt6 and every runtime, test and packaging dependency.
 
 ## Installation
 
-Clone the repository and enter the Nix development shell:
+Prebuilt binaries are published on the
+[Releases](https://github.com/dawciobiel/QuickFile/releases) page:
+
+- Linux: `QuickFile-<version>-linux-<machine>.tar.gz`
+- Windows: `QuickFile-<version>-windows-<machine>.zip`
+- macOS: `QuickFile-<version>-macos-<machine>.tar.gz` (unsigned; Gatekeeper may
+  ask for confirmation)
+
+Unpack the archive and start `QuickFile` (or `QuickFile.exe` on Windows). The
+macOS archive contains the complete `QuickFile.app` bundle.
+
+For development, clone the repository and enter the Nix development shell:
 
 ```bash
 git clone https://github.com/dawciobiel/QuickFile.git

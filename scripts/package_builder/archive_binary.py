@@ -4,8 +4,9 @@
 
 """Wrap a PyInstaller build in a deterministic release archive.
 
-The archive keeps the executable bit and puts the whole build under a
-``QuickFile`` directory, so a downloaded release can be unpacked and started
+Linux and Windows builds are placed under a top-level ``QuickFile`` directory;
+the macOS build keeps its complete ``QuickFile.app`` bundle. Archives preserve
+the executable bit, so a downloaded release can be unpacked and started
 without a separate installation step.
 
 Specification: ``BUILDING.md``.
@@ -15,9 +16,12 @@ import argparse
 import gzip
 import os
 import platform
+import shutil
+import stat
 import sys
 import tarfile
 import tempfile
+import zipfile
 from pathlib import Path
 from typing import Iterator, List, Optional, Tuple
 
@@ -29,12 +33,15 @@ if _PROJECT_ROOT not in sys.path:
 
 from __version__ import __version__
 
-EXECUTABLE_NAME = "QuickFile"
 ARCHIVE_PREFIX = "QuickFile"
+LINUX_EXECUTABLE = "QuickFile"
+WINDOWS_EXECUTABLE = "QuickFile.exe"
+MACOS_EXECUTABLE = Path("Contents") / "MacOS" / "QuickFile"
 
 _SYSTEM_NAMES = {
     "darwin": "macos",
     "linux": "linux",
+    "win32": "windows",
     "windows": "windows",
 }
 _MACHINE_NAMES = {
@@ -70,7 +77,8 @@ def archive_name(
     """Return the release asset name for a binary build."""
     system = normalize_system(system or platform.system())
     machine = normalize_machine(machine or platform.machine())
-    return f"{ARCHIVE_PREFIX}-{version}-{system}-{machine}.tar.gz"
+    extension = ".zip" if system == "windows" else ".tar.gz"
+    return f"{ARCHIVE_PREFIX}-{version}-{system}-{machine}{extension}"
 
 
 def _iter_entries(root: Path) -> Iterator[Tuple[Path, str]]:
@@ -98,7 +106,37 @@ def _normalise(info: tarfile.TarInfo) -> tarfile.TarInfo:
     return info
 
 
-def _write_archive(source: Path, destination: Path) -> None:
+def _resolve_source(
+    source: Path, system: str
+) -> Tuple[Path, str, Path]:
+    """Return the directory to archive, its top-level name and executable."""
+    if not source.is_dir():
+        raise ArchiveError(f"Build directory not found: {source}")
+
+    if system == "windows":
+        executable = source / WINDOWS_EXECUTABLE
+        prefix = ARCHIVE_PREFIX
+    elif system == "macos":
+        if source.suffix != ".app":
+            applications = sorted(source.glob("*.app"))
+            if len(applications) != 1:
+                raise ArchiveError(
+                    "macOS archive source must be one .app bundle or a "
+                    f"directory containing exactly one: {source}"
+                )
+            source = applications[0]
+        executable = source / MACOS_EXECUTABLE
+        prefix = source.name
+    else:
+        executable = source / LINUX_EXECUTABLE
+        prefix = ARCHIVE_PREFIX
+
+    if not executable.is_file():
+        raise ArchiveError(f"Build executable not found: {executable}")
+    return source, prefix, executable
+
+
+def _write_tar(source: Path, destination: Path, prefix: str) -> None:
     with open(destination, "wb") as raw:
         with gzip.GzipFile(
             filename="",
@@ -112,14 +150,14 @@ def _write_archive(source: Path, destination: Path) -> None:
                 mode="w",
                 format=tarfile.PAX_FORMAT,
             ) as archive:
-                root_info = tarfile.TarInfo(ARCHIVE_PREFIX)
+                root_info = tarfile.TarInfo(prefix)
                 root_info.type = tarfile.DIRTYPE
                 root_info.mode = 0o755
                 archive.addfile(_normalise(root_info))
 
                 for path, relative in _iter_entries(source):
                     info = archive.gettarinfo(
-                        str(path), f"{ARCHIVE_PREFIX}/{relative}"
+                        str(path), f"{prefix}/{relative}"
                     )
                     if info is None:
                         continue
@@ -131,6 +169,48 @@ def _write_archive(source: Path, destination: Path) -> None:
                         archive.addfile(info)
 
 
+def _zip_info(name: str, mode: int, directory: bool) -> zipfile.ZipInfo:
+    info = zipfile.ZipInfo(
+        name + ("/" if directory and not name.endswith("/") else ""),
+        date_time=(1980, 1, 1, 0, 0, 0),
+    )
+    info.create_system = 3
+    info.compress_type = (
+        zipfile.ZIP_STORED if directory else zipfile.ZIP_DEFLATED
+    )
+    kind = stat.S_IFDIR if directory else stat.S_IFREG
+    info.external_attr = ((kind | mode) & 0xFFFF) << 16
+    if directory:
+        info.external_attr |= 0x10
+    return info
+
+
+def _write_zip(source: Path, destination: Path, prefix: str) -> None:
+    with zipfile.ZipFile(
+        destination,
+        "w",
+        compression=zipfile.ZIP_DEFLATED,
+        compresslevel=9,
+    ) as archive:
+        archive.writestr(_zip_info(prefix, 0o755, True), b"")
+        for path, relative in _iter_entries(source):
+            arcname = f"{prefix}/{relative}"
+            directory = path.is_dir() and not path.is_symlink()
+            mode = stat.S_IMODE(path.lstat().st_mode)
+            if directory:
+                archive.writestr(_zip_info(arcname, mode, True), b"")
+            elif path.is_symlink():
+                target = os.readlink(path)
+                info = _zip_info(arcname, mode or 0o777, False)
+                archive.writestr(info, target.encode("utf-8"))
+            else:
+                with open(path, "rb") as handle:
+                    with archive.open(
+                        _zip_info(arcname, mode, False), "w"
+                    ) as member:
+                        shutil.copyfileobj(handle, member)
+
+
 def create_archive(
     source,
     output,
@@ -139,15 +219,8 @@ def create_archive(
     machine: Optional[str] = None,
 ) -> Path:
     """Create a release archive for ``source`` and return its path."""
-    build = Path(source)
-    if not build.is_dir():
-        raise ArchiveError(f"Build directory not found: {build}")
-
-    executable = build / EXECUTABLE_NAME
-    if not executable.is_file():
-        raise ArchiveError(
-            f"Build executable not found: {executable}"
-        )
+    system = normalize_system(system or platform.system())
+    build, prefix, _executable = _resolve_source(Path(source), system)
 
     release_dir = Path(output)
     release_dir.mkdir(parents=True, exist_ok=True)
@@ -155,13 +228,17 @@ def create_archive(
     if destination.exists():
         destination.unlink()
 
+    suffix = ".zip" if system == "windows" else ".tar.gz"
     handle, temporary = tempfile.mkstemp(
-        prefix=".quickfile-archive-", suffix=".tar.gz", dir=release_dir
+        prefix=".quickfile-archive-", suffix=suffix, dir=release_dir
     )
     os.close(handle)
     temporary_path = Path(temporary)
     try:
-        _write_archive(build, temporary_path)
+        if system == "windows":
+            _write_zip(build, temporary_path, prefix)
+        else:
+            _write_tar(build, temporary_path, prefix)
         os.replace(temporary_path, destination)
     except BaseException:
         temporary_path.unlink(missing_ok=True)
@@ -183,7 +260,7 @@ def main(argv: Optional[List[str]] = None) -> int:
     parser.add_argument(
         "--output",
         required=True,
-        help="Directory for the .tar.gz release asset.",
+        help="Directory for the .tar.gz or .zip release asset.",
     )
     parser.add_argument(
         "--version", default=__version__, help="Version used in the name."
