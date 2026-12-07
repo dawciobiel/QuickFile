@@ -4,8 +4,9 @@
 
 """Wrap a PyInstaller build in a deterministic release archive.
 
-The archive keeps the executable bit and puts the whole build under a
-``QuickFile`` directory, so a downloaded release can be unpacked and started
+Linux and Windows builds are placed under a top-level ``QuickFile`` directory;
+the macOS build keeps its complete ``QuickFile.app`` bundle. Archives preserve
+the executable bit, so a downloaded release can be unpacked and started
 without a separate installation step.
 
 Specification: ``BUILDING.md``.
@@ -259,7 +260,7 @@ def main(argv: Optional[List[str]] = None) -> int:
     parser.add_argument(
         "--output",
         required=True,
-        help="Directory for the .tar.gz release asset.",
+        help="Directory for the .tar.gz or .zip release asset.",
     )
     parser.add_argument(
         "--version", default=__version__, help="Version used in the name."

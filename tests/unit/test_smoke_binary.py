@@ -8,7 +8,9 @@ The tests use tiny executable scripts instead of a real Qt build: they verify
 success detection, early exits and timeouts without starting PyQt.
 """
 
+import os
 import sys
+import time
 from pathlib import Path
 
 import pytest
@@ -108,3 +110,40 @@ def test_main_reports_failures(tmp_path, capsys):
 
 def test_reached_main_window_ignores_a_missing_log(tmp_path):
     assert smoke_binary.reached_main_window(Path(tmp_path) / "missing") is False
+
+
+@pytest.mark.skipif(
+    os.name == "nt", reason="POSIX process groups are used for cleanup"
+)
+def test_stopping_the_binary_also_stops_plugin_processes(tmp_path, monkeypatch):
+    pid_file = tmp_path / "plugin.pid"
+    monkeypatch.setenv("QUICKFILE_TEST_PID_FILE", str(pid_file))
+    path = executable(
+        tmp_path,
+        "\n".join(
+            [
+                "import os, subprocess, sys, time",
+                "child = subprocess.Popen(",
+                "    [sys.executable, '-c', 'import time; time.sleep(30)']",
+                ")",
+                "open(os.environ['QUICKFILE_TEST_PID_FILE'], 'w').write(",
+                "    str(child.pid)",
+                ")",
+                "time.sleep(30)",
+            ]
+        ),
+    )
+
+    with pytest.raises(smoke_binary.SmokeError, match="did not reach"):
+        smoke_binary.smoke(path, timeout=1.0)
+
+    pid = int(pid_file.read_text(encoding="utf-8"))
+    deadline = time.monotonic() + 5
+    while time.monotonic() < deadline:
+        try:
+            os.kill(pid, 0)
+        except ProcessLookupError:
+            break
+        time.sleep(0.1)
+    else:
+        pytest.fail("the plugin process survived the smoke test")

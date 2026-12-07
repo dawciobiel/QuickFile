@@ -14,6 +14,7 @@ Specification: ``BUILDING.md``.
 
 import argparse
 import os
+import signal
 import subprocess
 import sys
 import tempfile
@@ -23,6 +24,7 @@ from typing import List, Optional
 
 READY_MARKER = "Applied theme"
 STOP_TIMEOUT_SECONDS = 5.0
+DIAGNOSTIC_LIMIT = 4000
 
 
 class SmokeError(Exception):
@@ -40,21 +42,42 @@ def reached_main_window(log_path: Path) -> bool:
 
 
 def _stop(process: subprocess.Popen) -> None:
-    if process.poll() is not None:
-        return
-    process.terminate()
+    """Stop the binary and any sandboxed plugin processes it started."""
+    if process.poll() is None:
+        if os.name == "nt":
+            # ``terminate`` only kills the main process. Sandboxed plugins are
+            # separate processes, so remove the whole tree.
+            subprocess.run(
+                ["taskkill", "/F", "/T", "/PID", str(process.pid)],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                check=False,
+            )
+        else:
+            try:
+                os.killpg(process.pid, signal.SIGTERM)
+            except ProcessLookupError:
+                pass
+
     try:
         process.wait(timeout=STOP_TIMEOUT_SECONDS)
     except subprocess.TimeoutExpired:
-        process.kill()
+        if os.name == "nt":
+            process.kill()
+        else:
+            try:
+                os.killpg(process.pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
         process.wait(timeout=STOP_TIMEOUT_SECONDS)
 
 
 def _output(output_path: Path) -> str:
     try:
-        return output_path.read_text(encoding="utf-8", errors="replace")
+        text = output_path.read_text(encoding="utf-8", errors="replace")
     except OSError:
         return ""
+    return text[-DIAGNOSTIC_LIMIT:]
 
 
 def smoke(executable, timeout: float = 20.0) -> None:
@@ -82,6 +105,7 @@ def smoke(executable, timeout: float = 20.0) -> None:
                 env=environment,
                 stdout=output,
                 stderr=subprocess.STDOUT,
+                start_new_session=os.name != "nt",
             )
             try:
                 deadline = time.monotonic() + timeout

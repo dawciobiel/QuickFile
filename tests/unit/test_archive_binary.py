@@ -191,6 +191,30 @@ def test_macos_archive_keeps_the_app_bundle_and_executable_bit(tmp_path):
     assert member.mode & 0o111
 
 
+def test_macos_archive_keeps_symlinks(tmp_path):
+    app = make_macos_build(tmp_path / "dist")
+    target = app / "Contents" / "Frameworks" / "libdemo.1.dylib"
+    target.parent.mkdir()
+    target.write_bytes(b"binary")
+    link = app / "Contents" / "Frameworks" / "libdemo.dylib"
+    link.symlink_to("libdemo.1.dylib")
+
+    archive = archive_binary.create_archive(
+        app,
+        tmp_path / "release",
+        version="0.21.91",
+        system="Darwin",
+        machine="arm64",
+    )
+
+    with tarfile.open(archive) as tar:
+        member = tar.getmember(
+            "QuickFile.app/Contents/Frameworks/libdemo.dylib"
+        )
+    assert member.issym()
+    assert member.linkname == "libdemo.1.dylib"
+
+
 def test_macos_accepts_a_directory_containing_one_app(tmp_path):
     make_macos_build(tmp_path / "dist")
 
