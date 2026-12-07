@@ -18,6 +18,7 @@ from pathlib import Path
 
 import pytest
 
+from app import release_assets
 from scripts.package_builder import archive_binary
 
 
@@ -72,8 +73,8 @@ def test_macos_uses_a_tar_archive():
 
 
 def test_common_machine_names_are_normalised():
-    assert archive_binary.normalize_machine("AMD64") == "x86_64"
-    assert archive_binary.normalize_machine("arm64") == "aarch64"
+    assert release_assets.normalize_machine("AMD64") == "x86_64"
+    assert release_assets.normalize_machine("arm64") == "aarch64"
 
 
 def test_the_archive_has_a_top_level_directory(tmp_path):

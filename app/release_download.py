@@ -4,10 +4,11 @@
 
 """Download a release package and verify it against ``SHA256SUMS``.
 
-The checksum manifest is fetched first, the application wheel is selected from
-it, and the download is written to a temporary file in the destination
-directory. The file is renamed only after the SHA-256 matches, so an interrupted
-or corrupt transfer never leaves a file that looks usable.
+The checksum manifest is fetched first, one application asset is selected from
+it (the universal wheel or the archive for the current platform), and the
+download is written to a temporary file in the destination directory. The file
+is renamed only after the SHA-256 matches, so an interrupted or corrupt
+transfer never leaves a file that looks usable.
 
 Specification: ``docs/architecture/update-check.md``.
 """
@@ -18,8 +19,9 @@ import tempfile
 import urllib.parse
 import urllib.request
 from dataclasses import dataclass
-from typing import Callable, Mapping
+from typing import Callable, Mapping, Optional
 
+from app.release_assets import archive_name as binary_archive_name
 from app.release_manifest import (
     CHECKSUM_MANIFEST_NAME,
     parse_checksum_manifest,
@@ -55,6 +57,44 @@ def download_release_package(
     open_url: Callable = urllib.request.urlopen,
 ) -> DownloadedPackage:
     """Download the wheel for ``version`` and verify its SHA-256."""
+    return _download_selected(
+        tag,
+        destination,
+        url_base,
+        open_url,
+        lambda entries: application_asset_name(entries, version),
+    )
+
+
+def download_binary_package(
+    tag: str,
+    version: str,
+    destination: str,
+    url_base: str = DEFAULT_DOWNLOAD_BASE,
+    open_url: Callable = urllib.request.urlopen,
+    system: Optional[str] = None,
+    machine: Optional[str] = None,
+) -> DownloadedPackage:
+    """Download the platform archive for ``version`` and verify its SHA-256."""
+    return _download_selected(
+        tag,
+        destination,
+        url_base,
+        open_url,
+        lambda entries: application_archive_name(
+            entries, version, system=system, machine=machine
+        ),
+    )
+
+
+def _download_selected(
+    tag: str,
+    destination: str,
+    url_base: str,
+    open_url: Callable,
+    select_asset: Callable,
+) -> DownloadedPackage:
+    """Read the manifest, select one asset and save it after verification."""
     manifest_url = f"{url_base}/{tag}/{CHECKSUM_MANIFEST_NAME}"
     raw_manifest = _read_url(
         manifest_url,
@@ -77,7 +117,7 @@ def download_release_package(
             ).format(error=error)
         ) from error
 
-    asset_name = application_asset_name(entries, version)
+    asset_name = select_asset(entries)
     expected_digest = entries[asset_name]
     asset_url = f"{url_base}/{tag}/{urllib.parse.quote(asset_name)}"
 
@@ -170,6 +210,37 @@ def application_asset_name(entries: Mapping[str, str], version: str) -> str:
             translation_manager.translate(
                 "ReleaseDownload",
                 "More than one application package for version {version} in the checksum manifest.",
+            ).format(version=version)
+        )
+    return matches[0]
+
+
+def application_archive_name(
+    entries: Mapping[str, str],
+    version: str,
+    system: Optional[str] = None,
+    machine: Optional[str] = None,
+) -> str:
+    """Find the binary archive for ``version`` and the current platform."""
+    expected = binary_archive_name(
+        version, system=system, machine=machine
+    )
+    matches = sorted(
+        name for name in entries if name.lower() == expected.lower()
+    )
+
+    if not matches:
+        raise ReleaseDownloadError(
+            translation_manager.translate(
+                "ReleaseDownload",
+                "No application archive for version {version} in the checksum manifest.",
+            ).format(version=version)
+        )
+    if len(matches) > 1:
+        raise ReleaseDownloadError(
+            translation_manager.translate(
+                "ReleaseDownload",
+                "More than one application archive for version {version} in the checksum manifest.",
             ).format(version=version)
         )
     return matches[0]

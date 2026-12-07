@@ -16,7 +16,11 @@ import os
 from PyQt6.QtCore import QStandardPaths
 from PyQt6.QtWidgets import QFileDialog, QMessageBox
 
-from app.release_download import download_release_package
+from app.release_assets import archive_name as binary_archive_name
+from app.release_download import (
+    download_binary_package,
+    download_release_package,
+)
 from app.translation_manager import translation_manager
 from app.update_checker import (
     STATUS_UPDATE_AVAILABLE,
@@ -25,6 +29,7 @@ from app.update_checker import (
     result_message,
 )
 from app.update_installer import (
+    INSTALL_FROZEN,
     can_install,
     install_wheel,
     installation_kind,
@@ -39,9 +44,11 @@ def check_for_updates_interactive(
     runner=run_in_thread_pool,
     checker=check_for_updates,
     downloader=download_release_package,
+    binary_downloader=download_binary_package,
     installer=install_wheel,
     kind_detector=installation_kind,
     choose_path=None,
+    binary_asset=binary_archive_name,
 ):
     """Run ``checker`` in the background and report the outcome."""
     if choose_path is None:
@@ -66,7 +73,17 @@ def check_for_updates_interactive(
         if answer != QMessageBox.StandardButton.Yes:
             return
 
-        destination = choose_path(parent, result)
+        kind = kind_detector()
+        is_binary = kind == INSTALL_FROZEN
+        if is_binary:
+            asset_name = binary_asset(result.latest_version)
+        else:
+            asset_name = "QuickFile-{}-py3-none-any.whl".format(
+                result.latest_version
+            )
+        file_filter = _download_file_filter(asset_name)
+
+        destination = choose_path(parent, result, asset_name, file_filter)
         if not destination:
             return
 
@@ -74,10 +91,12 @@ def check_for_updates_interactive(
             parent,
             result,
             destination,
+            kind=kind,
+            is_binary=is_binary,
             runner=runner,
             downloader=downloader,
+            binary_downloader=binary_downloader,
             installer=installer,
-            kind_detector=kind_detector,
         )
 
     def on_error(error):
@@ -95,7 +114,15 @@ def check_for_updates_interactive(
 
 
 def _download_package(
-    parent, result, destination, runner, downloader, installer, kind_detector
+    parent,
+    result,
+    destination,
+    kind,
+    is_binary,
+    runner,
+    downloader,
+    binary_downloader,
+    installer,
 ):
     def on_success(package):
         saved = translation_manager.translate(
@@ -107,7 +134,22 @@ def _download_package(
             "UpdateChecker", "Package downloaded"
         )
 
-        kind = kind_detector()
+        if is_binary:
+            QMessageBox.information(
+                parent,
+                title,
+                saved
+                + "\n\n"
+                + translation_manager.translate(
+                    "UpdateChecker",
+                    "This QuickFile copy is a standalone build. Close "
+                    "QuickFile, unpack the downloaded archive and replace the "
+                    "current QuickFile installation with the unpacked files. "
+                    "Start QuickFile again.",
+                ),
+            )
+            return
+
         if not can_install(kind):
             QMessageBox.information(
                 parent,
@@ -146,13 +188,14 @@ def _download_package(
             str(error),
         )
 
-    runner(
-        lambda: downloader(
-            result.tag, result.latest_version, destination
-        ),
-        on_success,
-        on_error,
-    )
+    def download():
+        if is_binary:
+            return binary_downloader(
+                result.tag, result.latest_version, destination
+            )
+        return downloader(result.tag, result.latest_version, destination)
+
+    runner(download, on_success, on_error)
 
 
 def _install_package(parent, package, result, kind, runner, installer):
@@ -185,7 +228,23 @@ def _install_package(parent, package, result, kind, runner, installer):
     )
 
 
-def _choose_download_path(parent, result):
+def _download_file_filter(asset_name):
+    """Return the save-dialog filter for the selected release asset."""
+    lowered = asset_name.lower()
+    if lowered.endswith(".zip"):
+        return translation_manager.translate(
+            "UpdateChecker", "QuickFile archive (*.zip)"
+        )
+    if lowered.endswith(".whl"):
+        return translation_manager.translate(
+            "UpdateChecker", "Python wheel (*.whl)"
+        )
+    return translation_manager.translate(
+        "UpdateChecker", "QuickFile archive (*.tar.gz)"
+    )
+
+
+def _choose_download_path(parent, result, asset_name, file_filter):
     location = QStandardPaths.writableLocation(
         QStandardPaths.StandardLocation.DownloadLocation
     )
@@ -193,14 +252,11 @@ def _choose_download_path(parent, result):
         location = QStandardPaths.writableLocation(
             QStandardPaths.StandardLocation.HomeLocation
         )
-    suggested = os.path.join(
-        location,
-        "QuickFile-{}-py3-none-any.whl".format(result.latest_version),
-    )
+    suggested = os.path.join(location, asset_name)
     path, _ = QFileDialog.getSaveFileName(
         parent,
         translation_manager.translate("UpdateChecker", "Save release package"),
         suggested,
-        translation_manager.translate("UpdateChecker", "Python wheel (*.whl)"),
+        file_filter,
     )
     return path
