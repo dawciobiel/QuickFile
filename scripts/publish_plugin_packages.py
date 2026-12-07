@@ -541,10 +541,14 @@ def main(argv: Optional[List[str]] = None, client: Optional[object] = None) -> i
     )
     parser.add_argument(
         "--extra-asset",
-        action="append",
+        action="extend",
+        nargs="+",
         default=[],
         metavar="PATH",
-        help="Additional release asset, for example the application wheel.",
+        help=(
+            "Additional release assets, for example the application wheel "
+            "and binary archives."
+        ),
     )
     arguments = parser.parse_args(argv)
 
