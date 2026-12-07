@@ -28,6 +28,7 @@ from app.update_checker import (
     result_message,
 )
 from app.update_installer import (
+    INSTALL_FROZEN,
     INSTALL_NIX,
     INSTALL_PIP,
     InstallResult,
@@ -389,7 +390,7 @@ def test_the_interactive_check_can_download_the_package(monkeypatch, tmp_path):
         checker=lambda version, **kwargs: update_result(),
         downloader=downloader,
         kind_detector=lambda: INSTALL_NIX,
-        choose_path=lambda parent, result: destination,
+        choose_path=lambda parent, result, asset_name, file_filter: destination,
     )
 
     assert calls == [("v0.21.75", "0.21.75", destination)]
@@ -397,6 +398,64 @@ def test_the_interactive_check_can_download_the_package(monkeypatch, tmp_path):
     assert shown[0][0] == "Package downloaded"
     assert destination in shown[0][1]
     assert "Install the package manually" in shown[0][1]
+
+
+def test_a_frozen_copy_downloads_the_platform_archive(monkeypatch, tmp_path):
+    shown = []
+    calls = []
+    monkeypatch.setattr(
+        update_check_dialog.QMessageBox,
+        "question",
+        lambda *args: update_check_dialog.QMessageBox.StandardButton.Yes,
+    )
+    monkeypatch.setattr(
+        update_check_dialog.QMessageBox,
+        "information",
+        lambda parent, title, message: shown.append((title, message)),
+    )
+
+    archive_name = "QuickFile-0.21.75-linux-x86_64.tar.gz"
+
+    def binary_downloader(tag, version, destination):
+        calls.append((tag, version, destination))
+        return DownloadedPackage(
+            path=destination,
+            asset_name=archive_name,
+            size=10,
+            sha256="a" * 64,
+        )
+
+    def wheel_downloader(*args):
+        raise AssertionError("a frozen copy must not download the wheel")
+
+    seen = {}
+
+    def choose_path(parent, result, asset_name, file_filter):
+        seen["asset_name"] = asset_name
+        seen["file_filter"] = file_filter
+        return str(tmp_path / asset_name)
+
+    update_check_dialog.check_for_updates_interactive(
+        parent=None,
+        current_version="0.21.73",
+        runner=synchronous_runner,
+        checker=lambda version, **kwargs: update_result(),
+        downloader=wheel_downloader,
+        binary_downloader=binary_downloader,
+        kind_detector=lambda: INSTALL_FROZEN,
+        choose_path=choose_path,
+        binary_asset=lambda version: archive_name,
+    )
+
+    destination = str(tmp_path / archive_name)
+    assert calls == [("v0.21.75", "0.21.75", destination)]
+    assert seen["asset_name"] == archive_name
+    assert "*.tar.gz" in seen["file_filter"]
+    assert shown
+    assert shown[0][0] == "Package downloaded"
+    assert destination in shown[0][1]
+    assert "standalone build" in shown[0][1]
+    assert "replace the current QuickFile installation" in shown[0][1]
 
 
 def test_a_pip_copy_offers_to_install_the_downloaded_package(
@@ -436,7 +495,7 @@ def test_a_pip_copy_offers_to_install_the_downloaded_package(
         downloader=downloader,
         installer=installer,
         kind_detector=lambda: INSTALL_PIP,
-        choose_path=lambda parent, result: destination,
+        choose_path=lambda parent, result, asset_name, file_filter: destination,
     )
 
     assert calls == [(destination, "0.21.75", INSTALL_PIP)]
@@ -478,7 +537,7 @@ def test_declining_the_installation_does_nothing(monkeypatch, tmp_path):
         downloader=downloader,
         installer=lambda *args, **kwargs: calls.append((args, kwargs)),
         kind_detector=lambda: INSTALL_PIP,
-        choose_path=lambda parent, result: str(tmp_path / "QuickFile.whl"),
+        choose_path=lambda parent, result, asset_name, file_filter: str(tmp_path / "QuickFile.whl"),
     )
 
     assert calls == []
@@ -516,7 +575,7 @@ def test_a_failed_installation_is_reported(monkeypatch, tmp_path):
         downloader=downloader,
         installer=installer,
         kind_detector=lambda: INSTALL_PIP,
-        choose_path=lambda parent, result: str(tmp_path / "QuickFile.whl"),
+        choose_path=lambda parent, result, asset_name, file_filter: str(tmp_path / "QuickFile.whl"),
     )
 
     assert shown
@@ -538,7 +597,7 @@ def test_declining_the_download_does_nothing(monkeypatch):
         runner=synchronous_runner,
         checker=lambda version, **kwargs: update_result(),
         downloader=lambda *args: calls.append(args),
-        choose_path=lambda parent, result: "/tmp/never.whl",
+        choose_path=lambda parent, result, asset_name, file_filter: "/tmp/never.whl",
     )
 
     assert calls == []
@@ -566,7 +625,7 @@ def test_a_failed_download_is_reported(monkeypatch):
         runner=synchronous_runner,
         checker=lambda version, **kwargs: update_result(),
         downloader=downloader,
-        choose_path=lambda parent, result: "/tmp/package.whl",
+        choose_path=lambda parent, result, asset_name, file_filter: "/tmp/package.whl",
     )
 
     assert shown

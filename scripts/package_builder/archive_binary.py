@@ -32,53 +32,20 @@ if _PROJECT_ROOT not in sys.path:
     sys.path.insert(0, _PROJECT_ROOT)
 
 from __version__ import __version__
+from app.release_assets import (
+    ARCHIVE_PREFIX,
+    archive_name,
+    normalize_system,
+)
 
-ARCHIVE_PREFIX = "QuickFile"
 LINUX_EXECUTABLE = "QuickFile"
 WINDOWS_EXECUTABLE = "QuickFile.exe"
 MACOS_EXECUTABLE = Path("Contents") / "MacOS" / "QuickFile"
-
-_SYSTEM_NAMES = {
-    "darwin": "macos",
-    "linux": "linux",
-    "win32": "windows",
-    "windows": "windows",
-}
-_MACHINE_NAMES = {
-    "amd64": "x86_64",
-    "arm64": "aarch64",
-    "i686": "i686",
-    "x64": "x86_64",
-    "x86_64": "x86_64",
-    "aarch64": "aarch64",
-}
 
 
 class ArchiveError(Exception):
     """Raised when a build cannot be archived."""
 
-
-def normalize_system(system: str) -> str:
-    """Return a short, stable platform name for file names."""
-    return _SYSTEM_NAMES.get(system.strip().lower(), system.strip().lower())
-
-
-def normalize_machine(machine: str) -> str:
-    """Return a normalised CPU name for file names."""
-    value = machine.strip().lower()
-    return _MACHINE_NAMES.get(value, value)
-
-
-def archive_name(
-    version: str,
-    system: Optional[str] = None,
-    machine: Optional[str] = None,
-) -> str:
-    """Return the release asset name for a binary build."""
-    system = normalize_system(system or platform.system())
-    machine = normalize_machine(machine or platform.machine())
-    extension = ".zip" if system == "windows" else ".tar.gz"
-    return f"{ARCHIVE_PREFIX}-{version}-{system}-{machine}{extension}"
 
 
 def _iter_entries(root: Path) -> Iterator[Tuple[Path, str]]:

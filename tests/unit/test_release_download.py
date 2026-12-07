@@ -18,7 +18,9 @@ import pytest
 from app import release_download
 from app.release_download import (
     ReleaseDownloadError,
+    application_archive_name,
     application_asset_name,
+    download_binary_package,
     download_release_package,
     parse_checksum_manifest,
 )
@@ -246,3 +248,103 @@ def test_the_wheel_version_must_match_exactly():
 
     with pytest.raises(ReleaseDownloadError, match="No application package"):
         application_asset_name(entries, VERSION)
+
+
+ARCHIVE_LINUX = "QuickFile-0.21.75-linux-x86_64.tar.gz"
+ARCHIVE_WINDOWS = "QuickFile-0.21.75-windows-x86_64.zip"
+ARCHIVE_MACOS = "QuickFile-0.21.75-macos-aarch64.tar.gz"
+
+
+def test_the_binary_archive_is_selected_for_each_platform():
+    entries = {
+        ARCHIVE_LINUX: "a" * 64,
+        ARCHIVE_WINDOWS: "b" * 64,
+        ARCHIVE_MACOS: "c" * 64,
+    }
+
+    assert (
+        application_archive_name(
+            entries, VERSION, system="Linux", machine="x86_64"
+        )
+        == ARCHIVE_LINUX
+    )
+    assert (
+        application_archive_name(
+            entries, VERSION, system="Windows", machine="AMD64"
+        )
+        == ARCHIVE_WINDOWS
+    )
+    assert (
+        application_archive_name(
+            entries, VERSION, system="Darwin", machine="arm64"
+        )
+        == ARCHIVE_MACOS
+    )
+
+
+def test_a_missing_binary_archive_for_the_platform_is_an_error():
+    entries = {ARCHIVE_LINUX: "a" * 64}
+
+    with pytest.raises(ReleaseDownloadError, match="No application archive"):
+        application_archive_name(
+            entries, VERSION, system="Windows", machine="AMD64"
+        )
+
+
+def test_a_binary_archive_is_downloaded_and_verified(tmp_path):
+    payload = b"archive content"
+    digest = hashlib.sha256(payload).hexdigest()
+    destination = tmp_path / ARCHIVE_LINUX
+    opener = FakeOpener(
+        {
+            f"{BASE}/{TAG}/SHA256SUMS": manifest(
+                f"{digest}  {ARCHIVE_LINUX}"
+            ),
+            f"{BASE}/{TAG}/{ARCHIVE_LINUX}": payload,
+        }
+    )
+
+    result = download_binary_package(
+        TAG,
+        VERSION,
+        str(destination),
+        system="Linux",
+        machine="x86_64",
+        url_base=BASE,
+        open_url=opener,
+    )
+
+    assert destination.read_bytes() == payload
+    assert result.path == str(destination)
+    assert result.asset_name == ARCHIVE_LINUX
+    assert result.size == len(payload)
+    assert result.sha256 == digest
+
+
+def test_a_binary_archive_checksum_mismatch_removes_the_partial_file(
+    tmp_path,
+):
+    destination = tmp_path / ARCHIVE_LINUX
+    opener = FakeOpener(
+        {
+            f"{BASE}/{TAG}/SHA256SUMS": manifest(
+                f"{'0' * 64}  {ARCHIVE_LINUX}"
+            ),
+            f"{BASE}/{TAG}/{ARCHIVE_LINUX}": b"archive content",
+        }
+    )
+
+    with pytest.raises(ReleaseDownloadError, match="Checksum mismatch"):
+        download_binary_package(
+            TAG,
+            VERSION,
+            str(destination),
+            system="Linux",
+            machine="x86_64",
+            url_base=BASE,
+            open_url=opener,
+        )
+
+    assert not destination.exists()
+    assert list(tmp_path.iterdir()) == []
+

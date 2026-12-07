@@ -3,14 +3,17 @@
 Akcja **Pomoc → Sprawdź aktualizacje** (`help.check_updates`) porównuje
 uruchomioną wersję QuickFile z najnowszym oficjalnym wydaniem na GitHubie.
 Gdy dostępna jest nowsza wersja, użytkownik może pobrać paczkę wydania
-(`QuickFile-<wersja>-py3-none-any.whl`) bezpośrednio z okna komunikatu.
+bezpośrednio z okna komunikatu. Kopia zarządzana przez pip pobiera wheel
+`QuickFile-<wersja>-py3-none-any.whl`; build PyInstaller pobiera archiwum
+swojej platformy (`QuickFile-<wersja>-<system>-<machine>.tar.gz` albo `.zip`).
 Pobranie jest weryfikowane sumą SHA-256 z manifestu `SHA256SUMS`. W kopii
-zarządzanej przez pip aplikacja może następnie zainstalować tę paczkę; kopie
-źródłowe, Nix i PyInstaller wymagają instalacji ręcznej.
+zarządzanej przez pip aplikacja może następnie zainstalować wheel; build
+PyInstaller dostaje instrukcję ręcznej podmiany, a kopie źródłowe i Nix —
+instrukcję ręcznej instalacji wheelu.
 
 Implementacja: `app/update_checker.py` (pobranie i porównanie wersji),
-`utils/update_check_dialog.py` (wynik w oknie komunikatu) oraz
-`ApplicationLogicHandler.check_for_updates`.
+`app/release_assets.py` (nazwy archiwów platform), `utils/update_check_dialog.py`
+(wynik w oknie komunikatu) oraz `ApplicationLogicHandler.check_for_updates`.
 
 ## Przebieg
 
@@ -119,9 +122,17 @@ miejsca zapisu pobieranie odbywa się w tle:
    Manifest ma format `sha256sum`: 64 znaki małej litery hasha, odstęp
    (opcjonalnie `*`) i **sama nazwa pliku** bez ścieżki. Puste linie są
    pomijane; duplikat nazwy, niepoprawny hash albo ścieżka przerywają pracę.
-2. W manifeście szukana jest dokładnie jedna paczka
-   `quickfile-<wersja>-*.whl` (porównanie bez względu na wielkość liter).
-   Brak paczki albo kilka pasujących paczek to błąd — aplikacja nie zgaduje.
+2. Na podstawie rodzaju instalacji wybierana jest dokładnie jedna paczka:
+   * **pip, źródła, Nix** — wheel `quickfile-<wersja>-*.whl` (porównanie bez
+     względu na wielkość liter). Brak paczki albo kilka pasujących paczek to
+     błąd — aplikacja nie zgaduje.
+   * **PyInstaller** — archiwum platformy
+     `QuickFile-<wersja>-<system>-<machine>.tar.gz` lub `.zip`. Nazwa jest
+     wyliczana przez `app.release_assets.archive_name` z tych samych reguł co
+     builder archiwów: `Darwin` → `macos`, `Windows` → `windows`,
+     `AMD64`/`x64` → `x86_64`, `arm64` → `aarch64`. W manifeście musi być
+     dokładnie ta nazwa (porównanie bez względu na wielkość liter); brak
+     archiwum dla bieżącej platformy kończy się czytelnym błędem.
 3. Plik jest zapisywany do pliku tymczasowego w katalogu docelowym. SHA-256
    jest liczony w trakcie transmisji razem z rozmiarem (limit 512 MiB).
 4. Po zgodności hasha plik tymczasowy jest atomowo przenoszony na wybraną
@@ -133,10 +144,10 @@ jest zgodna z manifestem. Manifest i paczka pochodzą z tego samego wydania
 GitHub; mechanizm wykrywa uszkodzenie transmisji i podmianę pliku, ale nie
 zastępuje podpisów kryptograficznych.
 
-Wydania publikują paczkę i manifest przez
-`scripts/publish_plugin_packages.py --extra-asset dist/app/*.whl`. Manifest
-`SHA256SUMS` obejmuje **wszystkie** assety wydania (paczki wtyczek,
-`plugin-index.json` i wheel aplikacji) i jest wysyłany jako ostatni.
+Wydania publikują wheel i archiwa binarne oraz manifest przez
+`scripts/publish_plugin_packages.py --extra-asset`. Manifest `SHA256SUMS`
+obejmuje **wszystkie** assety wydania (paczki wtyczek, indeksy, wheel i
+archiwa platform) i jest wysyłany jako ostatni.
 
 ## Instalowanie paczki
 
@@ -148,8 +159,13 @@ kopia QuickFile (`app.update_installer.installation_kind`):
   `python -m pip install --upgrade --no-deps --no-index <wheel>`. Po sukcesie
   okno pokazuje numer wersji i prosi o ponowne uruchomienie QuickFile; nowa
   wersja zaczyna działać dopiero po restarcie.
-* **źródła, Nix, PyInstaller, nieznana instalacja** — pip nie jest uruchamiany.
-  Okno pokazuje, gdzie zapisano paczkę, i prosi o instalację ręczną.
+* **PyInstaller** (`INSTALL_FROZEN`) — pobierane jest archiwum platformy, a
+  okno pokazuje miejsce zapisania i instrukcję: zamknąć QuickFile, rozpakować
+  archiwum, zastąpić obecną instalację rozpakowanymi plikami i uruchomić
+  aplikację ponownie. Aplikacja nie rozpakowuje ani nie podmienia plików
+  automatycznie, więc nie może przerwać własnej podmiany.
+* **źródła, Nix, nieznana instalacja** — pip nie jest uruchamiany. Okno
+  pokazuje, gdzie zapisano wheel, i prosi o instalację ręczną.
 
 `pip install` dostaje wyłącznie plik, którego SHA-256 został wcześniej
 potwierdzony. Opcje `--no-index` i `--no-deps` nie pozwalają pobrać niczego
@@ -161,13 +177,15 @@ Implementacja: `app/update_installer.py`; testy:
 
 ## Czego ta wersja nie robi
 
-* Nie instaluje aktualizacji w kopiach spoza pip (źródła, Nix, PyInstaller) —
-  pokazuje tylko miejsce zapisania paczki.
-* Nie restartuje aplikacji po instalacji.
+* Nie instaluje automatycznie aktualizacji w kopiach spoza pip. W buildzie
+  PyInstaller pobiera archiwum platformy i pokazuje instrukcję ręcznej
+  podmiany; w kopiach źródłowych i Nix pokazuje miejsce zapisania wheelu.
+* Nie rozpakowuje archiwum, nie podmienia plików binarium i nie restartuje
+  aplikacji po aktualizacji.
 * Nie sprawdza niczego automatycznie przy starcie — jedynym wyzwalaczem jest
   jawne polecenie użytkownika.
 * Nie publikuje wersji beta jako binariów bez kodu źródłowego — kanał beta
-  korzysta z tych samych wheeli co wersja stabilna.
+  korzysta z tych samych wheeli i archiwów co wersja stabilna.
 * Nie podpisuje manifestu kluczem GPG.
 
 Testy: `tests/unit/test_update_checker.py`,
