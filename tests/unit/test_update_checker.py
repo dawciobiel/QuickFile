@@ -402,15 +402,59 @@ def test_the_interactive_check_can_download_the_package(monkeypatch, tmp_path):
     assert "Install the package manually" in shown[0][1]
 
 
-def test_a_frozen_copy_downloads_the_platform_archive(monkeypatch, tmp_path):
+def frozen_update_args(tmp_path, archive_name, stager, **overrides):
+    def binary_downloader(tag, version, destination):
+        return DownloadedPackage(
+            path=destination,
+            asset_name=archive_name,
+            size=10,
+            sha256="a" * 64,
+        )
+
+    arguments = {
+        "parent": None,
+        "current_version": "0.21.73",
+        "runner": synchronous_runner,
+        "checker": lambda version, **kwargs: update_result(),
+        "binary_downloader": binary_downloader,
+        "kind_detector": lambda: INSTALL_FROZEN,
+        "choose_path": lambda parent, result, asset_name, file_filter: str(
+            tmp_path / asset_name
+        ),
+        "binary_asset": lambda version: archive_name,
+        "stager": stager,
+    }
+    arguments.update(overrides)
+    return arguments
+
+
+def fake_staged_update(tmp_path, path, version):
+    staging_root = tmp_path / ".quickfile-update-test"
+    return StagedBinaryUpdate(
+        version=version,
+        archive_path=Path(path),
+        install_root=tmp_path / "QuickFile",
+        staging_root=staging_root,
+        payload_root=staging_root / "payload" / "QuickFile",
+        backup_root=staging_root / "backup",
+    )
+
+
+def test_a_frozen_copy_stages_the_update_and_offers_a_restart(
+    monkeypatch, tmp_path
+):
     shown = []
+    questions = []
     calls = []
     staged_calls = []
-    monkeypatch.setattr(
-        update_check_dialog.QMessageBox,
-        "question",
-        lambda *args: update_check_dialog.QMessageBox.StandardButton.Yes,
-    )
+    applied = []
+    closed = []
+
+    def question(parent, title, message, *args, **kwargs):
+        questions.append((title, message))
+        return update_check_dialog.QMessageBox.StandardButton.Yes
+
+    monkeypatch.setattr(update_check_dialog.QMessageBox, "question", question)
     monkeypatch.setattr(
         update_check_dialog.QMessageBox,
         "information",
@@ -430,15 +474,7 @@ def test_a_frozen_copy_downloads_the_platform_archive(monkeypatch, tmp_path):
 
     def stager(path, version):
         staged_calls.append((path, version))
-        staging_root = tmp_path / ".quickfile-update-test"
-        return StagedBinaryUpdate(
-            version=version,
-            archive_path=Path(path),
-            install_root=tmp_path / "QuickFile",
-            staging_root=staging_root,
-            payload_root=staging_root / "payload" / "QuickFile",
-            backup_root=staging_root / "backup",
-        )
+        return fake_staged_update(tmp_path, path, version)
 
     def wheel_downloader(*args):
         raise AssertionError("a frozen copy must not download the wheel")
@@ -451,16 +487,16 @@ def test_a_frozen_copy_downloads_the_platform_archive(monkeypatch, tmp_path):
         return str(tmp_path / asset_name)
 
     update_check_dialog.check_for_updates_interactive(
-        parent=None,
-        current_version="0.21.73",
-        runner=synchronous_runner,
-        checker=lambda version, **kwargs: update_result(),
         downloader=wheel_downloader,
-        binary_downloader=binary_downloader,
-        kind_detector=lambda: INSTALL_FROZEN,
-        choose_path=choose_path,
-        binary_asset=lambda version: archive_name,
-        stager=stager,
+        apply_update=applied.append,
+        close_application=closed.append,
+        **frozen_update_args(
+            tmp_path,
+            archive_name,
+            stager,
+            binary_downloader=binary_downloader,
+            choose_path=choose_path,
+        ),
     )
 
     destination = str(tmp_path / archive_name)
@@ -468,10 +504,101 @@ def test_a_frozen_copy_downloads_the_platform_archive(monkeypatch, tmp_path):
     assert staged_calls == [(destination, "0.21.75")]
     assert seen["asset_name"] == archive_name
     assert "*.tar.gz" in seen["file_filter"]
-    assert shown
+    assert shown == []
+    assert questions[-1][0] == "Update prepared"
+    assert str(tmp_path / "QuickFile") in questions[-1][1]
+    assert str(tmp_path / ".quickfile-update-test" / "backup") in questions[-1][1]
+    assert "Restart QuickFile now" in questions[-1][1]
+    assert len(applied) == 1
+    assert applied[0].staging_root == tmp_path / ".quickfile-update-test"
+    assert closed == [None]
+
+
+def test_declining_the_restart_keeps_the_manual_instructions(
+    monkeypatch, tmp_path
+):
+    shown = []
+    applied = []
+    closed = []
+
+    def question(parent, title, message, *args, **kwargs):
+        if title == "Update prepared":
+            return update_check_dialog.QMessageBox.StandardButton.No
+        return update_check_dialog.QMessageBox.StandardButton.Yes
+
+    monkeypatch.setattr(update_check_dialog.QMessageBox, "question", question)
+    monkeypatch.setattr(
+        update_check_dialog.QMessageBox,
+        "information",
+        lambda parent, title, message: shown.append((title, message)),
+    )
+
+    archive_name = "QuickFile-0.21.75-linux-x86_64.tar.gz"
+
+    update_check_dialog.check_for_updates_interactive(
+        apply_update=applied.append,
+        close_application=closed.append,
+        **frozen_update_args(
+            tmp_path,
+            archive_name,
+            lambda path, version: fake_staged_update(tmp_path, path, version),
+        ),
+    )
+
+    assert applied == []
+    assert closed == []
     assert shown[0][0] == "Update prepared"
-    assert str(tmp_path / "QuickFile") in shown[0][1]
-    assert str(tmp_path / ".quickfile-update-test" / "backup") in shown[0][1]
+    assert str(tmp_path / ".quickfile-update-test" / "payload" / "QuickFile") in (
+        shown[0][1]
+    )
+    assert "replace" in shown[0][1]
+
+
+def test_a_failed_restart_schedule_shows_the_manual_instructions(
+    monkeypatch, tmp_path
+):
+    shown = []
+    warnings = []
+    closed = []
+
+    monkeypatch.setattr(
+        update_check_dialog.QMessageBox,
+        "question",
+        lambda *args, **kwargs: update_check_dialog.QMessageBox.StandardButton.Yes,
+    )
+    monkeypatch.setattr(
+        update_check_dialog.QMessageBox,
+        "information",
+        lambda parent, title, message: shown.append((title, message)),
+    )
+    monkeypatch.setattr(
+        update_check_dialog.QMessageBox,
+        "warning",
+        lambda parent, title, message: warnings.append((title, message)),
+    )
+
+    def fail(*args):
+        raise BinaryUpdateError("cannot launch helper")
+
+    archive_name = "QuickFile-0.21.75-linux-x86_64.tar.gz"
+
+    update_check_dialog.check_for_updates_interactive(
+        apply_update=fail,
+        close_application=closed.append,
+        **frozen_update_args(
+            tmp_path,
+            archive_name,
+            lambda path, version: fake_staged_update(tmp_path, path, version),
+        ),
+    )
+
+    assert shown == []
+    assert closed == []
+    assert warnings[0][0] == "Update restart failed"
+    assert "cannot launch helper" in warnings[0][1]
+    assert str(tmp_path / ".quickfile-update-test" / "payload" / "QuickFile") in (
+        warnings[0][1]
+    )
 
 
 def test_a_failed_binary_staging_shows_the_manual_instructions(

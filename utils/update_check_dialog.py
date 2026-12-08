@@ -14,9 +14,9 @@ network or pip.
 import os
 
 from PyQt6.QtCore import QStandardPaths
-from PyQt6.QtWidgets import QFileDialog, QMessageBox
+from PyQt6.QtWidgets import QApplication, QFileDialog, QMessageBox
 
-from app.binary_update import stage_binary_update
+from app.binary_update import launch_apply_helper, stage_binary_update
 from app.release_assets import archive_name as binary_archive_name
 from app.release_download import (
     download_binary_package,
@@ -51,6 +51,8 @@ def check_for_updates_interactive(
     choose_path=None,
     binary_asset=binary_archive_name,
     stager=stage_binary_update,
+    apply_update=launch_apply_helper,
+    close_application=None,
 ):
     """Run ``checker`` in the background and report the outcome."""
     if choose_path is None:
@@ -100,6 +102,8 @@ def check_for_updates_interactive(
             binary_downloader=binary_downloader,
             installer=installer,
             stager=stager,
+            apply_update=apply_update,
+            close_application=close_application,
         )
 
     def on_error(error):
@@ -127,6 +131,8 @@ def _download_package(
     binary_downloader,
     installer,
     stager,
+    apply_update,
+    close_application,
 ):
     def on_success(package):
         saved = translation_manager.translate(
@@ -140,7 +146,14 @@ def _download_package(
 
         if is_binary:
             _stage_binary_package(
-                parent, package, result, runner, stager, saved
+                parent,
+                package,
+                result,
+                runner,
+                stager,
+                saved,
+                apply_update,
+                close_application,
             )
             return
 
@@ -192,22 +205,74 @@ def _download_package(
     runner(download, on_success, on_error)
 
 
-def _stage_binary_package(parent, package, result, runner, stager, saved):
+def _stage_binary_package(
+    parent,
+    package,
+    result,
+    runner,
+    stager,
+    saved,
+    apply_update,
+    close_application,
+):
+    def manual_instructions(staged):
+        return translation_manager.translate(
+            "UpdateChecker",
+            "The update was unpacked and verified. Close QuickFile, "
+            "replace {install} with {payload} and start QuickFile again. "
+            "A backup of the current installation is at {backup}.",
+        ).format(
+            install=staged.install_root,
+            payload=staged.payload_root,
+            backup=staged.backup_root,
+        )
+
     def on_success(staged):
-        QMessageBox.information(
+        answer = QMessageBox.question(
             parent,
             translation_manager.translate("UpdateChecker", "Update prepared"),
-            translation_manager.translate(
+            manual_instructions(staged)
+            + "\n\n"
+            + translation_manager.translate(
                 "UpdateChecker",
-                "The update was unpacked and verified. Close QuickFile, "
-                "replace {install} with {payload} and start QuickFile again. "
-                "A backup of the current installation is at {backup}.",
-            ).format(
-                install=staged.install_root,
-                payload=staged.payload_root,
-                backup=staged.backup_root,
+                "Restart QuickFile now to install the update? QuickFile will "
+                "close, replace its files and start again.",
             ),
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+            QMessageBox.StandardButton.No,
         )
+        if answer != QMessageBox.StandardButton.Yes:
+            QMessageBox.information(
+                parent,
+                translation_manager.translate(
+                    "UpdateChecker", "Update prepared"
+                ),
+                manual_instructions(staged),
+            )
+            return
+
+        try:
+            apply_update(staged)
+        except Exception as error:
+            QMessageBox.warning(
+                parent,
+                translation_manager.translate(
+                    "UpdateChecker", "Update restart failed"
+                ),
+                translation_manager.translate(
+                    "UpdateChecker",
+                    "The update is prepared, but QuickFile could not arrange "
+                    "the restart: {error}\n\n{instructions}",
+                ).format(
+                    error=error, instructions=manual_instructions(staged)
+                ),
+            )
+            return
+
+        if close_application is None:
+            _close_for_update(parent)
+        else:
+            close_application(parent)
 
     def on_error(error):
         QMessageBox.warning(
@@ -233,6 +298,20 @@ def _stage_binary_package(parent, package, result, runner, stager, saved):
         on_success,
         on_error,
     )
+
+
+def _close_for_update(parent):
+    """Persist the session and close QuickFile so the helper can swap files."""
+    persist_state = getattr(parent, "persist_session_state", None)
+    if callable(persist_state):
+        persist_state()
+    close = getattr(parent, "close", None)
+    if callable(close):
+        close()
+        return
+    app = QApplication.instance()
+    if app is not None:
+        app.quit()
 
 
 def _install_package(parent, package, result, kind, runner, installer):
