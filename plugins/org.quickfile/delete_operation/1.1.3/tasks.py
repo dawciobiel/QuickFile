@@ -8,6 +8,7 @@ import time
 import send2trash
 
 from app.plugin_system.api import PluginTask
+from utils.win_paths import extended_path
 
 
 class TrashUnavailableError(RuntimeError):
@@ -35,7 +36,11 @@ class DeleteTask(PluginTask):
 
     def _trash_items(self, ctx):
         """Moves each item to the Trash; never falls back to deletion silently."""
-        paths = [path for path in self.item_paths if os.path.lexists(path)]
+        paths = [
+            path
+            for path in self.item_paths
+            if os.path.lexists(extended_path(path))
+        ]
         total = len(paths)
         permanent_fallback = self.options.get("permanent_fallback", False)
 
@@ -43,7 +48,7 @@ class DeleteTask(PluginTask):
             self._check_cancelled(ctx)
 
             try:
-                send2trash.send2trash(path)
+                self._send_to_trash(path)
             except OSError as error:
                 if not permanent_fallback:
                     raise TrashUnavailableError(
@@ -60,6 +65,16 @@ class DeleteTask(PluginTask):
 
             self._report_item_progress(ctx, index, total)
 
+    def _send_to_trash(self, path):
+        """Use the shell API, retrying with the long-path form when needed."""
+        try:
+            send2trash.send2trash(path)
+        except OSError:
+            native_path = extended_path(path)
+            if native_path == path:
+                raise
+            send2trash.send2trash(native_path)
+
     def _report_item_progress(self, ctx, done, total):
         if total <= 0:
             return
@@ -73,12 +88,14 @@ class DeleteTask(PluginTask):
 
         for path in self.item_paths:
             self._check_cancelled(ctx)
-            if os.path.lexists(path):
-                self._delete_path(ctx, path)
+            native_path = extended_path(path)
+            if os.path.lexists(native_path):
+                self._delete_path(ctx, native_path)
 
     def _count_items(self, ctx):
         for path in self.item_paths:
             self._check_cancelled(ctx)
+            path = extended_path(path)
             if not os.path.lexists(path):
                 continue
 
@@ -96,6 +113,7 @@ class DeleteTask(PluginTask):
 
     def _delete_path(self, ctx, path):
         """Deletes one path, treating symlinks as leaves, never as directories."""
+        path = extended_path(path)
         if os.path.islink(path) or not os.path.isdir(path):
             os.remove(path)
             self._update_progress(ctx)

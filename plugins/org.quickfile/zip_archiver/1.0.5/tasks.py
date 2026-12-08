@@ -7,6 +7,7 @@ import shutil
 import zipfile
 
 from app.plugin_system.api import PluginTask
+from utils.win_paths import display_path, extended_path
 
 
 COMPRESSION_METHODS = {
@@ -32,21 +33,23 @@ class CreateZipTask(PluginTask):
         # Phase 1: Count files for progress reporting
         for src_path in self.source_paths:
             ctx.check_cancelled()
-            if os.path.isdir(src_path):
-                for root, _, files in os.walk(src_path):
+            native_src = extended_path(src_path)
+            if os.path.isdir(native_src):
+                for root, _, files in os.walk(native_src):
                     self.total_files += len(files)
             else:
                 self.total_files += 1
 
         # Phase 2: Create archive
         ctx.check_cancelled()
-        with zipfile.ZipFile(self.destination_path, 'w', compression=compression, compresslevel=compresslevel) as zipf:
+        with zipfile.ZipFile(extended_path(self.destination_path), 'w', compression=compression, compresslevel=compresslevel) as zipf:
             for src_path in self.source_paths:
                 ctx.check_cancelled()
 
-                if os.path.isdir(src_path):
-                    base_dir = os.path.dirname(src_path)
-                    for root, _, files in os.walk(src_path):
+                native_src = extended_path(src_path)
+                if os.path.isdir(native_src):
+                    base_dir = os.path.dirname(native_src)
+                    for root, _, files in os.walk(native_src):
                         for file in files:
                             ctx.check_cancelled()
                             ctx.wait_if_paused()
@@ -59,8 +62,8 @@ class CreateZipTask(PluginTask):
                     ctx.check_cancelled()
                     ctx.wait_if_paused()
 
-                    arcname = os.path.basename(src_path)
-                    zipf.write(src_path, arcname)
+                    arcname = os.path.basename(native_src)
+                    zipf.write(native_src, arcname)
                     self._update_progress(ctx)
 
         return {"archive_path": self.destination_path}
@@ -102,9 +105,9 @@ class ExtractZipTask(PluginTask):
         self.last_pct = -1
 
     def run(self, ctx):
-        os.makedirs(self.dest_dir, exist_ok=True)
+        os.makedirs(extended_path(self.dest_dir), exist_ok=True)
 
-        with zipfile.ZipFile(self.source_path) as archive:
+        with zipfile.ZipFile(extended_path(self.source_path)) as archive:
             members = archive.infolist()
             self.total_files = len(members)
 
@@ -131,12 +134,19 @@ class ExtractZipTask(PluginTask):
         like ``../evil`` or an absolute path would write outside the directory
         the user selected (the "zip slip" bug).
         """
-        root = os.path.realpath(self.dest_dir)
+        root = display_path(os.path.realpath(extended_path(self.dest_dir)))
         relative = member_name.replace("\\", "/")
-        target = os.path.realpath(os.path.join(root, relative))
+        target = display_path(
+            os.path.realpath(extended_path(os.path.join(root, relative)))
+        )
 
+        root_comparison = os.path.normcase(root)
+        target_comparison = os.path.normcase(target)
         try:
-            inside = os.path.commonpath([root, target]) == root
+            inside = (
+                os.path.commonpath([root_comparison, target_comparison])
+                == root_comparison
+            )
         except ValueError:
             inside = False
 
@@ -144,7 +154,7 @@ class ExtractZipTask(PluginTask):
             raise ValueError(
                 f"Archive member {member_name!r} escapes the destination directory"
             )
-        return target
+        return extended_path(target)
 
     def _update_progress(self, ctx):
         self.processed_files += 1

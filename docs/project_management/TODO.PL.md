@@ -90,7 +90,9 @@
 
 - [x] **Feature Prędkość kopiowania**: Możliwość ustalania maksymalnej prędkości podczas kopiowania plików. Pole **Speed limit** w oknie kopiowania (`0` = bez limitu, jednostka MB/s) przekazuje `speed_limit_bytes_per_second` do wtyczki `copy_operation` 1.0.2. Wtyczka kopiuje fragmentami po 64 KiB i usypia po każdym fragmencie, aby średnia prędkość nie przekroczyła limitu; sen jest dzielony na odcinki 50 ms, dzięki czemu pauza i anulowanie działają również przy bardzo niskim limicie. Testy: `tests/unit/test_copy_speed_limit.py`; opis: `docs/architecture/plugins/plugins.md`.
 
-- [ ] **Feature**: Pod Windows (i jego systemem plików) czasami może być problem ze zbyt długimi nazwami plików lub zbyt długą ścieżką. Przyjrzeć się temu problemowi i dodać odpowiednią funkcjonalność dla "zachowania nazwy pliku".
+- [x] **Feature: Windows — długie ścieżki i nazwy plików**:
+    - `utils/win_paths.py` dodaje prefiks `\\?\` / `\\?\UNC\` tylko na granicy systemu plików, więc ścieżki dłuższe niż `MAX_PATH` działają bez skracania ani zmiany nazwy pliku. `display_path()` usuwa prefiks z komunikatów i logów. Objęte są: tworzenie pliku/folderu i zmiana nazwy (`file_operations/file_manager.py`), kopiowanie, przenoszenie, trwałe usuwanie/kosz oraz tworzenie i rozpakowywanie ZIP. Nazwy nielegalne w Windows (zarezerwowane typu `CON`, znaki `<>:"/\|?*`, znaki sterujące, końcowa kropka/spacja, > 255 jednostek UTF-16) są odrzucane z komunikatem w języku UI; walidacja działa tylko na Windows. Testy: `tests/unit/test_win_paths.py`, `tests/unit/test_windows_long_paths.py`; job `windows-paths` w CI; opis: `docs/architecture/windows-paths.md`.
+    - Poza zakresem pozostają: wyszukiwanie, checksumy, dzielenie plików, podgląd i edytor.
 
 - [x] **Feature: Relaunch with admin rights**: Akcja **Plik → Uruchom ponownie jako administrator** (`file.relaunch_admin`): `pkexec` na Linuksie z zachowaniem zmiennych sesji graficznej, UAC przez `ShellExecuteW` na Windows i `osascript` na macOS. Blokada przy aktywnych zadaniach oraz informacja, gdy aplikacja już działa z uprawnieniami administratora. Specyfikacja: `docs/architecture/admin-relaunch.md`.
 

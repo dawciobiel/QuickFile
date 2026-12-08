@@ -81,3 +81,27 @@ jobs:
             dist/plugins/*.zip
             dist/plugins-external/*.zip
           if-no-files-found: error
+
+  # The normal suite runs on Linux. Long paths only exist on Windows, so the
+  # path helper tests and the real >260-character integration tests run here.
+  windows-paths:
+    name: Windows long paths
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements-dev.txt
+
+      - name: Run Windows path tests
+        env:
+          QT_QPA_PLATFORM: offscreen
+        run: |
+          python -m pytest tests/unit/test_win_paths.py tests/unit/test_windows_long_paths.py -q
