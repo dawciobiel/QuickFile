@@ -16,6 +16,12 @@ from app.admin_relaunch import (
     remove_ack,
     write_ack,
 )
+from app.binary_update import (
+    APPLY_UPDATE_ARGUMENT,
+    binary_install_root,
+    cleanup_staged_updates,
+    run_apply_command,
+)
 from app.background_task_manager import BackgroundTaskManager
 from app.plugin_manager import PluginManager
 from app.task_queue_manager import TaskQueueManager
@@ -52,10 +58,21 @@ def setup_logging():
     logging.info("Logging configured successfully.")  # Test log
 
 
+def _cleanup_staged_updates():
+    """Remove staging left by an update applied before this start."""
+    if not getattr(sys, "frozen", False):
+        return
+    try:
+        cleanup_staged_updates(binary_install_root())
+    except Exception:
+        logging.debug("Could not clean up staged updates", exc_info=True)
+
+
 def main():
     ack_path, sys.argv[:] = extract_ack_path(sys.argv)
     setup_logging()
     logging.info("Application started.")
+    _cleanup_staged_updates()
 
     try:
         app = QApplication(sys.argv)
@@ -135,6 +152,8 @@ def run():
     with itself over the plugin directory.
     """
     multiprocessing.freeze_support()
+    if APPLY_UPDATE_ARGUMENT in sys.argv:
+        sys.exit(run_apply_command(sys.argv))
     main()
 
 

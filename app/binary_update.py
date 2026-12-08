@@ -2,12 +2,14 @@
 # This file is part of QuickFile and is licensed under the GPLv3.
 # See LICENSE file for details.
 
-"""Stage a downloaded PyInstaller archive for a later in-place update.
+"""Stage and apply a downloaded PyInstaller archive.
 
 The update dialog downloads and verifies the platform archive. This module
 unpacks it next to the running installation, validates every archive member
-and copies the current installation there as a backup. It never replaces the
-running files: applying the staged payload is a later stage.
+and copies the current installation there as a backup. After the user agrees
+to restart, a detached helper waits for QuickFile to exit, swaps the install
+and payload directories and starts the new build. Any failure restores the
+previous installation.
 
 Only a directory named ``QuickFile`` (Linux/Windows) or ``QuickFile.app``
 (macOS) can be replaced. A renamed directory, a one-file build or a copy
@@ -16,19 +18,24 @@ without write permission is reported instead of guessed at.
 Specification: ``docs/architecture/update-check.md``.
 """
 
+import json
 import os
 import platform
 import posixpath
 import re
 import shutil
 import stat
+import subprocess
 import sys
 import tarfile
 import tempfile
+import time
 import zipfile
 from dataclasses import dataclass
 from pathlib import Path
 from typing import List, Optional, Sequence, Tuple
+
+import psutil
 
 from app.release_assets import normalize_system
 from app.translation_manager import translation_manager
@@ -43,6 +50,23 @@ MACOS_EXECUTABLE = Path("Contents") / "MacOS" / "QuickFile"
 LINUX_EXECUTABLE = Path("QuickFile")
 WINDOWS_EXECUTABLE = Path("QuickFile.exe")
 
+STAGED_MANIFEST_NAME = "staged.json"
+APPLY_LOG_NAME = "apply-error.txt"
+APPLY_UPDATE_ARGUMENT = "--apply-quickfile-update"
+PARENT_PID_ARGUMENT = "--quickfile-update-pid"
+PARENT_START_ARGUMENT = "--quickfile-update-start"
+WORKING_DIRECTORY_ARGUMENT = "--quickfile-update-cwd"
+
+STALE_STAGING_SECONDS = 24 * 60 * 60
+RENAME_RETRY_ATTEMPTS = 100
+RENAME_RETRY_DELAY = 0.1
+HELPER_EXIT_TIMEOUT_SECONDS = 300.0
+HELPER_POLL_INTERVAL_SECONDS = 0.2
+
+# Keep launched helpers alive for the lifetime of this process. A garbage
+# collected ``Popen`` would otherwise complain about a running child.
+_ACTIVE_HELPERS: List[object] = []
+
 
 class BinaryUpdateError(Exception):
     """Raised when a binary update cannot be staged safely."""
@@ -56,6 +80,7 @@ class StagedBinaryUpdate:
     staging_root: Path
     payload_root: Path
     backup_root: Path
+    system: str = "linux"
 
 
 def binary_install_root(
@@ -178,14 +203,17 @@ def stage_binary_update(
                 ).format(error=error)
             ) from error
 
-        return StagedBinaryUpdate(
+        staged = StagedBinaryUpdate(
             version=version,
             archive_path=archive,
             install_root=install_root,
             staging_root=staging_root,
             payload_root=payload_root,
             backup_root=backup_root,
+            system=system_name,
         )
+        _write_manifest(staged, state="staged")
+        return staged
     except BaseException:
         shutil.rmtree(staging_root, ignore_errors=True)
         raise
@@ -558,3 +586,614 @@ def _copy_limited(source, output, size: int) -> None:
 
 def _set_mode(path: Path, mode: int, default: int = 0o644) -> None:
     os.chmod(path, stat.S_IMODE(mode) or default)
+
+
+def _write_manifest(staged: StagedBinaryUpdate, *, state: str) -> None:
+    _write_manifest_data(
+        staged.staging_root,
+        {
+            "version": staged.version,
+            "install_root": str(staged.install_root),
+            "payload_root": str(staged.payload_root),
+            "backup_root": str(staged.backup_root),
+            "system": staged.system,
+            "state": state,
+        },
+    )
+
+
+def _write_manifest_data(staging_root: Path, data: dict) -> None:
+    path = Path(staging_root) / STAGED_MANIFEST_NAME
+    temporary = path.with_name(path.name + ".tmp")
+    temporary.write_text(
+        json.dumps(data, indent=2, sort_keys=True) + "\n", encoding="utf-8"
+    )
+    os.replace(temporary, path)
+
+
+def _load_manifest(staging_root: Path) -> dict:
+    path = Path(staging_root) / STAGED_MANIFEST_NAME
+    if not path.is_file():
+        raise BinaryUpdateError(
+            translation_manager.translate(
+                "BinaryUpdate", "The staged update metadata is missing: {path}"
+            ).format(path=path)
+        )
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as error:
+        raise BinaryUpdateError(
+            translation_manager.translate(
+                "BinaryUpdate", "The staged update metadata is invalid: {error}"
+            ).format(error=error)
+        ) from error
+    if not isinstance(data, dict):
+        raise BinaryUpdateError(
+            translation_manager.translate(
+                "BinaryUpdate", "The staged update metadata is invalid: {error}"
+            ).format(error="expected an object")
+        )
+    for key in (
+        "version",
+        "install_root",
+        "payload_root",
+        "backup_root",
+        "system",
+    ):
+        value = data.get(key)
+        if not isinstance(value, str) or not value:
+            raise BinaryUpdateError(
+                translation_manager.translate(
+                    "BinaryUpdate",
+                    "The staged update metadata is invalid: {error}",
+                ).format(error=f"missing {key}")
+            )
+    return data
+
+
+def _validated_manifest(staging_root: Path):
+    staging = Path(staging_root).resolve()
+    data = _load_manifest(staging)
+    system = normalize_system(data["system"])
+    expected = _root_name(system)
+    try:
+        install_root = Path(data["install_root"]).resolve()
+        payload_root = Path(data["payload_root"]).resolve()
+        backup_root = Path(data["backup_root"]).resolve()
+    except OSError as error:
+        raise BinaryUpdateError(
+            translation_manager.translate(
+                "BinaryUpdate", "The staged update metadata is invalid: {error}"
+            ).format(error=error)
+        ) from error
+
+    belongs = (
+        install_root.name == expected
+        and install_root.parent == staging.parent
+        and not _is_relative_to(install_root, staging)
+        and not _is_relative_to(staging, install_root)
+        and payload_root.parent == staging / "payload"
+        and payload_root.name == expected
+        and backup_root == staging / "backup"
+    )
+    if not belongs:
+        raise BinaryUpdateError(
+            translation_manager.translate(
+                "BinaryUpdate",
+                "The staged update does not belong to this installation: {path}",
+            ).format(path=staging)
+        )
+    return data, system, install_root, payload_root, backup_root
+
+
+def apply_staged_update(
+    staging_root: os.PathLike,
+    *,
+    launcher=None,
+    restart: bool = True,
+    working_directory: Optional[os.PathLike] = None,
+    retry_attempts: int = RENAME_RETRY_ATTEMPTS,
+    retry_delay: float = RENAME_RETRY_DELAY,
+    sleep=time.sleep,
+) -> Path:
+    """Swap the staged payload with the current installation and restart it.
+
+    The install and payload directories are siblings, so both moves are
+    renames on the same filesystem. If anything fails, the previous directory
+    is moved back. The staging directory and its backup are kept; cleanup
+    happens after the new copy has started.
+    """
+    staging = Path(staging_root)
+    if not staging.is_dir():
+        raise BinaryUpdateError(
+            translation_manager.translate(
+                "BinaryUpdate", "The staged update metadata is missing: {path}"
+            ).format(path=staging / STAGED_MANIFEST_NAME)
+        )
+
+    data, system, install_root, payload_root, backup_root = (
+        _validated_manifest(staging)
+    )
+    _check_payload(payload_root, system)
+
+    previous = staging / "previous"
+    if previous.exists():
+        raise BinaryUpdateError(
+            translation_manager.translate(
+                "BinaryUpdate", "An update is already being applied: {path}"
+            ).format(path=previous)
+        )
+
+    try:
+        _move_with_retry(
+            install_root,
+            previous,
+            attempts=retry_attempts,
+            delay=retry_delay,
+            sleep=sleep,
+        )
+    except OSError as error:
+        raise BinaryUpdateError(
+            translation_manager.translate(
+                "BinaryUpdate",
+                "Cannot move the current installation aside: {error}",
+            ).format(error=error)
+        ) from error
+
+    try:
+        _move_with_retry(
+            payload_root,
+            install_root,
+            attempts=retry_attempts,
+            delay=retry_delay,
+            sleep=sleep,
+        )
+        _check_payload(install_root, system)
+    except BaseException as error:
+        try:
+            _move_with_retry(
+                previous,
+                install_root,
+                attempts=retry_attempts,
+                delay=retry_delay,
+                sleep=sleep,
+            )
+        except OSError as restore_error:
+            raise BinaryUpdateError(
+                translation_manager.translate(
+                    "BinaryUpdate",
+                    "Cannot move the new files into place: {error}; the "
+                    "current installation could not be restored: {restore}",
+                ).format(error=error, restore=restore_error)
+            ) from error
+        raise BinaryUpdateError(
+            translation_manager.translate(
+                "BinaryUpdate",
+                "Cannot move the new files into place: {error}",
+            ).format(error=error)
+        ) from error
+
+    executable = install_root / _executable_path(system)
+    _set_mode(executable, executable.stat().st_mode | stat.S_IXUSR)
+    _write_manifest_data(staging, {**data, "state": "applied"})
+
+    if restart:
+        if launcher is None:
+
+            def launch(executable_path, system_name, root):
+                _launch_application(
+                    executable_path, system_name, root, working_directory
+                )
+
+        else:
+            launch = launcher
+
+        try:
+            launch(executable, system, install_root)
+        except Exception as error:
+            try:
+                _move_with_retry(
+                    install_root,
+                    payload_root,
+                    attempts=retry_attempts,
+                    delay=retry_delay,
+                    sleep=sleep,
+                )
+                _move_with_retry(
+                    previous,
+                    install_root,
+                    attempts=retry_attempts,
+                    delay=retry_delay,
+                    sleep=sleep,
+                )
+                _write_manifest_data(staging, {**data, "state": "staged"})
+            except OSError as restore_error:
+                raise BinaryUpdateError(
+                    translation_manager.translate(
+                        "BinaryUpdate",
+                        "The updated QuickFile could not be started: {error}; "
+                        "the current installation could not be restored: "
+                        "{restore}",
+                    ).format(error=error, restore=restore_error)
+                ) from error
+            try:
+                launch(
+                    install_root / _executable_path(system),
+                    system,
+                    install_root,
+                )
+            except Exception:
+                pass
+            raise BinaryUpdateError(
+                translation_manager.translate(
+                    "BinaryUpdate",
+                    "The updated QuickFile could not be started: {error}",
+                ).format(error=error)
+            ) from error
+
+    shutil.rmtree(previous, ignore_errors=True)
+    return executable
+
+
+def _move_with_retry(
+    source: Path,
+    target: Path,
+    *,
+    attempts: int,
+    delay: float,
+    sleep,
+) -> None:
+    """Rename a directory, retrying while Windows releases file handles."""
+    remaining = max(1, attempts)
+    while True:
+        try:
+            os.replace(str(source), str(target))
+            return
+        except OSError:
+            remaining -= 1
+            if remaining <= 0:
+                raise
+            sleep(delay)
+
+
+def _launch_application(
+    executable: Path,
+    system: str,
+    install_root: Path,
+    working_directory: Optional[os.PathLike] = None,
+) -> None:
+    """Start the updated QuickFile as a detached process."""
+    common = {
+        "stdin": subprocess.DEVNULL,
+        "stdout": subprocess.DEVNULL,
+        "stderr": subprocess.DEVNULL,
+        "close_fds": True,
+    }
+    if system == "macos":
+        opener = shutil.which("open")
+        if opener:
+            subprocess.Popen(
+                [opener, "-n", str(install_root)],
+                start_new_session=True,
+                **common,
+            )
+            return
+
+    cwd = install_root.parent
+    if working_directory is not None and Path(working_directory).is_dir():
+        cwd = Path(working_directory)
+    kwargs = dict(common)
+    kwargs["cwd"] = str(cwd)
+    if system == "windows":
+        kwargs["creationflags"] = getattr(
+            subprocess, "DETACHED_PROCESS", 0
+        ) | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
+    else:
+        kwargs["start_new_session"] = True
+    subprocess.Popen([str(executable)], **kwargs)
+
+
+def launch_apply_helper(
+    staged: StagedBinaryUpdate,
+    *,
+    popen=None,
+    parent_pid: Optional[int] = None,
+    parent_start_time: Optional[float] = None,
+    working_directory: Optional[os.PathLike] = None,
+) -> object:
+    """Start the backup copy in apply mode and let it wait for this process."""
+    system = normalize_system(staged.system)
+    helper = staged.backup_root / _executable_path(system)
+    if not helper.is_file():
+        raise BinaryUpdateError(
+            translation_manager.translate(
+                "BinaryUpdate",
+                "The backup copy of QuickFile is missing: {path}",
+            ).format(path=helper)
+        )
+
+    if parent_pid is None:
+        parent_pid = os.getpid()
+    if parent_start_time is None:
+        parent_start_time = _process_create_time(parent_pid)
+    if working_directory is None:
+        working_directory = os.getcwd()
+
+    arguments = [
+        str(helper),
+        APPLY_UPDATE_ARGUMENT,
+        str(staged.staging_root),
+        PARENT_PID_ARGUMENT,
+        str(int(parent_pid)),
+    ]
+    if parent_start_time is not None:
+        arguments.extend(
+            [PARENT_START_ARGUMENT, repr(float(parent_start_time))]
+        )
+    if working_directory:
+        arguments.extend([WORKING_DIRECTORY_ARGUMENT, str(working_directory)])
+
+    kwargs = {
+        "stdin": subprocess.DEVNULL,
+        "stdout": subprocess.DEVNULL,
+        "stderr": subprocess.DEVNULL,
+        "close_fds": True,
+        # Windows locks a process's current directory. Keep the helper out of
+        # the install root so that directory can be renamed.
+        "cwd": str(staged.staging_root),
+    }
+    if system == "windows":
+        kwargs["creationflags"] = getattr(
+            subprocess, "DETACHED_PROCESS", 0
+        ) | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
+    else:
+        kwargs["start_new_session"] = True
+
+    factory = popen or subprocess.Popen
+    try:
+        process = factory(arguments, **kwargs)
+    except OSError as error:
+        raise BinaryUpdateError(
+            translation_manager.translate(
+                "BinaryUpdate",
+                "Cannot start the QuickFile update helper: {error}",
+            ).format(error=error)
+        ) from error
+    _ACTIVE_HELPERS.append(process)
+    return process
+
+
+def _process_create_time(pid: int) -> Optional[float]:
+    try:
+        return psutil.Process(pid).create_time()
+    except psutil.Error:
+        return None
+
+
+def wait_for_process_exit(
+    pid: int,
+    create_time: Optional[float] = None,
+    *,
+    timeout: float = HELPER_EXIT_TIMEOUT_SECONDS,
+    interval: float = HELPER_POLL_INTERVAL_SECONDS,
+    process_factory=None,
+    sleep=time.sleep,
+    clock=time.monotonic,
+) -> None:
+    """Block until ``pid`` exits, ignoring a recycled or zombie process."""
+    factory = process_factory or psutil.Process
+    deadline = clock() + timeout
+    while True:
+        try:
+            process = factory(pid)
+            if (
+                create_time is not None
+                and abs(process.create_time() - create_time) > 1.0
+            ):
+                return
+            if process.status() == psutil.STATUS_ZOMBIE:
+                return
+        except psutil.NoSuchProcess:
+            return
+        except psutil.AccessDenied:
+            pass
+        except psutil.Error:
+            return
+
+        if clock() >= deadline:
+            raise BinaryUpdateError(
+                translation_manager.translate(
+                    "BinaryUpdate",
+                    "Timed out waiting for the current QuickFile to exit.",
+                )
+            )
+        sleep(interval)
+
+
+def _parse_apply_argv(argv: Sequence[str]):
+    try:
+        index = list(argv).index(APPLY_UPDATE_ARGUMENT)
+    except ValueError as error:
+        raise BinaryUpdateError(
+            translation_manager.translate(
+                "BinaryUpdate",
+                "The update helper did not receive a staging directory.",
+            )
+        ) from error
+    if index + 1 >= len(argv):
+        raise BinaryUpdateError(
+            translation_manager.translate(
+                "BinaryUpdate",
+                "The update helper did not receive a staging directory.",
+            )
+        )
+
+    staging_root = Path(argv[index + 1])
+    options = list(argv[index + 2 :])
+    pid_value = _option_value(options, PARENT_PID_ARGUMENT)
+    start_value = _option_value(options, PARENT_START_ARGUMENT)
+    working_directory = _option_value(options, WORKING_DIRECTORY_ARGUMENT)
+
+    parent_pid = None
+    if pid_value is not None:
+        try:
+            parent_pid = int(pid_value)
+        except ValueError as error:
+            raise BinaryUpdateError(
+                translation_manager.translate(
+                    "BinaryUpdate",
+                    "The update helper process id is invalid: {value}",
+                ).format(value=pid_value)
+            ) from error
+
+    parent_start_time = None
+    if start_value is not None:
+        try:
+            parent_start_time = float(start_value)
+        except ValueError as error:
+            raise BinaryUpdateError(
+                translation_manager.translate(
+                    "BinaryUpdate",
+                    "The update helper start time is invalid: {value}",
+                ).format(value=start_value)
+            ) from error
+
+    return (
+        staging_root,
+        parent_pid,
+        parent_start_time,
+        Path(working_directory) if working_directory else None,
+    )
+
+
+def _option_value(argv: Sequence[str], option: str) -> Optional[str]:
+    try:
+        index = list(argv).index(option)
+    except ValueError:
+        return None
+    if index + 1 >= len(argv):
+        raise BinaryUpdateError(
+            translation_manager.translate(
+                "BinaryUpdate",
+                "The update helper is missing the value for {option}.",
+            ).format(option=option)
+        )
+    return argv[index + 1]
+
+
+def run_apply_command(
+    argv: Sequence[str],
+    *,
+    wait_for_exit=None,
+    apply=None,
+    notify=None,
+) -> int:
+    """Entry point for the helper process started with an apply argument."""
+    staging_root = None
+    try:
+        staging_root, parent_pid, parent_start_time, working_directory = (
+            _parse_apply_argv(argv)
+        )
+        if parent_pid is not None:
+            (wait_for_exit or wait_for_process_exit)(
+                parent_pid, parent_start_time
+            )
+        (apply or apply_staged_update)(
+            staging_root, working_directory=working_directory
+        )
+        return 0
+    except Exception as error:
+        message = translation_manager.translate(
+            "BinaryUpdate", "The update could not be applied: {error}"
+        ).format(error=error)
+        if staging_root is not None:
+            _write_apply_log(staging_root, message)
+        (notify or _notify_apply_failure)(message)
+        return 1
+
+
+def _write_apply_log(staging_root: Path, message: str) -> None:
+    try:
+        Path(staging_root, APPLY_LOG_NAME).write_text(
+            message + "\n", encoding="utf-8"
+        )
+    except OSError:
+        pass
+
+
+def _notify_apply_failure(message: str) -> None:
+    try:
+        from PyQt6.QtWidgets import QApplication, QMessageBox
+    except Exception:
+        return
+    app = QApplication.instance()
+    created = app is None
+    if created:
+        app = QApplication([])
+    try:
+        QMessageBox.critical(
+            None,
+            translation_manager.translate("BinaryUpdate", "Update failed"),
+            message,
+        )
+    finally:
+        if created:
+            app.quit()
+
+
+def cleanup_staged_updates(
+    install_root: Optional[os.PathLike] = None,
+    *,
+    parent: Optional[os.PathLike] = None,
+    stale_after: float = STALE_STAGING_SECONDS,
+    now: Optional[float] = None,
+) -> List[Path]:
+    """Remove applied and abandoned staging directories.
+
+    A directory with the ``staged`` state is left alone: the user may still
+    want to apply it manually. A directory without readable metadata is only
+    removed after ``stale_after`` seconds so a staging build in progress is
+    not deleted by a second instance.
+    """
+    if parent is None:
+        if install_root is None:
+            install_root = binary_install_root()
+        parent_path = Path(install_root).resolve().parent
+    else:
+        parent_path = Path(parent).resolve()
+
+    current = time.time() if now is None else now
+    removed = []
+    for entry in sorted(parent_path.glob(".quickfile-update-*")):
+        if entry.is_symlink() or not entry.is_dir():
+            continue
+        state = _staging_state(entry)
+        if state == "staged":
+            continue
+        if state is None:
+            try:
+                age = current - entry.stat().st_mtime
+            except OSError:
+                continue
+            if age < stale_after:
+                continue
+        try:
+            shutil.rmtree(entry)
+        except OSError:
+            continue
+        removed.append(entry)
+    return removed
+
+
+def _staging_state(staging_root: Path) -> Optional[str]:
+    path = Path(staging_root) / STAGED_MANIFEST_NAME
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return None
+    except (OSError, ValueError):
+        return "invalid"
+    if not isinstance(data, dict):
+        return "invalid"
+    state = data.get("state")
+    return state if isinstance(state, str) else "invalid"

@@ -9,15 +9,16 @@ swojej platformy (`QuickFile-<wersja>-<system>-<machine>.tar.gz` albo `.zip`).
 Pobranie jest weryfikowane sumą SHA-256 z manifestu `SHA256SUMS`. W kopii
 zarządzanej przez pip aplikacja może następnie zainstalować wheel. Build
 PyInstaller rozpakowuje zweryfikowane archiwum do ukrytego katalogu
-stagingowego obok bieżącej instalacji i tworzy jej kopię zapasową; podmiana
-plików i restart pozostają po stronie użytkownika do czasu wdrożenia
-następnego etapu. Kopie źródłowe i Nix dostają instrukcję ręcznej instalacji
-wheelu.
+stagingowego obok bieżącej instalacji, tworzy jej kopię zapasową, a po
+potwierdzeniu przez użytkownika uruchamia proces pomocniczy. Proces ten
+czeka na zamknięcie QuickFile, podmienia katalog instalacji i startuje nową
+wersję; przy błędzie przywraca poprzednie pliki. Kopie źródłowe i Nix
+dostają instrukcję ręcznej instalacji wheelu.
 
 Implementacja: `app/update_checker.py` (pobranie i porównanie wersji),
 `app/release_assets.py` (nazwy archiwów platform), `app/binary_update.py`
-(walidacja i staging archiwum), `utils/update_check_dialog.py` (wynik w oknie
-komunikatu) oraz `ApplicationLogicHandler.check_for_updates`.
+(walidacja, staging i zastosowanie archiwum), `utils/update_check_dialog.py`
+(wynik w oknie komunikatu) oraz `ApplicationLogicHandler.check_for_updates`.
 
 ## Przebieg
 
@@ -183,14 +184,52 @@ przygotowuje aktualizację bez dotykania uruchomionych plików:
    zachowaniem dowiązań symbolicznych. Dzięki temu nieudana przyszła podmiana
    będzie miała punkt powrotu. Kopia jest wykonywana w tle, więc okno nie
    zamarza.
+7. W katalogu stagingowym zapisywany jest manifest `staged.json` z wersją,
+   systemem, ścieżkami instalacji/payloadu/backupu i stanem (`staged` albo
+   `applied`). Proces pomocniczy nie zgaduje ścieżek, a aplikacja przy starcie
+   rozpoznaje katalogi, które można bezpiecznie usunąć.
 
-Każdy błąd usuwa cały katalog stagingowy; bieżąca instalacja pozostaje
-nietknięta. Po sukcesie okno pokazuje ścieżki instalacji, rozpakowanego
-payloadu i kopii zapasowej oraz nadal prosi o ręczną podmianę po zamknięciu
-QuickFile. Automatyczne zastosowanie i restart to kolejny etap.
+Każdy błąd stagingu usuwa cały katalog; bieżąca instalacja pozostaje
+nietknięta. Po sukcesie okno pyta, czy uruchomić QuickFile ponownie i
+zainstalować aktualizację. Odrzucenie restartu pokazuje ścieżki instalacji,
+payloadu i kopii zapasowej oraz instrukcję ręcznej podmiany.
 
 Implementacja: `app/binary_update.py`; testy:
 `tests/unit/test_binary_update.py`.
+
+### Zastosowanie aktualizacji po zamknięciu (etap 2b)
+
+Po potwierdzeniu restartu `launch_apply_helper` uruchamia kopię bieżącej
+instalacji z katalogu `backup` w trybie `--apply-quickfile-update`. Proces
+pomocniczy jest odłączony od aplikacji i czeka przez `psutil` na zakończenie
+procesu nadrzędnego. Sprawdza PID razem z czasem startu, więc nie pomyli
+go z innym procesem, jeśli system ponownie użyje numeru.
+
+1. Manifest jest ponownie walidowany: katalog instalacji musi być rodzeństwem
+   stagingu i mieć oczekiwaną nazwę (`QuickFile` albo `QuickFile.app`),
+   payload musi leżeć w `payload/`, a backup w `backup/`. Uszkodzony lub
+   obcy manifest niczego nie przenosi.
+2. Bieżący katalog instalacji jest przenoszony atomowym `os.replace` (ten sam
+   system plików) do `previous`. Następnie payload trafia na miejsce
+   instalacji. Oba kroki są ponawiane przez kilka sekund, bo Windows może
+   jeszcze trzymać uchwyty do plików.
+3. Jeśli przeniesienie payloadu się nie uda, `previous` wraca na miejsce i
+   aktualizacja kończy się błędem; instalacja jest nietknięta.
+4. Manifest dostaje stan `applied`, po czym uruchamiany jest nowy plik
+   wykonywalny: bezpośrednio na Linuksie i Windows albo przez `open -n` na
+   macOS. Proces pomocniczy przekazuje zapisany katalog roboczy.
+5. Jeśli nowej wersji nie da się uruchomić, pliki wracają do stagingu,
+   `previous` wraca na miejsce instalacji, manifest znów ma stan `staged`,
+   a aplikacja próbuje uruchomić poprzednią wersję. Użytkownik widzi błąd.
+6. Po sukcesie `previous` jest usuwany, a kopia `backup` zostaje do następnego
+   startu. Wtedy `cleanup_staged_updates` usuwa katalogi ze stanem `applied`
+   oraz porzucone katalogi bez manifestu starsze niż 24 godziny. Katalog ze
+   stanem `staged` jest zachowany, bo użytkownik mógł wybrać ręczną podmianę.
+
+Błąd pomocnika jest zapisywany w `apply-error.txt` w katalogu stagingowym i
+pokazywany w oknie komunikatu, jeśli środowisko graficzne jest dostępne.
+Wpis `--apply-quickfile-update` jest obsługiwany w `main.run()` przed
+utworzeniem `QApplication`, więc helper nie otwiera głównego okna.
 
 ## Instalowanie paczki
 
@@ -203,11 +242,10 @@ kopia QuickFile (`app.update_installer.installation_kind`):
   okno pokazuje numer wersji i prosi o ponowne uruchomienie QuickFile; nowa
   wersja zaczyna działać dopiero po restarcie.
 * **PyInstaller** (`INSTALL_FROZEN`) — pobierane jest archiwum platformy i
-  przygotowywany jest staging opisany wyżej. Okno pokazuje miejsce zapisania
-  archiwum, katalog rozpakowanego payloadu i kopię zapasową, a następnie
-  instrukcję: zamknąć QuickFile, zastąpić obecną instalację zawartością
-  payloadu i uruchomić aplikację ponownie. Aplikacja nie podmienia plików
-  automatycznie, więc nie może przerwać własnej podmiany.
+  przygotowywany jest staging opisany wyżej. Okno pyta, czy uruchomić
+  QuickFile ponownie. Po potwierdzeniu aplikacja się zamyka, proces
+  pomocniczy podmienia pliki i startuje nową wersję. Odrzucenie restartu
+  pokazuje ścieżki i instrukcję ręcznej podmiany.
 * **źródła, Nix, nieznana instalacja** — pip nie jest uruchamiany. Okno
   pokazuje, gdzie zapisano wheel, i prosi o instalację ręczną.
 
@@ -221,14 +259,14 @@ Implementacja: `app/update_installer.py`; testy:
 
 ## Czego ta wersja nie robi
 
-* Nie instaluje automatycznie aktualizacji w kopiach spoza pip. W buildzie
-  PyInstaller pobiera archiwum platformy, przygotowuje staging i kopię
-  zapasową oraz pokazuje instrukcję ręcznej podmiany; w kopiach źródłowych
-  i Nix pokazuje miejsce zapisania wheelu.
-* Nie podmienia automatycznie plików binarium i nie restartuje aplikacji po
-  aktualizacji — staging jest przygotowaniem, nie zastosowaniem paczki.
+* Nie instaluje automatycznie wheelu w kopiach źródłowych i Nix — pokazuje
+  miejsce zapisania paczki. Build PyInstaller stosuje archiwum binarne tylko
+  po jawnym potwierdzeniu restartu.
+* Nie podmienia plików, dopóki użytkownik nie potwierdzi restartu, i nie
+  uruchamia żadnego etapu aktualizacji bez zamknięcia aplikacji.
 * Nie sprawdza niczego automatycznie przy starcie — jedynym wyzwalaczem jest
-  jawne polecenie użytkownika.
+  jawne polecenie użytkownika. Przy starcie usuwane są tylko katalogi
+  stagingowe po wcześniej zastosowanej aktualizacji.
 * Nie publikuje wersji beta jako binariów bez kodu źródłowego — kanał beta
   korzysta z tych samych wheeli i archiwów co wersja stabilna.
 * Nie podpisuje manifestu kluczem GPG.

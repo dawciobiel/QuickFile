@@ -6,22 +6,33 @@
 
 Staging never touches the running installation. It validates every archive
 member, extracts the payload into a hidden directory and copies the current
-installation there as a backup. Applying the staged files is a later stage.
+installation there as a backup. A small helper process then swaps the
+directories after QuickFile exits and restarts the new build.
 
 Specification: ``docs/architecture/update-check.md``.
 """
 
 import io
+import json
 import os
 import stat
 import tarfile
+import time
 import zipfile
+from pathlib import Path
 
 import pytest
 
 from app.binary_update import (
+    APPLY_UPDATE_ARGUMENT,
+    PARENT_PID_ARGUMENT,
+    PARENT_START_ARGUMENT,
     BinaryUpdateError,
+    apply_staged_update,
     binary_install_root,
+    cleanup_staged_updates,
+    launch_apply_helper,
+    run_apply_command,
     stage_binary_update,
 )
 
@@ -439,3 +450,322 @@ def test_the_staging_directory_cannot_be_inside_the_installation(tmp_path):
         )
 
     assert not list(root.glob(".quickfile-update-*"))
+
+
+def staged_update(tmp_path, system="Linux"):
+    root, _executable = make_install(tmp_path, system)
+    if system == "Windows":
+        archive = make_zip(tmp_path, windows_payload)
+    elif system == "Darwin":
+        archive = make_tar(tmp_path, macos_payload, MACOS_ARCHIVE)
+    else:
+        archive = make_tar(tmp_path, linux_payload)
+    staged = stage_binary_update(
+        archive, "0.21.94", install_root=root, system=system
+    )
+    return staged, root
+
+
+def read_manifest(staged):
+    path = staged.staging_root / "staged.json"
+    return json.loads(path.read_text(encoding="utf-8"))
+
+
+def test_a_staged_update_replaces_the_installation_and_restarts(tmp_path):
+    staged, root = staged_update(tmp_path)
+    launched = []
+
+    applied = apply_staged_update(
+        staged.staging_root,
+        launcher=lambda executable, system, install_root: launched.append(
+            (Path(executable), system, Path(install_root))
+        ),
+        retry_delay=0,
+    )
+
+    assert applied == root / "QuickFile"
+    assert (root / "QuickFile").read_bytes() == b"new"
+    assert (root / "_internal" / "new.txt").read_text(encoding="utf-8") == "new"
+    assert not (root / "resources" / "old.txt").exists()
+    assert launched == [(root / "QuickFile", "linux", root)]
+    assert read_manifest(staged)["state"] == "applied"
+    assert not (staged.staging_root / "previous").exists()
+    assert (
+        staged.backup_root / "QuickFile"
+    ).read_bytes() == b"old executable"
+
+
+def test_a_staged_macos_bundle_is_replaced_as_a_whole(tmp_path):
+    staged, root = staged_update(tmp_path, "Darwin")
+    launched = []
+
+    apply_staged_update(
+        staged.staging_root,
+        launcher=lambda executable, system, install_root: launched.append(
+            (Path(executable), system, Path(install_root))
+        ),
+        retry_delay=0,
+    )
+
+    executable = root / "Contents" / "MacOS" / "QuickFile"
+    assert launched == [(executable, "macos", root)]
+    assert executable.read_bytes() == b"new"
+    assert not (root / "Contents" / "Resources" / "old.txt").exists()
+    assert (root / "Contents" / "Frameworks" / "plugins").is_symlink()
+
+
+def test_a_staged_windows_update_is_applied_from_a_zip(tmp_path):
+    staged, root = staged_update(tmp_path, "Windows")
+
+    apply_staged_update(
+        staged.staging_root,
+        launcher=lambda *args: None,
+        retry_delay=0,
+    )
+
+    assert (root / "QuickFile.exe").read_bytes() == b"new"
+    assert (root / "_internal" / "new.txt").read_text(encoding="utf-8") == "new"
+
+
+def test_applying_without_a_restart_only_moves_the_files(tmp_path):
+    staged, root = staged_update(tmp_path)
+    launched = []
+
+    apply_staged_update(
+        staged.staging_root,
+        launcher=lambda *args: launched.append(args),
+        restart=False,
+        retry_delay=0,
+    )
+
+    assert launched == []
+    assert (root / "QuickFile").read_bytes() == b"new"
+
+
+def test_a_failed_payload_move_restores_the_current_installation(
+    tmp_path, monkeypatch
+):
+    staged, root = staged_update(tmp_path)
+    real_replace = os.replace
+
+    def fail_payload(source, target):
+        if Path(source) == staged.payload_root:
+            raise OSError("busy")
+        return real_replace(source, target)
+
+    monkeypatch.setattr("app.binary_update.os.replace", fail_payload)
+
+    with pytest.raises(BinaryUpdateError, match="into place"):
+        apply_staged_update(
+            staged.staging_root,
+            launcher=lambda *args: None,
+            retry_delay=0,
+            retry_attempts=1,
+        )
+
+    assert (root / "QuickFile").read_bytes() == b"old executable"
+    assert (root / "resources" / "old.txt").read_text(encoding="utf-8") == "old"
+    assert (
+        staged.staging_root / "payload" / "QuickFile" / "QuickFile"
+    ).read_bytes() == b"new"
+    assert read_manifest(staged)["state"] == "staged"
+
+
+def test_a_failed_restart_rolls_the_installation_back(tmp_path):
+    staged, root = staged_update(tmp_path)
+    launched = []
+
+    def launcher(executable, system, install_root):
+        launched.append(Path(executable))
+        if len(launched) == 1:
+            raise OSError("cannot start")
+        return None
+
+    with pytest.raises(BinaryUpdateError, match="could not be started"):
+        apply_staged_update(
+            staged.staging_root, launcher=launcher, retry_delay=0
+        )
+
+    assert (root / "QuickFile").read_bytes() == b"old executable"
+    assert (root / "resources" / "old.txt").read_text(encoding="utf-8") == "old"
+    assert (
+        staged.staging_root / "payload" / "QuickFile" / "QuickFile"
+    ).read_bytes() == b"new"
+    assert read_manifest(staged)["state"] == "staged"
+    assert launched == [root / "QuickFile", root / "QuickFile"]
+
+
+def test_applying_without_staged_metadata_is_rejected(tmp_path):
+    staging = tmp_path / ".quickfile-update-0.21.94-broken"
+    staging.mkdir()
+
+    with pytest.raises(BinaryUpdateError, match="metadata"):
+        apply_staged_update(staging, launcher=lambda *args: None)
+
+
+def test_a_manifest_outside_the_staging_parent_is_rejected(tmp_path):
+    staged, _root = staged_update(tmp_path)
+    elsewhere = tmp_path / "elsewhere" / "QuickFile"
+    elsewhere.mkdir(parents=True)
+    manifest = read_manifest(staged)
+    manifest["install_root"] = str(elsewhere)
+    (staged.staging_root / "staged.json").write_text(
+        json.dumps(manifest), encoding="utf-8"
+    )
+
+    with pytest.raises(BinaryUpdateError, match="belong|installation"):
+        apply_staged_update(staged.staging_root, launcher=lambda *args: None)
+
+
+def test_the_helper_runs_from_the_backup_copy(tmp_path):
+    staged, _root = staged_update(tmp_path)
+    calls = {}
+
+    class Process:
+        pid = 1
+
+    def fake_popen(args, **kwargs):
+        calls["args"] = list(args)
+        calls["kwargs"] = kwargs
+        return Process()
+
+    process = launch_apply_helper(
+        staged,
+        popen=fake_popen,
+        parent_pid=4321,
+        parent_start_time=99.5,
+        working_directory="/tmp/work",
+    )
+
+    assert process.pid == 1
+    assert calls["args"][0] == str(staged.backup_root / "QuickFile")
+    assert APPLY_UPDATE_ARGUMENT in calls["args"]
+    assert str(staged.staging_root) in calls["args"]
+    assert PARENT_PID_ARGUMENT in calls["args"]
+    assert "4321" in calls["args"]
+    assert PARENT_START_ARGUMENT in calls["args"]
+    assert "99.5" in calls["args"]
+    assert "/tmp/work" in calls["args"]
+    assert calls["kwargs"]["close_fds"] is True
+    assert calls["kwargs"]["cwd"] == str(staged.staging_root)
+
+
+def test_the_macos_helper_uses_the_executable_inside_the_bundle(tmp_path):
+    staged, _root = staged_update(tmp_path, "Darwin")
+    calls = {}
+
+    def fake_popen(args, **kwargs):
+        calls["args"] = list(args)
+        return object()
+
+    launch_apply_helper(
+        staged, popen=fake_popen, parent_pid=1, parent_start_time=None
+    )
+
+    assert calls["args"][0] == str(
+        staged.backup_root / "Contents" / "MacOS" / "QuickFile"
+    )
+
+
+def test_the_helper_waits_for_the_running_process_then_applies(tmp_path):
+    staged, _root = staged_update(tmp_path)
+    events = []
+
+    def wait(pid, create_time):
+        events.append(("wait", pid, create_time))
+
+    def apply(staging_root, **kwargs):
+        events.append(("apply", Path(staging_root), kwargs))
+
+    code = run_apply_command(
+        [
+            "QuickFile",
+            APPLY_UPDATE_ARGUMENT,
+            str(staged.staging_root),
+            PARENT_PID_ARGUMENT,
+            "77",
+            PARENT_START_ARGUMENT,
+            "123.5",
+        ],
+        wait_for_exit=wait,
+        apply=apply,
+    )
+
+    assert code == 0
+    assert events[0] == ("wait", 77, 123.5)
+    assert events[1][0] == "apply"
+    assert events[1][1] == staged.staging_root
+
+
+def test_the_helper_reports_an_apply_failure(tmp_path):
+    staged, _root = staged_update(tmp_path)
+    notified = []
+
+    def apply(staging_root, **kwargs):
+        raise BinaryUpdateError("disk full")
+
+    code = run_apply_command(
+        [
+            "QuickFile",
+            APPLY_UPDATE_ARGUMENT,
+            str(staged.staging_root),
+            PARENT_PID_ARGUMENT,
+            "77",
+        ],
+        wait_for_exit=lambda *args: None,
+        apply=apply,
+        notify=notified.append,
+    )
+
+    assert code == 1
+    assert "disk full" in notified[0]
+    log = (staged.staging_root / "apply-error.txt").read_text(encoding="utf-8")
+    assert "disk full" in log
+
+
+def test_cleanup_removes_applied_staging_but_keeps_manual_updates(tmp_path):
+    applied = tmp_path / ".quickfile-update-0.21.94-applied"
+    applied.mkdir()
+    (applied / "staged.json").write_text(
+        json.dumps({"state": "applied"}), encoding="utf-8"
+    )
+    manual = tmp_path / ".quickfile-update-0.21.94-manual"
+    manual.mkdir()
+    (manual / "staged.json").write_text(
+        json.dumps({"state": "staged"}), encoding="utf-8"
+    )
+    unrelated = tmp_path / "QuickFile"
+    unrelated.mkdir()
+
+    removed = cleanup_staged_updates(parent=tmp_path)
+
+    assert removed == [applied]
+    assert not applied.exists()
+    assert manual.exists()
+    assert unrelated.exists()
+
+
+def test_cleanup_removes_old_incomplete_staging_directories(tmp_path):
+    old = tmp_path / ".quickfile-update-0.21.94-crashed"
+    old.mkdir()
+    recent = tmp_path / ".quickfile-update-0.21.94-running"
+    recent.mkdir()
+    now = time.time()
+    os.utime(old, (now - 3 * 24 * 3600, now - 3 * 24 * 3600))
+
+    removed = cleanup_staged_updates(parent=tmp_path, now=now)
+
+    assert removed == [old]
+    assert not old.exists()
+    assert recent.exists()
+
+
+def test_a_malformed_manifest_is_treated_as_stale(tmp_path):
+    broken = tmp_path / ".quickfile-update-0.21.94-broken"
+    broken.mkdir()
+    (broken / "staged.json").write_text("{not json", encoding="utf-8")
+
+    removed = cleanup_staged_updates(parent=tmp_path)
+
+    assert removed == [broken]
+    assert not broken.exists()
