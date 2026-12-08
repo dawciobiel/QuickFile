@@ -6,6 +6,7 @@ import os
 import shutil
 import time
 from app.plugin_system.api import PluginTask
+from utils.win_paths import extended_path
 
 
 def _speed_limit(value):
@@ -36,10 +37,11 @@ class CopyTask(PluginTask):
         
         # Calculate total size
         for src in self.source_paths:
-            if os.path.isfile(src):
-                self.total_size += os.path.getsize(src)
-            elif os.path.isdir(src):
-                for root, _, files in os.walk(src):
+            native_src = extended_path(src)
+            if os.path.isfile(native_src):
+                self.total_size += os.path.getsize(native_src)
+            elif os.path.isdir(native_src):
+                for root, _, files in os.walk(native_src):
                     for f in files:
                         self.total_size += os.path.getsize(os.path.join(root, f))
 
@@ -48,20 +50,23 @@ class CopyTask(PluginTask):
 
         for src in self.source_paths:
             ctx.check_cancelled()
-            
-            basename = os.path.basename(src)
-            dest = os.path.join(self.destination_path, basename)
-            
-            if os.path.isdir(src):
-                self._copy_tree_recursive(ctx, src, dest)
+
+            native_src = extended_path(src)
+            basename = os.path.basename(native_src)
+            dest = os.path.join(extended_path(self.destination_path), basename)
+
+            if os.path.isdir(native_src):
+                self._copy_tree_recursive(ctx, native_src, dest)
             elif not self.overwrite and os.path.lexists(dest):
-                self._skip_file(ctx, src)
+                self._skip_file(ctx, native_src)
             else:
-                self._copy_file_chunked(ctx, src, dest)
+                self._copy_file_chunked(ctx, native_src, dest)
 
         self._report_progress(ctx, force=True)
 
     def _copy_tree_recursive(self, ctx, src, dest):
+        src = extended_path(src)
+        dest = extended_path(dest)
         ctx.check_cancelled()
         
         os.makedirs(dest, exist_ok=True)
@@ -80,6 +85,8 @@ class CopyTask(PluginTask):
                 self._copy_file_chunked(ctx, src_path, dest_path)
 
     def _copy_file_chunked(self, ctx, src, dest):
+        src = extended_path(src)
+        dest = extended_path(dest)
         ctx.check_cancelled()
         ctx.wait_if_paused()
 
@@ -107,7 +114,7 @@ class CopyTask(PluginTask):
     def _skip_file(self, ctx, src):
         """Count a file that is already in the destination as processed."""
         try:
-            self.processed_size += os.path.getsize(src)
+            self.processed_size += os.path.getsize(extended_path(src))
         except OSError:
             pass
         self._report_progress(ctx)

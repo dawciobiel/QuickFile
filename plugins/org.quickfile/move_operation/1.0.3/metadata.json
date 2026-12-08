@@ -1,7 +1,7 @@
 {
   "id": "org.quickfile.move_operation",
   "name": "Standard Move Operation",
-  "version": "1.0.2",
+  "version": "1.0.3",
   "type": "standard_operations",
   "description": "Provides standard file move functionality.",
   "author": "Dawid Bielecki",

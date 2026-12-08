@@ -45,6 +45,7 @@ HIDDEN_IMPORTS = (
     "utils.dialogs",
     "utils.encoding",
     "utils.icon_manager",
+    "utils.win_paths",
 )
 
 
