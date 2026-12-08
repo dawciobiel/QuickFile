@@ -25,12 +25,15 @@ jobs:
           - os: ubuntu-22.04
             source: dist/binary/QuickFile
             executable: dist/binary/QuickFile/QuickFile
+            signing: none
           - os: windows-latest
             source: dist/binary/QuickFile
             executable: dist/binary/QuickFile/QuickFile.exe
+            signing: windows
           - os: macos-latest
             source: dist/binary/QuickFile.app
             executable: dist/binary/QuickFile.app/Contents/MacOS/QuickFile
+            signing: macos
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
@@ -59,10 +62,52 @@ jobs:
         shell: bash
         run: |
           python scripts/package_builder/build_app.py --dist dist/binary --work build/binary
-          python scripts/package_builder/archive_binary.py \
+
+      # The same command runs on every platform. Without the matching
+      # secrets it reports "not configured" and the build stays unsigned;
+      # partial secrets fail here before anything is published.
+      - name: Check signing configuration
+        shell: bash
+        env:
+          QUICKFILE_WINDOWS_CERTIFICATE_BASE64: ${{ secrets.QUICKFILE_WINDOWS_CERTIFICATE_BASE64 }}
+          QUICKFILE_WINDOWS_CERTIFICATE_PASSWORD: ${{ secrets.QUICKFILE_WINDOWS_CERTIFICATE_PASSWORD }}
+          QUICKFILE_MACOS_CERTIFICATE_BASE64: ${{ secrets.QUICKFILE_MACOS_CERTIFICATE_BASE64 }}
+          QUICKFILE_MACOS_CERTIFICATE_PASSWORD: ${{ secrets.QUICKFILE_MACOS_CERTIFICATE_PASSWORD }}
+          QUICKFILE_MACOS_SIGNING_IDENTITY: ${{ secrets.QUICKFILE_MACOS_SIGNING_IDENTITY }}
+          QUICKFILE_MACOS_NOTARY_APPLE_ID: ${{ secrets.QUICKFILE_MACOS_NOTARY_APPLE_ID }}
+          QUICKFILE_MACOS_NOTARY_PASSWORD: ${{ secrets.QUICKFILE_MACOS_NOTARY_PASSWORD }}
+          QUICKFILE_MACOS_NOTARY_TEAM_ID: ${{ secrets.QUICKFILE_MACOS_NOTARY_TEAM_ID }}
+        run: |
+          python scripts/package_builder/sign_binary.py \
+            --system "${{ matrix.signing }}" \
             --source "${{ matrix.source }}" \
-            --output dist/release \
-            --version "$(python -c 'import __version__; print(__version__.__version__)')"
+            --check
+
+      - name: Sign Windows binary
+        if: matrix.signing == 'windows'
+        shell: bash
+        env:
+          QUICKFILE_WINDOWS_CERTIFICATE_BASE64: ${{ secrets.QUICKFILE_WINDOWS_CERTIFICATE_BASE64 }}
+          QUICKFILE_WINDOWS_CERTIFICATE_PASSWORD: ${{ secrets.QUICKFILE_WINDOWS_CERTIFICATE_PASSWORD }}
+        run: |
+          python scripts/package_builder/sign_binary.py \
+            --system windows \
+            --source "${{ matrix.source }}"
+
+      - name: Sign and notarize macOS binary
+        if: matrix.signing == 'macos'
+        shell: bash
+        env:
+          QUICKFILE_MACOS_CERTIFICATE_BASE64: ${{ secrets.QUICKFILE_MACOS_CERTIFICATE_BASE64 }}
+          QUICKFILE_MACOS_CERTIFICATE_PASSWORD: ${{ secrets.QUICKFILE_MACOS_CERTIFICATE_PASSWORD }}
+          QUICKFILE_MACOS_SIGNING_IDENTITY: ${{ secrets.QUICKFILE_MACOS_SIGNING_IDENTITY }}
+          QUICKFILE_MACOS_NOTARY_APPLE_ID: ${{ secrets.QUICKFILE_MACOS_NOTARY_APPLE_ID }}
+          QUICKFILE_MACOS_NOTARY_PASSWORD: ${{ secrets.QUICKFILE_MACOS_NOTARY_PASSWORD }}
+          QUICKFILE_MACOS_NOTARY_TEAM_ID: ${{ secrets.QUICKFILE_MACOS_NOTARY_TEAM_ID }}
+        run: |
+          python scripts/package_builder/sign_binary.py \
+            --system macos \
+            --source "${{ matrix.source }}"
 
       - name: Verify the binary starts
         shell: bash
@@ -70,6 +115,16 @@ jobs:
           python scripts/package_builder/smoke_binary.py \
             --executable "${{ matrix.executable }}" \
             --timeout 25
+
+      # Archive after signing so the published files carry the signature and
+      # the stapled notarization ticket.
+      - name: Create release archive
+        shell: bash
+        run: |
+          python scripts/package_builder/archive_binary.py \
+            --source "${{ matrix.source }}" \
+            --output dist/release \
+            --version "$(python -c 'import __version__; print(__version__.__version__)')"
 
       - name: Upload binary archive
         uses: actions/upload-artifact@v4

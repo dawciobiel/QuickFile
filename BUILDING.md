@@ -117,10 +117,13 @@ Unpacking a Linux or Windows archive creates a `QuickFile/` directory with the
 executable and all bundled data. The macOS archive contains the complete
 `QuickFile.app` bundle. Archives are deterministic and keep the executable bit.
 
-The release workflow builds all three platforms, starts each binary with
+The release workflow builds all three platforms, signs them when certificates
+are configured, starts each binary with
 `scripts/package_builder/smoke_binary.py` and only then publishes the archives
-next to the wheel. The macOS build is not signed or notarized yet, so Gatekeeper
-may ask for confirmation on first launch.
+next to the wheel. Without the signing secrets the macOS build is not signed or
+notarized, so Gatekeeper may ask for confirmation on first launch; Windows
+binaries are then unsigned as well. How to configure the optional certificates
+is described in `docs/architecture/code-signing.md`.
 
 ```sh
 python scripts/package_builder/smoke_binary.py \
