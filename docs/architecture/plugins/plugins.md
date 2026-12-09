@@ -420,8 +420,9 @@ Wzorcową migracją jest `checksum_standard`
 
 Wszystkie bundlowane, sandboxowane wtyczki z zadaniami używają stylu jawnego:
 `checksum_standard`, `directory_size`, `copy_operation`, `delete_operation`,
-`move_operation`, `file_splitter`, `rar_archiver`, `search_standard` oraz
-`zip_archiver`. Kontrakt pilnuje `tests/unit/test_bundled_task_plugins_api.py`:
+`move_operation`, `file_splitter`, `rar_archiver`, `search_standard`,
+`sevenzip_archiver` oraz `zip_archiver`. Kontrakt pilnuje
+`tests/unit/test_bundled_task_plugins_api.py`:
 klasa wtyczki dziedziczy po `TaskPlugin`, `create_task` zwraca `PluginTask`,
 `run` przyjmuje kontekst, a moduły wtyczki nie używają `AbstractTask`,
 `self.context`, `emit_progress`, `emit_event` ani `request_user_input`.
@@ -440,7 +441,13 @@ Wspólny interfejs dla wszystkich wtyczek.
 Interfejs dla wtyczek obsługujących archiwizację.
 *   `get_supported_extensions()`: Zwraca listę obsługiwanych rozszerzeń (np. `['.zip']` albo `['zip']`; host normalizuje wielkość liter i wiodącą kropkę).
 *   `create_archive(source_paths, destination_path, options, progress_callback, task_context, task, send_trace)`: Tworzy archiwum.
-*   `extract_archive(archive_path, destination_path, options, progress_callback, task_context, task, send_trace)`: Wypakowuje archiwum. Wpisy wychodzące poza katalog docelowy (`../`, ścieżki absolutne) muszą być odrzucone przed zapisem — `zip_archiver` zgłasza wtedy `ValueError`.
+*   `extract_archive(archive_path, destination_path, options, progress_callback, task_context, task, send_trace)`: Wypakowuje archiwum. Wpisy wychodzące poza katalog docelowy (`../`, ścieżki absolutne) muszą być odrzucone przed zapisem — `zip_archiver` i `sevenzip_archiver` zgłaszają wtedy `ValueError`.
+
+### 7z (`sevenzip_archiver`)
+
+Wbudowana wtyczka `org.quickfile.sevenzip_archiver` tworzy i wypakowuje
+archiwa `.7z` przez `py7zr`, bez zewnętrznego programu. Szczegóły, ustawienia
+i zasady bezpieczeństwa: `docs/architecture/plugins/sevenzip-archiver.md`.
 
 ### `DiskUtilsPlugin` (Typ: `disk_utils`)
 Interfejs dla wtyczek dostarczających informacje o systemie plików i dyskach. Służy do oddzielenia warstwy prezentacji (UI) od warstwy dostępu do danych systemowych.

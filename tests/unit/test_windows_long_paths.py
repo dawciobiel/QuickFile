@@ -6,9 +6,9 @@
 
 The pure string rules live in ``test_win_paths.py`` and run everywhere. These
 tests create paths longer than ``MAX_PATH`` and exercise the real file
-manager, copy/move/delete tasks, ZIP archiver, search, checksums, file
-splitting, viewer and editor. They are skipped on Linux and macOS and run in
-the dedicated Windows CI job.
+manager, copy/move/delete tasks, ZIP archiver, 7z archiver, search, checksums,
+file splitting, viewer and editor. They are skipped on Linux and macOS and run
+in the dedicated Windows CI job.
 """
 
 import hashlib
@@ -219,6 +219,21 @@ def test_extract_writes_a_long_member_name(tmp_path):
 
         target = os.path.join(extracted_dir, *member.split("/"))
         assert exists(target)
+
+
+def test_7z_round_trip_keeps_long_paths_and_names(tmp_path):
+    with load_plugin_modules("sevenzip_archiver") as tasks:
+        source_dir = make_long_directory(tmp_path / "source")
+        source = write_file(source_dir, "payload.bin")
+        archive_dir = make_long_directory(tmp_path / "archives")
+        archive = os.path.join(archive_dir, "archive.7z")
+
+        tasks.CreateSevenZipTask([source], archive, {}).run(FakeContext())
+        assert exists(archive)
+
+        extracted_dir = make_long_directory(tmp_path / "extracted")
+        tasks.ExtractSevenZipTask(archive, extracted_dir, {}).run(FakeContext())
+        assert exists(os.path.join(extracted_dir, "payload.bin"))
 
 
 def test_search_finds_items_in_a_long_path(tmp_path):

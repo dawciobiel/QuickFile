@@ -59,7 +59,7 @@ def test_the_command_includes_modules_used_by_bundled_plugins(tmp_path):
 
     command = build_app.build_command(project_root=root)
 
-    for module in ("utils.encoding", "utils.icon_manager", "utils.win_paths", "pygments.lexers"):
+    for module in ("utils.encoding", "utils.icon_manager", "utils.win_paths", "pygments.lexers", "py7zr"):
         assert f"--hidden-import={module}" in command
 
 

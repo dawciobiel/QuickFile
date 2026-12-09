@@ -36,6 +36,7 @@ def test_the_contract_covers_the_plugins_that_need_third_party_libraries():
     assert {metadata["id"] for _, metadata in CASES} >= {
         "org.quickfile.delete_operation",
         "org.quickfile.rar_archiver",
+        "org.quickfile.sevenzip_archiver",
     }
 
 

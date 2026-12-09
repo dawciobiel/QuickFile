@@ -86,6 +86,14 @@ TASK_CASES = {
         "search",
         lambda tmp: {"start_path": str(tmp), "options": {}},
     ),
+    "org.quickfile.sevenzip_archiver": (
+        "create_archive",
+        lambda tmp: {
+            "source_paths": [str(tmp / "file.txt")],
+            "destination_path": str(tmp / "archive.7z"),
+            "options": {},
+        },
+    ),
     "org.quickfile.zip_archiver": (
         "create_archive",
         lambda tmp: {

@@ -106,7 +106,7 @@
 
 - [ ] **Plugin: Cloud Integration**: Stworzenie pluginu do integracji z popularnymi chmurami (np. Dropbox, Google Drive).
 
-- [ ] **Plugin: Advanced Archive Support**: Rozszerzenie obsługi archiwów o nowe formaty, np. 7z, lub dodanie możliwości pakowania do formatu RAR (jeśli licencja na to pozwala).
+- [x] **Plugin: Advanced Archive Support**: Dodano wbudowaną wtyczkę `org.quickfile.sevenzip_archiver` 1.0.0, która tworzy i wypakowuje archiwa `.7z` przez `py7zr` — bez zewnętrznego programu. Obsługuje ustawienia kompresji LZMA2/Store, postęp, pauzę i anulowanie, a wpisy wychodzące poza katalog docelowy są odrzucane. `py7zr` jest zależnością hosta (`flake.nix`, `requirements.txt`, `pyproject.toml`) i ukrytym importem PyInstallera. Testy: `tests/unit/test_sevenzip_archiver_plugin.py`; opis: `docs/architecture/plugins/sevenzip-archiver.md`. Pakowanie do RAR pozostaje poza zakresem ze względu na licencję.
 
 ## Zrobione / Zaimplementowane częściowo
 

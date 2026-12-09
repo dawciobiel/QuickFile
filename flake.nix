@@ -19,6 +19,7 @@
           pygments
           psutil
           rarfile
+          py7zr
           send2trash
           packaging
           pillow # used by scripts/slice_spritesheet.py
