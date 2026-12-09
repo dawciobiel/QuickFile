@@ -66,7 +66,7 @@ class MainWindow(QMainWindow):
         uic.loadUi(get_resource_path("ui/main_window.ui"), self)
         translate_widgets(self)
         self.setWindowTitle(f"QuickFile v{__version__}")
-        self.setWindowIcon(QIcon(get_resource_path("resources/icons/app_icon.png")))
+        self.setWindowIcon(QIcon(get_resource_path("resources/icons/app_icon.ico")))
 
         # Initialize KeyboardEventManager early, as FolderBrowser needs it.
         # The dependent objects (app_handler, folder_browser) will be set later.
