@@ -5,6 +5,13 @@
 import os
 import fnmatch
 from app.plugin_system.api import PluginTask
+from utils.win_paths import display_path, extended_path
+
+
+def _comparison_key(path):
+    """Normalise a path so Windows compares it case-insensitively."""
+    return os.path.normcase(os.path.abspath(display_path(path)))
+
 
 class SearchTask(PluginTask):
     def __init__(self, start_path, options):
@@ -21,7 +28,10 @@ class SearchTask(PluginTask):
         if not self.case_sensitive:
             self.file_name_pattern = self.file_name_pattern.lower()
 
-        for root, dirs, files in os.walk(self.start_path, topdown=True):
+        native_start = extended_path(self.start_path)
+        excluded = {_comparison_key(path) for path in self.exclude_paths}
+
+        for root, dirs, files in os.walk(native_start, topdown=True):
             if ctx.is_cancelled():
                 ctx.event("log", {"message": "Search cancelled during directory walk."})
             ctx.check_cancelled()
@@ -32,7 +42,11 @@ class SearchTask(PluginTask):
                 dirs[:] = [d for d in dirs if not d.startswith('.')]
             
             # Filter out excluded paths
-            dirs[:] = [d for d in dirs if os.path.join(root, d) not in self.exclude_paths]
+            dirs[:] = [
+                d
+                for d in dirs
+                if _comparison_key(os.path.join(root, d)) not in excluded
+            ]
 
             # Process files
             for file in files:
@@ -44,7 +58,7 @@ class SearchTask(PluginTask):
                 
                 if fnmatch.fnmatch(file_to_match, self.file_name_pattern):
                     full_path = os.path.join(root, file)
-                    ctx.event("item_found", {"path": full_path})
+                    ctx.event("item_found", {"path": display_path(full_path)})
         
         ctx.event("log", {"message": "Search task finished."})
         return "Search complete" # Jawny return

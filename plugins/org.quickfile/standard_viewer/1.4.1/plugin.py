@@ -14,6 +14,7 @@ if current_dir not in sys.path:
 
 from plugins.base import ViewerPlugin
 import file_viewer_dialog
+from utils.win_paths import display_path, extended_path
 
 
 class StandardViewerPlugin(ViewerPlugin):
@@ -31,9 +32,10 @@ class StandardViewerPlugin(ViewerPlugin):
     def can_view(self, file_path: str) -> bool:
         # For now, let's say it can view any file.
         # The dialog itself will handle binary/unsupported files.
-        return os.path.isfile(file_path)
+        return os.path.isfile(extended_path(file_path))
 
     def view_file(self, file_path: str, theme_manager=None, parent: QWidget = None, *args, **kwargs):
+        file_path = display_path(file_path)
         # If a viewer for this file is already open, just bring it to the front
         if file_path in self.open_viewers and not self.open_viewers[file_path].isHidden():
             viewer = self.open_viewers[file_path]

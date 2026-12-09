@@ -92,7 +92,7 @@
 
 - [x] **Feature: Windows — długie ścieżki i nazwy plików**:
     - `utils/win_paths.py` dodaje prefiks `\\?\` / `\\?\UNC\` tylko na granicy systemu plików, więc ścieżki dłuższe niż `MAX_PATH` działają bez skracania ani zmiany nazwy pliku. `display_path()` usuwa prefiks z komunikatów i logów. Objęte są: tworzenie pliku/folderu i zmiana nazwy (`file_operations/file_manager.py`), kopiowanie, przenoszenie, trwałe usuwanie/kosz oraz tworzenie i rozpakowywanie ZIP. Nazwy nielegalne w Windows (zarezerwowane typu `CON`, znaki `<>:"/\|?*`, znaki sterujące, końcowa kropka/spacja, > 255 jednostek UTF-16) są odrzucane z komunikatem w języku UI; walidacja działa tylko na Windows. Testy: `tests/unit/test_win_paths.py`, `tests/unit/test_windows_long_paths.py`; job `windows-paths` w CI; opis: `docs/architecture/windows-paths.md`.
-    - Poza zakresem pozostają: wyszukiwanie, checksumy, dzielenie plików, podgląd i edytor.
+    - Objęto również wyszukiwanie, checksumy, dzielenie i scalanie plików oraz podgląd i edytor: długie ścieżki działają w odczycie i zapisie, a wyniki wyszukiwania trafiają do UI bez prefiksu. Podgląd obrazów wczytuje bajty przez ścieżkę rozszerzoną, więc Qt nie otwiera `\\?\` bezpośrednio.
 
 - [x] **Feature: Relaunch with admin rights**: Akcja **Plik → Uruchom ponownie jako administrator** (`file.relaunch_admin`): `pkexec` na Linuksie z zachowaniem zmiennych sesji graficznej, UAC przez `ShellExecuteW` na Windows i `osascript` na macOS. Blokada przy aktywnych zadaniach oraz informacja, gdy aplikacja już działa z uprawnieniami administratora. Specyfikacja: `docs/architecture/admin-relaunch.md`.
 

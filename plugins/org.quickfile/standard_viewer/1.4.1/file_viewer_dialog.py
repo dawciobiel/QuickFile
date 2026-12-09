@@ -26,6 +26,7 @@ from app.translation_manager import translation_manager
 from app.theme_manager import ThemeManager
 from utils.encoding import COMMON_ENCODINGS, DEFAULT_ENCODING, detect_encoding
 from utils.icon_manager import get_colorized_icon
+from utils.win_paths import display_path, extended_path
 
 #: Display label for each codec offered by the encoding selector.
 ENCODING_LABELS = {
@@ -105,7 +106,7 @@ class FileViewerWindow(QMainWindow):
 
         self.setWindowFlags(Qt.WindowType.Window)
 
-        self.file_path = file_path
+        self.file_path = display_path(file_path)
         self.theme_manager = theme_manager
         self.raw_bytes = b''
         self.current_view_mode = 'text'
@@ -233,10 +234,11 @@ class FileViewerWindow(QMainWindow):
 
     def _load_file(self):
         file_extension = os.path.splitext(self.file_path)[1].lower()
+        native_path = extended_path(self.file_path)
 
         # Read file content first
         try:
-            with open(self.file_path, 'rb') as f:
+            with open(native_path, 'rb') as f:
                 self.raw_bytes = f.read(1024 * 1024 * 10)  # Read max 10MB
         except Exception as e:
             self.text_edit.setPlainText(
@@ -256,7 +258,12 @@ class FileViewerWindow(QMainWindow):
         self.picture_mode_action.setEnabled(False)
 
         if file_extension in self.IMAGE_EXTENSIONS:
-            self.original_pixmap = QPixmap(self.file_path)
+            self.original_pixmap = QPixmap()
+            try:
+                with open(native_path, 'rb') as image_file:
+                    self.original_pixmap.loadFromData(image_file.read())
+            except OSError:
+                pass
             if not self.original_pixmap.isNull():
                 self.picture_mode_action.setEnabled(True)
                 self.picture_mode_action.setChecked(True)

@@ -6,6 +6,7 @@ import os
 import sys
 from PyQt6.QtWidgets import QWidget
 from plugins.base import EditorPlugin
+from utils.win_paths import display_path
 
 
 class StandardEditorPlugin(EditorPlugin):
@@ -24,7 +25,7 @@ class StandardEditorPlugin(EditorPlugin):
         return True
 
     def open_editor(self, file_path: str, theme_manager, parent: QWidget = None):
-        file_path = os.path.abspath(file_path)
+        file_path = display_path(os.path.abspath(display_path(file_path)))
 
         existing = self.open_editors.get(file_path)
         if existing is not None:

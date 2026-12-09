@@ -58,10 +58,19 @@ Prefiks jest używany w:
 * `delete_operation` — trwałe usuwanie i próba kosza; kosz najpierw dostaje
   zwykłą ścieżkę, a przy błędzie ponawia z rozszerzoną,
 * `zip_archiver` — tworzenie archiwum i rozpakowywanie, w tym długie nazwy
-  wpisów ZIP.
+  wpisów ZIP,
+* `search_standard` — przeszukiwanie długich katalogów; wykluczenia są
+  porównywane po znormalizowanej ścieżce, a wyniki trafiają do UI bez prefiksu,
+* `checksum_standard` — obliczanie sum kontrolnych długich plików,
+* `file_splitter` — dzielenie i scalanie plików, w tym plik `.crc32`,
+* `standard_viewer` — odczyt tekstu i obrazów; obraz jest wczytywany z bajtów,
+  więc Qt nie musi otwierać ścieżki rozszerzonej,
+* `standard_editor` — wczytywanie, przeładowanie i zapis pliku, także przez
+  **Save As**.
 
-Wyszukiwanie, checksumy, dzielenie plików, podgląd i edytor nie są jeszcze
-objęte; to kolejny etap.
+Wszystkie operacje nadal posługują się zwykłą ścieżką w interfejsie, nazwach
+plików i rejestrach otwartych okien; prefiks istnieje wyłącznie w wywołaniach
+systemu plików.
 
 ## Bezpieczeństwo
 
@@ -76,4 +85,5 @@ Windows.
 Logika prefiksów i nazw jest testowana na każdej platformie bez dotykania
 dysku. Prawdziwe zachowanie Windows sprawdza osobny job `windows-paths` w
 `.github/workflows/ci.yml`: tworzy katalogi o ścieżce > 260 znaków i uruchamia
-na nich `FileManager`, kopiowanie, przenoszenie, trwałe usuwanie oraz ZIP.
+na nich `FileManager`, kopiowanie, przenoszenie, trwałe usuwanie, ZIP,
+wyszukiwanie, checksumy, dzielenie/scalanie oraz podgląd i edytor.
