@@ -159,7 +159,7 @@ def test_main_builds_every_bundled_family(tmp_path):
 
     assert exit_code == 0
     assert sorted(path.name for path in tmp_path.glob("*.zip")) == [
-        "icons-1.0.0.zip",
+        "icons-1.0.1.zip",
         "images-1.0.0.zip",
         "sounds-1.0.0.zip",
     ]

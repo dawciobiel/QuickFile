@@ -255,7 +255,7 @@ def test_settings_dialog_shows_resource_versions(
     dialog = SettingsDialog(None, settings, ThemeManager(settings))
     try:
         text = dialog.resource_status_label.text()
-        assert "icons 1.0.0" in text
+        assert "icons 1.0.1" in text
         assert "images 1.0.0" in text
         assert "sounds 1.0.0" in text
     finally:

@@ -50,7 +50,7 @@ The bundled versions are declared in `resources/resource-packages.json`:
 
 ```json
 {
-  "icons": {"name": "Icons", "version": "1.0.0"},
+  "icons": {"name": "Icons", "version": "1.0.1"},
   "images": {"name": "Images", "version": "1.0.0"},
   "sounds": {"name": "Sounds", "version": "1.0.0"}
 }
