@@ -22,5 +22,7 @@ For developers and contributors.
 
 ## Project Management
 
-- [Bugs and TODO](project_management/BUGS.md)
+- [Bugs](project_management/BUGS.md)
+- [Bugs archive](project_management/BUGS-archive.md)
 - [TODO (Polish)](project_management/TODO.PL.md)
+- [TODO archive (Polish)](project_management/TODO-archive.PL.md)
