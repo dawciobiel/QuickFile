@@ -72,6 +72,10 @@ EXPECTED_CAPABILITIES = {
         Capability.ARCHIVE_EXTRACT,
     },
     "org.quickfile.rar_archiver": {Capability.ARCHIVE_EXTRACT},
+    "org.quickfile.sevenzip_archiver": {
+        Capability.ARCHIVE_CREATE,
+        Capability.ARCHIVE_EXTRACT,
+    },
 }
 
 

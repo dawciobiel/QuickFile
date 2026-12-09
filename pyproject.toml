@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "QuickFile"
-version = "0.21.99"
+version = "0.21.100"
 description = "Modular file manager with a plugin system"
 readme = "README.md"
 requires-python = ">=3.10"
@@ -15,6 +15,7 @@ dependencies = [
     "PyQt6>=6.8,<6.9",
     "psutil",
     "rarfile",
+    "py7zr",
     "Send2Trash",
     "Pygments",
 ]

@@ -38,6 +38,7 @@ HIDDEN_IMPORTS = (
     "pygments",
     "pygments.lexers",
     "rarfile",
+    "py7zr",
     # Imported by bundled plugins, which PyInstaller loads as data files and
     # therefore cannot discover through static analysis.
     "app.action_logger",
