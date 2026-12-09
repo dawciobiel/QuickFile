@@ -1,7 +1,7 @@
 {
   "id": "org.quickfile.checksum_standard",
   "name": "Standard Checksum Calculator",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "type": "checksum",
   "description": "Provides standard checksum calculation (CRC32, MD5, SHA1, SHA256).",
   "author": "Dawid Bielecki",

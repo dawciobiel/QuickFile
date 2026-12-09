@@ -6,6 +6,8 @@ import os
 import time
 import zlib
 from app.plugin_system.api import PluginTask, TaskCancelled
+from utils.win_paths import display_path, extended_path
+
 
 class SplitFileTask(PluginTask):
     def __init__(self, source_path, dest_dir, options):
@@ -16,12 +18,15 @@ class SplitFileTask(PluginTask):
     def run(self, ctx):
         chunk_size = self.options.get("chunk_size")
         generate_checksum = self.options.get("generate_checksum", False)
-        
-        if not os.path.exists(self.dest_dir):
-            os.makedirs(self.dest_dir)
-            
-        file_size = os.path.getsize(self.source_path)
-        base_name = os.path.basename(self.source_path)
+
+        native_source = extended_path(self.source_path)
+        native_dest = extended_path(self.dest_dir)
+
+        if not os.path.exists(native_dest):
+            os.makedirs(native_dest)
+
+        file_size = os.path.getsize(native_source)
+        base_name = os.path.basename(native_source)
         
         bytes_read = 0
         part_num = 1
@@ -32,13 +37,13 @@ class SplitFileTask(PluginTask):
         
         f_in = None
         try:
-            with open(self.source_path, 'rb') as f_in:
+            with open(native_source, 'rb') as f_in:
                 while True:
                     ctx.check_cancelled()
                     ctx.wait_if_paused()
                     
                     part_ext = f".{part_num:03d}"
-                    part_path = os.path.join(self.dest_dir, base_name + part_ext)
+                    part_path = os.path.join(native_dest, base_name + part_ext)
                     
                     with open(part_path, 'wb') as f_out:
                         chunk_written = 0
@@ -72,7 +77,7 @@ class SplitFileTask(PluginTask):
                         break
             
             if generate_checksum:
-                crc_path = os.path.join(self.dest_dir, base_name + ".crc32")
+                crc_path = os.path.join(native_dest, base_name + ".crc32")
                 with open(crc_path, 'w', encoding='utf-8') as f_crc:
                     f_crc.write(f"filename={base_name}\n")
                     f_crc.write(f"filenameutf8={base_name}\n")
@@ -96,10 +101,13 @@ class JoinFilesTask(PluginTask):
 
     def run(self, ctx):
         output_filename = self.options.get("output_filename")
-        output_path = os.path.join(self.dest_dir, output_filename)
-        
-        base_dir = os.path.dirname(self.source_path)
-        source_basename = os.path.basename(self.source_path)
+
+        native_source = extended_path(self.source_path)
+        native_dest = extended_path(self.dest_dir)
+        output_path = os.path.join(native_dest, output_filename)
+
+        base_dir = os.path.dirname(native_source)
+        source_basename = os.path.basename(native_source)
         
         # Determine parts logic
         parts = []
@@ -109,7 +117,7 @@ class JoinFilesTask(PluginTask):
         
         if source_basename.endswith(".crc32"):
             try:
-                with open(self.source_path, 'r', encoding='utf-8-sig') as f:
+                with open(native_source, 'r', encoding='utf-8-sig') as f:
                     for line in f:
                         line = line.rstrip('\n')
                         if line.startswith("crc32="):
@@ -151,7 +159,9 @@ class JoinFilesTask(PluginTask):
                 part_name = f"{part_base}.{i:03d}"
                 part_file = os.path.join(base_dir, part_name)
                 if not os.path.exists(part_file):
-                    raise FileNotFoundError(f"Missing part {i}: {part_name}")
+                    raise FileNotFoundError(
+                        f"Missing part {i}: {display_path(part_file)}"
+                    )
                 parts.append(part_file)
         else:
             part_num = 1

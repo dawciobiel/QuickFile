@@ -7,6 +7,7 @@ import os
 import zlib
 
 from app.plugin_system.api import PluginTask
+from utils.win_paths import extended_path
 
 
 class ChecksumTask(PluginTask):
@@ -20,10 +21,11 @@ class ChecksumTask(PluginTask):
         crc = 0
         has_crc32 = 'crc32' in self.algorithms
 
-        file_size = os.path.getsize(self.file_path)
+        native_path = extended_path(self.file_path)
+        file_size = os.path.getsize(native_path)
         bytes_read = 0
 
-        with open(self.file_path, 'rb') as f:
+        with open(native_path, 'rb') as f:
             while True:
                 ctx.check_cancelled()
                 ctx.wait_if_paused()

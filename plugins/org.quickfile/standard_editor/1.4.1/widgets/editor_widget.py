@@ -26,6 +26,7 @@ from PyQt6.QtCore import Qt, QRect, QRegularExpression, pyqtSignal
 from .highlighter import PygmentsHighlighter
 from .line_number_area import LineNumberArea
 from utils.icon_manager import get_colorized_icon
+from utils.win_paths import display_path, extended_path
 from app.translation_manager import translation_manager
 
 DEFAULT_ENCODING = "utf-8"
@@ -46,7 +47,7 @@ class EditorWidget(QWidget):
 
     def __init__(self, file_path: str, theme_manager, parent: QWidget = None):
         super().__init__(parent)
-        self.file_path = file_path
+        self.file_path = display_path(file_path)
         self.theme_manager = theme_manager
         self.last_search_query = ""
         self.encoding = DEFAULT_ENCODING
@@ -544,7 +545,7 @@ class EditorWidget(QWidget):
 
     def load_file_content(self):
         try:
-            with open(self.file_path, "rb") as handle:
+            with open(extended_path(self.file_path), "rb") as handle:
                 data = handle.read()
         except OSError as error:
             self.load_failed = True
@@ -587,7 +588,7 @@ class EditorWidget(QWidget):
         self.encoding_combo.blockSignals(False)
 
     def _read_file(self, encoding: str) -> str:
-        with open(self.file_path, "rb") as handle:
+        with open(extended_path(self.file_path), "rb") as handle:
             return handle.read().decode(encoding)
 
     def set_display_encoding(self, encoding: str) -> bool:
@@ -769,7 +770,7 @@ class EditorWidget(QWidget):
             return False
 
         try:
-            with open(path, "w", encoding=self.encoding) as handle:
+            with open(extended_path(path), "w", encoding=self.encoding) as handle:
                 handle.write(text)
         except OSError as error:
             QMessageBox.warning(
@@ -818,7 +819,7 @@ class EditorWidget(QWidget):
             if not file_path:
                 return False
 
-        file_path = os.path.abspath(file_path)
+        file_path = display_path(os.path.abspath(display_path(file_path)))
         if file_path == self.file_path:
             return self.save_file()
         if not self._write_text_to(file_path):
