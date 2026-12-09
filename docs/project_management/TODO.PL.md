@@ -84,6 +84,10 @@
 - [ ] **Feature: System aktualizacji** (pozostałe etapy):
     - Dodanie certyfikatów Windows/macOS i sekretów repozytorium oraz weryfikacja pełnej ścieżki podpisywania w wydaniu.
 
+- [ ] **Feature: Wybór ikony aplikacji w Ustawieniach**:
+    - Dodać w **Ustawienia → Appearance** wybór ikony aplikacji spośród wbudowanych wariantów `resources/icons/app_icon*.ico` oraz dostarczonych ikon 3D `app_icon_3d_*` (PNG/JPG), a także możliwość wskazania własnego pliku obrazu.
+    - Wybraną ikonę zapisywać w konfiguracji i stosować w głównym oknie oraz jako ikonę aplikacji; przy braku wyboru pozostaje `app_icon.ico`. Zadanie nie jest pilne.
+
 - [ ] **Zabezpieczenie kodu źródłowego**:
     - Zabezpieczenie kodu źródłowego aplikacji przed kradzieżą.
     - Dodanie licencji, ukrycie kodu źródłowego co najmniej w wersji beta.
