@@ -2,7 +2,7 @@
 
 QuickFile is a modern file manager application built using Python and PyQt6, designed to provide an intuitive, user-friendly interface for managing files and directories on your system. This project aims to simplify file browsing, organization, and management tasks while offering a sleek and responsive experience.
 
-![Main Window Screenshot](resources/screenshots/quickfile-mainwindow_tableview_theme-dark_2025-12-29_12-54-40.png)
+![Main Window Screenshot](docs/screenshots/application-main-window.png)
 
 ## Documentation
 

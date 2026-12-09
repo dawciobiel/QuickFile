@@ -168,7 +168,7 @@ python scripts/build_resource_package.py sounds
 
 Wersje zasobów są niezależne od wersji aplikacji i pochodzą z
 `resources/resource-packages.json`. Instalacja paczki:
-`python -m app.resource_installer dist/resources/icons-1.0.0.zip`.
+`python -m app.resource_installer dist/resources/icons-1.0.1.zip`.
 Pakiety trafiają do `~/.config/QuickFile/resources/<id>` i są nakładane plik po
 pliku na wbudowane katalogi `resources/icons`, `resources/images` oraz
 `resources/sounds`. Format opisuje `docs/architecture/resources.md`.
