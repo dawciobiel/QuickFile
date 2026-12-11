@@ -33,5 +33,6 @@
   "help.about": "",
   "toolbar.go_up": "Backspace",
   "action.calculate_size": "Ctrl+Space",
-  "selection.select_by_pattern": "+"
+  "selection.select_by_pattern": "+",
+  "file.remote_connection": ""
 }

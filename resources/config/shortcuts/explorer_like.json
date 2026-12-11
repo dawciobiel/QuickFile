@@ -32,5 +32,6 @@
   "help.about": "",
   "toolbar.go_up": "Alt+Up",
   "action.calculate_size": "Alt+Enter",
-  "selection.select_by_pattern": ""
+  "selection.select_by_pattern": "",
+  "file.remote_connection": ""
 }

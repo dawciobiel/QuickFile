@@ -185,6 +185,27 @@ class AttributeEditorPlugin(FileOperationPlugin):
         """
         pass
 
+class RemoteFileSystemPlugin(FileOperationPlugin):
+    """
+    Interface for plugins that provide a remote file system to the panels.
+
+    The plugin runs in the host process: it returns a provider object whose
+    ``listdir`` is called from the host's background listing thread. Providers
+    must therefore be ordinary Python objects (see
+    ``app.plugin_system.api.RemoteFileSystem``), not sandboxed proxies.
+    """
+
+    @abstractmethod
+    def get_schemes(self) -> list[str]:
+        """URL schemes handled by this plugin, e.g. ``["ftp", "ftps"]``."""
+        pass
+
+    @abstractmethod
+    def create_filesystem(self, profile: dict, password: str):
+        """Creates a ``RemoteFileSystem`` for a profile dictionary."""
+        pass
+
+
 class ViewModePlugin(FileOperationPlugin):
     """
     Interface for plugins that provide a file system view mode (e.g., Flat, Tree).

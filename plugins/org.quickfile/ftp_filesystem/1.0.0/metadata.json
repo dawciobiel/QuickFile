@@ -1,0 +1,21 @@
+{
+  "id": "org.quickfile.ftp_filesystem",
+  "group_id": "org.quickfile",
+  "artifact_id": "ftp_filesystem",
+  "version": "1.0.0",
+  "type": "remote_filesystem",
+  "name": "FTP/FTPS Client",
+  "description": "Browses FTP and FTPS servers in QuickFile panels.",
+  "entry_point": "plugin:FtpFileSystemPlugin",
+  "class_name": "FtpFileSystemPlugin",
+  "schemes": [
+    "ftp",
+    "ftps"
+  ],
+  "platforms": [
+    "windows",
+    "linux",
+    "macos"
+  ],
+  "sandboxed": false
+}

@@ -1,0 +1,160 @@
+# Copyright (C) 2025 Dawid Bielecki
+# This file is part of QuickFile and is licensed under the GPLv3.
+# See LICENSE file for details.
+
+"""Remote panels reuse the browser view interface and load in the background.
+
+Specification: ``docs/architecture/plugins/ftp-filesystem.md``.
+"""
+
+import pytest
+from PyQt6.QtCore import Qt
+
+from app.plugin_system.api import RemoteEntry, RemoteFileSystem
+from app.remote.profiles import RemoteProfile, RemoteProfileStore
+from app.remote.session import RemoteSessionManager
+from browser import remote_view
+
+
+class FakeSettingsManager:
+    def __init__(self):
+        self.settings = {"showDotFiles": False}
+
+    def get_setting(self, key, default=None):
+        return self.settings.get(key, default)
+
+    def set_setting(self, key, value):
+        self.settings[key] = value
+
+
+class FakeFileSystem(RemoteFileSystem):
+    def _listdir(self, path):
+        normalized = path.rstrip("/") or "/"
+        return [
+            RemoteEntry("docs", f"{normalized}/docs".replace("//", "/"), True),
+            RemoteEntry("readme.txt", f"{normalized}/readme.txt".replace("//", "/"), False, 10, "2026-01-02 03:04:05"),
+        ]
+
+    def close(self):
+        pass
+
+
+class FakePlugin:
+    def __init__(self):
+        self.passwords = []
+
+    def create_filesystem(self, profile, password):
+        self.passwords.append(password)
+        return FakeFileSystem(profile, password)
+
+
+class FakePluginManager:
+    def __init__(self):
+        self.plugin = FakePlugin()
+
+    def get_remote_filesystem_plugin(self, scheme):
+        return self.plugin if scheme == "ftp" else None
+
+
+@pytest.fixture
+def remote_setup():
+    settings = FakeSettingsManager()
+    store = RemoteProfileStore(settings)
+    profile = store.save(RemoteProfile("Work", "ftp", "example.com", 21, "user", "/"))
+    plugin_manager = FakePluginManager()
+    manager = RemoteSessionManager(plugin_manager, store)
+    return settings, store, profile, manager, plugin_manager
+
+
+@pytest.fixture
+def view(qapp, remote_setup):
+    settings, _store, _profile, manager, _plugins = remote_setup
+    widget = remote_view.RemoteFileView(settings, manager)
+    yield widget
+    widget.deleteLater()
+
+
+def test_model_shows_parent_entry_and_remote_columns(qapp):
+    model = remote_view.RemoteFileSystemModel()
+    model.set_directory(
+        "ftp://Work/pub",
+        [
+            RemoteEntry("b.txt", "ftp://Work/pub/b.txt", False, 2048, "2026-01-01 10:00:00"),
+            RemoteEntry("a", "ftp://Work/pub/a", True),
+        ],
+    )
+
+    names = [model.fileName(model.index(row, 0)) for row in range(model.rowCount())]
+    assert names == ["..", "a", "b.txt"]
+    assert model.data(model.index(1, 1), Qt.ItemDataRole.DisplayRole) == ""
+    assert model.data(model.index(2, 1), Qt.ItemDataRole.DisplayRole) == "2.0 KB"
+    assert model.data(model.index(2, 3), Qt.ItemDataRole.DisplayRole) == "2026-01-01 10:00:00"
+    assert model.filePath(model.index(0, 0)) == "ftp://Work/"
+
+
+def test_view_lists_a_remote_directory_in_the_background(
+    qtbot, view, remote_setup
+):
+    _settings, _store, profile, manager, _plugins = remote_setup
+    manager.open(profile, "secret")
+
+    with qtbot.waitSignal(view.load_finished, timeout=3000):
+        view.set_path("ftp://Work/pub")
+
+    assert view.get_current_path() == "ftp://Work/pub"
+    names = [
+        view.model.fileName(view.model.index(row, 0))
+        for row in range(view.model.rowCount())
+    ]
+    assert names == ["..", "docs", "readme.txt"]
+
+
+def test_missing_password_is_requested_and_kept_in_the_session(
+    qtbot, monkeypatch, view, remote_setup
+):
+    _settings, _store, profile, manager, plugins = remote_setup
+    monkeypatch.setattr(
+        remote_view.QInputDialog, "getText", staticmethod(lambda *args, **kwargs: ("secret", True))
+    )
+
+    with qtbot.waitSignal(view.load_finished, timeout=3000):
+        view.set_path("ftp://Work/pub")
+
+    assert manager.has_session("ftp", profile.name) is True
+    assert plugins.plugin.passwords == ["secret"]
+
+
+def test_restored_tab_waits_for_refresh_before_prompting(
+    qtbot, monkeypatch, view, remote_setup
+):
+    settings, _store, _profile, manager, _plugins = remote_setup
+    calls = []
+    monkeypatch.setattr(
+        remote_view.QInputDialog,
+        "getText",
+        staticmethod(lambda *args, **kwargs: calls.append(args) or ("secret", True)),
+    )
+
+    view.set_path("ftp://Work/pub", prompt=False)
+
+    assert calls == []
+    assert manager.has_session("ftp", "Work") is False
+    assert view.model.rowCount() == 1
+    assert view.model.fileName(view.model.index(0, 0)) == ".."
+
+    with qtbot.waitSignal(view.load_finished, timeout=3000):
+        view.refresh()
+
+    assert len(calls) == 1
+
+
+def test_go_up_stays_at_the_remote_root(qtbot, view, remote_setup):
+    _settings, _store, profile, manager, _plugins = remote_setup
+    manager.open(profile, "secret")
+
+    with qtbot.waitSignal(view.load_finished, timeout=3000):
+        view.set_path("ftp://Work/pub")
+
+    with qtbot.waitSignal(view.load_finished, timeout=3000):
+        view.go_up()
+    assert view.get_current_path() == "ftp://Work/"

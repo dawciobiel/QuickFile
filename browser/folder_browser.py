@@ -11,11 +11,15 @@ from PyQt6.QtWidgets import QWidget, QVBoxLayout, QHBoxLayout, QLineEdit, QCombo
     QToolButton
 
 from app.plugin_manager import PluginManager
+from app.remote.paths import build_remote_path, is_remote_path, parse_remote_path
+from app.remote.profiles import RemoteProfileStore
+from app.remote.session import RemoteSessionManager
 from app.settings_manager import SettingsManager
 from app.task_queue_manager import TaskType
 from app.theme_manager import ThemeManager
 from app.translation_manager import translation_manager
 from app.ui_translation import translate_widgets
+from browser.remote_view import RemoteFileView
 from plugins.base import AbstractFileView
 from utils.resource_path import get_resource_path
 
@@ -88,7 +92,11 @@ class PathLineEdit(QLineEdit):
 
 
 class PanelWidget(QWidget):
-    def __init__(self, settings_manager, keyboard_event_manager, theme_manager, plugin_manager: PluginManager, notification_manager, parent=None):
+    path_changed = pyqtSignal(str)
+    file_selected = pyqtSignal(str)
+    file_open_requested = pyqtSignal(str)
+
+    def __init__(self, settings_manager, keyboard_event_manager, theme_manager, plugin_manager: PluginManager, notification_manager, parent=None, remote_sessions=None):
         super().__init__(parent)
         self.settings_manager = settings_manager
         self.keyboard_event_manager = keyboard_event_manager
@@ -96,6 +104,9 @@ class PanelWidget(QWidget):
         self.plugin_manager = plugin_manager
         self.notification_manager = notification_manager
         self.folder_browser = parent  # Reference to the main FolderBrowser instance
+        self.remote_sessions = remote_sessions
+        self._remote_file_view = None
+        self._is_active = False
         
         self.layout = QVBoxLayout(self)
         self.layout.setContentsMargins(0, 0, 0, 0)
@@ -178,6 +189,7 @@ class PanelWidget(QWidget):
             )
             logging.error("'flat' view mode plugin not found.")
         
+        self._local_file_view = self.file_view
         self.layout.addWidget(self.file_view)
 
         self.summary_label = QLabel(
@@ -186,39 +198,97 @@ class PanelWidget(QWidget):
         self.layout.addWidget(self.summary_label)
 
         if isinstance(self.file_view, AbstractFileView):
-            self.file_view.path_changed.connect(self._on_path_changed)
+            self._connect_file_view(self.file_view)
             self.path_edit.returnPressed.connect(self.on_path_edited)
             self.drive_combo.currentIndexChanged.connect(self._on_drive_selected)
 
-            self.file_view.view.selectionModel().currentChanged.connect(self.update_summary_panel)
-            self.file_view.insert_selection_changed.connect(self.update_summary_panel)
-
-            if self.keyboard_event_manager:
-                self.file_view.view.installEventFilter(self.keyboard_event_manager)
-
         self._populate_drive_combo()
 
+    def _connect_file_view(self, view):
+        """Wires a local or remote view into this panel exactly once."""
+        view.path_changed.connect(self.path_changed.emit)
+        view.path_changed.connect(self._on_path_changed)
+        view.file_selected.connect(self.file_selected.emit)
+        view.file_open_requested.connect(self.file_open_requested.emit)
+        view.insert_selection_changed.connect(self.update_summary_panel)
+        view.view.selectionModel().currentChanged.connect(self.update_summary_panel)
+        if self.keyboard_event_manager:
+            view.view.installEventFilter(self.keyboard_event_manager)
+
+    def _ensure_remote_view(self):
+        if self._remote_file_view is not None:
+            return self._remote_file_view
+        if self.remote_sessions is None:
+            return None
+
+        view = RemoteFileView(self.settings_manager, self.remote_sessions, self)
+        view.setVisible(False)
+        index = self.layout.indexOf(self.summary_label)
+        self.layout.insertWidget(index, view)
+        self._connect_file_view(view)
+        if self.folder_browser is not None:
+            view.installEventFilter(self.folder_browser)
+            for child in view.findChildren(QWidget):
+                child.installEventFilter(self.folder_browser)
+        self._remote_file_view = view
+        return view
+
+    def _activate_view(self, view):
+        if view is None or view is self.file_view:
+            return
+        if isinstance(self.file_view, QWidget):
+            self.file_view.setVisible(False)
+        self.file_view = view
+        view.setVisible(True)
+        self._apply_active_state()
+
+    def _apply_active_state(self):
+        if not isinstance(self.file_view, AbstractFileView):
+            return
+        self.file_view.view.setProperty("activePanel", self._is_active)
+        self.file_view.view.style().unpolish(self.file_view.view)
+        self.file_view.view.style().polish(self.file_view.view)
+
+        header = None
+        if hasattr(self.file_view.view, "header"):
+            header = self.file_view.view.header()
+        elif hasattr(self.file_view.view, "horizontalHeader"):
+            header = self.file_view.view.horizontalHeader()
+        if header:
+            header.setProperty("activePanel", self._is_active)
+            header.style().unpolish(header)
+            header.style().polish(header)
+
+    def set_path(self, path, prompt_remote=True):
+        """Shows a local or remote location in this panel."""
+        if is_remote_path(path):
+            remote_view = self._ensure_remote_view()
+            if remote_view is None:
+                self.set_error_state(path)
+                return
+            self._activate_view(remote_view)
+            try:
+                remote_view.set_path(path, prompt=prompt_remote)
+            except ValueError as error:
+                # A hand-edited or restored URL may be malformed (for example
+                # "ftp:///pub"). Show the normal invalid-path state instead of
+                # letting the exception escape the startup path.
+                logging.warning("Invalid remote path %s: %s", path, error)
+                self.set_error_state(path)
+            return
+
+        self._activate_view(self._local_file_view)
+        if isinstance(self.file_view, AbstractFileView):
+            self.file_view.set_path(path)
+
+    def refresh_view(self):
+        if isinstance(self.file_view, AbstractFileView):
+            self.file_view.refresh()
 
     def set_active(self, is_active):
+        self._is_active = is_active
         self.path_edit.setProperty("activePanel", is_active)
-        if isinstance(self.file_view, AbstractFileView):
-            self.file_view.view.setProperty("activePanel", is_active)
-            # Force style update for the view and its header
-            self.file_view.view.style().unpolish(self.file_view.view)
-            self.file_view.view.style().polish(self.file_view.view)
-            
-            # Also update the header view specifically
-            header = None
-            if hasattr(self.file_view.view, 'header'):
-                header = self.file_view.view.header()
-            elif hasattr(self.file_view.view, 'horizontalHeader'):
-                header = self.file_view.view.horizontalHeader()
-            
-            if header:
-                header.setProperty("activePanel", is_active)
-                header.style().unpolish(header)
-                header.style().polish(header)
-        
+        self._apply_active_state()
         self.path_edit.style().unpolish(self.path_edit)
         self.path_edit.style().polish(self.path_edit)
 
@@ -269,17 +339,22 @@ class PanelWidget(QWidget):
     def _on_drive_selected(self, index):
         if index >= 0 and isinstance(self.file_view, AbstractFileView):
             selected_drive_path = self.drive_combo.itemText(index)
-            self.file_view.set_path(selected_drive_path)
+            self.set_path(selected_drive_path)
             self.file_view.view.setFocus()
 
     def _on_path_changed(self, new_path):
         self.clear_error_state()
         self.path_edit.setText(new_path)
+        if is_remote_path(new_path):
+            self.free_space_label.setText("")
+            return
         self.completer_model.setRootPath(new_path)
         self.update_free_space_display(new_path)
         self._update_drive_selection(new_path)
 
     def _update_drive_selection(self, path):
+        if is_remote_path(path):
+            return
         self.drive_combo.blockSignals(True)
         best_match_index = -1
         longest_match_len = -1
@@ -315,14 +390,22 @@ class PanelWidget(QWidget):
 
     def on_path_edited(self):
         text = self.path_edit.text()
+        path = text.strip()
+        if is_remote_path(path):
+            self.clear_error_state()
+            self.set_path(path)
+            if isinstance(self.file_view, AbstractFileView):
+                self.file_view.view.setFocus()
+            return
+
         path = normalize_path_text(text)
         if path != text:
             self.path_edit.setText(path)
 
         if os.path.isdir(path):
             self.clear_error_state()
+            self.set_path(path)
             if isinstance(self.file_view, AbstractFileView):
-                self.file_view.set_path(path)
                 self.file_view.view.setFocus()
         else:
             self.set_error_state(path)
@@ -359,6 +442,10 @@ class PanelWidget(QWidget):
         if not isinstance(self.file_view, AbstractFileView):
             return
 
+        if getattr(self.file_view, "is_remote", False):
+            self._update_remote_summary()
+            return
+
         insert_selected_paths = self.file_view.get_insert_selected_paths()
         if insert_selected_paths:
             num_files = 0
@@ -391,13 +478,61 @@ class PanelWidget(QWidget):
             else:
                 self.summary_label.setText("")
 
+    def _update_remote_summary(self):
+        selected_paths = self.file_view.get_insert_selected_paths()
+        if selected_paths:
+            entries = self.file_view.model.get_entries_for_paths(selected_paths)
+            num_files = sum(1 for entry in entries if not entry.is_dir)
+            num_dirs = sum(1 for entry in entries if entry.is_dir)
+            total_size = sum(entry.size for entry in entries if not entry.is_dir)
+            if total_size > 1024 * 1024:
+                size_str = f"{total_size / (1024 * 1024):.2f} MB"
+            else:
+                size_str = f"{total_size / 1024:.2f} KB"
+            selected_str = translation_manager.translate("SummaryPanel", "Selected")
+            files_str = translation_manager.translate("SummaryPanel", "files")
+            dirs_str = translation_manager.translate("SummaryPanel", "dirs")
+            self.summary_label.setText(
+                f"{selected_str}: {num_files} {files_str}, {num_dirs} {dirs_str} ({size_str})"
+            )
+            return
+
+        current_index = self.file_view.view.currentIndex()
+        if current_index.isValid():
+            path = self.file_view.model.filePath(current_index)
+            name = self.file_view.model.fileName(current_index)
+            size = self.file_view.model.data(
+                self.file_view.model.index(current_index.row(), 1),
+                Qt.ItemDataRole.DisplayRole,
+            )
+            date_modified = self.file_view.model.data(
+                self.file_view.model.index(current_index.row(), 3),
+                Qt.ItemDataRole.DisplayRole,
+            )
+            self.summary_label.setText(f"{name} | {size} | {date_modified}")
+        else:
+            self.summary_label.setText("")
+
     def go_home(self):
-        if isinstance(self.file_view, AbstractFileView):
-            self.file_view.set_path(os.path.expanduser("~"))
+        current_path = self.file_view.get_current_path()
+        if is_remote_path(current_path):
+            parsed = parse_remote_path(current_path)
+            if parsed and self.remote_sessions is not None:
+                home = self.remote_sessions.home_path(parsed.scheme, parsed.profile)
+                self.set_path(
+                    build_remote_path(parsed.scheme, parsed.profile, home)
+                )
+            return
+        self.set_path(os.path.expanduser("~"))
 
     def go_root(self):
-        if isinstance(self.file_view, AbstractFileView):
-            self.file_view.set_path(os.path.abspath(os.sep))
+        current_path = self.file_view.get_current_path()
+        if is_remote_path(current_path):
+            parsed = parse_remote_path(current_path)
+            if parsed:
+                self.set_path(build_remote_path(parsed.scheme, parsed.profile, "/"))
+            return
+        self.set_path(os.path.abspath(os.sep))
 
     def go_up(self):
         if isinstance(self.file_view, AbstractFileView):
@@ -411,7 +546,7 @@ class PanelWidget(QWidget):
         if other_panel and isinstance(other_panel, PanelWidget) and isinstance(other_panel.file_view, AbstractFileView) and isinstance(
                 self.file_view, AbstractFileView):
             path = other_panel.file_view.get_current_path()
-            self.file_view.set_path(path)
+            self.set_path(path)
 
 
 class FolderBrowser(QWidget):
@@ -440,8 +575,13 @@ class FolderBrowser(QWidget):
         self.plugin_manager = plugin_manager
         self.notification_manager = notification_manager
         self.keyboard_event_manager = keyboard_event_manager
+        self.remote_profiles = RemoteProfileStore(settings_manager)
+        self.remote_sessions = RemoteSessionManager(
+            plugin_manager, self.remote_profiles
+        )
         self.active_panel_widget = None
         self.current_paths = {}
+        self._restoring_settings = False
         self._init_tab_widget(self.leftTabWidget)
         self._init_tab_widget(self.rightTabWidget)
         
@@ -466,8 +606,16 @@ class FolderBrowser(QWidget):
         tab_widget.tabCloseRequested.connect(lambda index, tw=tab_widget: self._close_tab_at_index(tw, index))
         tab_widget.currentChanged.connect(lambda index, tw=tab_widget: self._on_tab_changed(tw, index))
 
-    def _create_panel_widget(self, path):
-        panel = PanelWidget(self.settings_manager, self.keyboard_event_manager, self.theme_manager, self.plugin_manager, self.notification_manager, self)
+    def _create_panel_widget(self, path, prompt_remote=True):
+        panel = PanelWidget(
+            self.settings_manager,
+            self.keyboard_event_manager,
+            self.theme_manager,
+            self.plugin_manager,
+            self.notification_manager,
+            self,
+            remote_sessions=self.remote_sessions,
+        )
 
         # Clicks and focus anywhere inside the panel must make it the active
         # panel. Event filters only see events sent to the object they are
@@ -476,22 +624,20 @@ class FolderBrowser(QWidget):
         for child in panel.findChildren(QWidget):
             child.installEventFilter(self)
 
-        if os.path.exists(path):
-            if isinstance(panel.file_view, AbstractFileView):
-                panel.file_view.set_path(path)
+        if is_remote_path(path):
+            panel.set_path(path, prompt_remote=prompt_remote)
+        elif os.path.exists(path):
+            panel.set_path(path)
         else:
             panel.set_error_state(path)
 
-        if isinstance(panel.file_view, AbstractFileView):
-            panel.file_view.path_changed.connect(lambda new_path, p=panel: self._update_tab_title(p, new_path))
-            panel.file_view.file_selected.connect(self.file_selected.emit)
-            panel.file_view.file_open_requested.connect(
-                self.file_open_requested.emit
-            )
-            panel.file_view.path_changed.connect(self.current_directory_changed.emit)
+        panel.path_changed.connect(lambda new_path, p=panel: self._update_tab_title(p, new_path))
+        panel.file_selected.connect(self.file_selected.emit)
+        panel.file_open_requested.connect(self.file_open_requested.emit)
+        panel.path_changed.connect(self.current_directory_changed.emit)
         return panel
 
-    def add_new_tab(self, target_tab_widget=None, path=None):
+    def add_new_tab(self, target_tab_widget=None, path=None, prompt_remote=True):
         if target_tab_widget is None:
             if self.active_panel_widget:
                 target_tab_widget = self._get_parent_tab_widget(self.active_panel_widget)
@@ -502,10 +648,22 @@ class FolderBrowser(QWidget):
                 path = self.active_panel_widget.file_view.get_current_path()
             else:
                 path = os.path.expanduser("~")
-        panel = self._create_panel_widget(path)
+        panel = self._create_panel_widget(path, prompt_remote=prompt_remote)
         index = target_tab_widget.addTab(panel, os.path.basename(path) or path)
         target_tab_widget.setCurrentIndex(index)
         self.set_active_panel(panel)
+
+    def open_remote_path(self, path):
+        """Shows a remote location in the active panel."""
+        target = self.active_panel_widget
+        if target is None:
+            target = self.leftTabWidget.currentWidget()
+        if target is None:
+            self.add_new_tab(self.leftTabWidget, path)
+            return
+        target.set_path(path)
+        if isinstance(target.file_view, AbstractFileView):
+            target.file_view.view.setFocus()
 
     def close_current_tab(self):
         if self.active_panel_widget:
@@ -610,17 +768,17 @@ class FolderBrowser(QWidget):
 
     def go_up_directory(self):
         if self.active_panel_widget and isinstance(self.active_panel_widget.file_view, AbstractFileView):
-            self.active_panel_widget.file_view.go_up()
+            self.active_panel_widget.go_up()
 
     def refresh_all_views(self):
         for i in range(self.leftTabWidget.count()):
             widget = self.leftTabWidget.widget(i)
             if isinstance(widget.file_view, AbstractFileView):
-                widget.file_view.refresh()
+                widget.refresh_view()
         for i in range(self.rightTabWidget.count()):
             widget = self.rightTabWidget.widget(i)
             if isinstance(widget.file_view, AbstractFileView):
-                widget.file_view.refresh()
+                widget.refresh_view()
 
     def refresh_path(self, path):
         self._paths_to_refresh.add(path)
@@ -635,20 +793,21 @@ class FolderBrowser(QWidget):
 
         for path in paths_to_process:
             for panel in all_panels:
-                if panel and isinstance(panel.file_view, AbstractFileView) and os.path.normpath(
+                if panel and isinstance(panel.file_view, AbstractFileView) and not is_remote_path(
+                        panel.file_view.get_current_path()) and os.path.normpath(
                         panel.file_view.get_current_path()) == os.path.normpath(path):
                     logging.debug(f"Refreshing panel at: {path}")
-                    panel.file_view.refresh()
+                    panel.refresh_view()
 
     def set_panel_paths(self, left_path, right_path):
         if self.leftTabWidget.count() > 0:
             widget = self.leftTabWidget.widget(0)
             if isinstance(widget.file_view, AbstractFileView):
-                widget.file_view.set_path(left_path)
+                widget.set_path(left_path)
         if self.rightTabWidget.count() > 0:
             widget = self.rightTabWidget.widget(0)
             if isinstance(widget.file_view, AbstractFileView):
-                widget.file_view.set_path(right_path)
+                widget.set_path(right_path)
 
     def load_panel_settings(self):
         while self.leftTabWidget.count() > 0:
@@ -656,31 +815,39 @@ class FolderBrowser(QWidget):
         while self.rightTabWidget.count() > 0:
             self.rightTabWidget.removeTab(0)
 
-        home_path = os.path.expanduser("~")
-        left_tabs = self.settings_manager.get_setting("leftPanelTabs", [home_path])
-        if not left_tabs:
-            left_tabs = [home_path]
-            
-        right_tabs = self.settings_manager.get_setting("rightPanelTabs", [home_path])
-        if not right_tabs:
-            right_tabs = [home_path]
-            
-        left_active_tab = self.settings_manager.get_setting("leftPanelActiveTab", 0)
-        right_active_tab = self.settings_manager.get_setting("rightPanelActiveTab", 0)
+        self._restoring_settings = True
+        try:
+            home_path = os.path.expanduser("~")
+            left_tabs = self.settings_manager.get_setting("leftPanelTabs", [home_path])
+            if not left_tabs:
+                left_tabs = [home_path]
 
-        for path in left_tabs:
-            self.add_new_tab(self.leftTabWidget, path)
-        self.leftTabWidget.setCurrentIndex(left_active_tab)
+            right_tabs = self.settings_manager.get_setting("rightPanelTabs", [home_path])
+            if not right_tabs:
+                right_tabs = [home_path]
 
-        for path in right_tabs:
-            self.add_new_tab(self.rightTabWidget, path)
-        self.rightTabWidget.setCurrentIndex(right_active_tab)
+            left_active_tab = self.settings_manager.get_setting("leftPanelActiveTab", 0)
+            right_active_tab = self.settings_manager.get_setting("rightPanelActiveTab", 0)
 
-        last_active_panel = self.settings_manager.get_setting("lastActivePanel", "left")
-        if last_active_panel == "right":
-            self.set_active_panel(self.rightTabWidget.currentWidget())
-        else:
-            self.set_active_panel(self.leftTabWidget.currentWidget())
+            for path in left_tabs:
+                self.add_new_tab(
+                    self.leftTabWidget, path, prompt_remote=False
+                )
+            self.leftTabWidget.setCurrentIndex(left_active_tab)
+
+            for path in right_tabs:
+                self.add_new_tab(
+                    self.rightTabWidget, path, prompt_remote=False
+                )
+            self.rightTabWidget.setCurrentIndex(right_active_tab)
+
+            last_active_panel = self.settings_manager.get_setting("lastActivePanel", "left")
+            if last_active_panel == "right":
+                self.set_active_panel(self.rightTabWidget.currentWidget())
+            else:
+                self.set_active_panel(self.leftTabWidget.currentWidget())
+        finally:
+            self._restoring_settings = False
 
     def save_panel_settings(self):
         left_tabs = []
@@ -729,7 +896,7 @@ class FolderBrowser(QWidget):
 
     def navigate_to_path(self, path):
         if self.active_panel_widget and isinstance(self.active_panel_widget.file_view, AbstractFileView):
-            self.active_panel_widget.file_view.set_path(path)
+            self.active_panel_widget.set_path(path)
 
     def calculate_selected_directory_size(self):
         pass
@@ -758,6 +925,8 @@ class FolderBrowser(QWidget):
             if not isinstance(panel.file_view, AbstractFileView):
                 continue
             current_path = panel.file_view.get_current_path()
+            if is_remote_path(current_path):
+                continue
             if not os.path.exists(current_path):
                 logging.info(f"Path no longer exists: {current_path}. Navigating up.")
                 
@@ -800,6 +969,9 @@ class FolderBrowser(QWidget):
                 tab_widget.setTabIcon(index, current_frame_icon)
 
     def _paths_are_related(self, path1, path2):
+        if is_remote_path(path1) or is_remote_path(path2):
+            return path1 == path2
+
         norm_path1 = os.path.normpath(path1)
         norm_path2 = os.path.normpath(path2)
 

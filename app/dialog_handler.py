@@ -15,6 +15,8 @@ from app.plugin_ids import (
     SEARCH_PLUGIN_ID,
 )
 from app.plugin_system.api import Capability
+from app.remote.paths import build_remote_path
+from app.remote.session import RemoteSessionError
 from app.settings_manager import SettingsManager
 from app.task_queue_manager import TaskQueueManager, Task, TaskType
 from app.translation_manager import task_queued_message, translation_manager
@@ -161,6 +163,41 @@ class DialogHandler:
                     "DialogHandler", "Could not retrieve properties for: {path}"
                 ).format(path=selected_path)
             )
+
+    def open_remote_connection_dialog(self, checked=False):
+        """Creates a remote profile and opens it in the active panel."""
+        action_logger.log_action("open_remote_connection")
+
+        browser = getattr(self.main_window, "folder_browser", None)
+        if browser is None:
+            return
+
+        from ui.remote_connection_dialog import RemoteConnectionDialog
+
+        schemes = []
+        if self.task_queue_manager is not None:
+            schemes = self.task_queue_manager.plugin_manager.get_remote_schemes()
+        dialog = RemoteConnectionDialog(
+            self.main_window, browser.remote_profiles, schemes
+        )
+        if dialog.exec() != QDialog.DialogCode.Accepted:
+            return
+
+        profile, password = dialog.get_connection()
+        try:
+            browser.remote_sessions.open(profile, password)
+        except RemoteSessionError as error:
+            QMessageBox.critical(
+                self.main_window,
+                translation_manager.translate("DialogHandler", "Remote Connection"),
+                str(error),
+            )
+            return
+
+        path = build_remote_path(
+            profile.protocol, profile.name, profile.start_path
+        )
+        browser.open_remote_path(path)
 
     def open_general_settings_dialog(self, checked=False):
         action_logger.log_action("open_settings")
