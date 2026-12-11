@@ -2,6 +2,7 @@
 # This file is part of QuickFile and is licensed under the GPLv3.
 # See LICENSE file for details.
 
+import threading
 from abc import ABC, abstractmethod
 from typing import Any, Dict, Optional, Callable
 
@@ -144,6 +145,89 @@ class AbstractTask(ABC):
     def context(self) -> TaskContext:
         """Access to the task context (cancellation/pause status)."""
         return self._context
+
+
+class RemoteFileSystemError(Exception):
+    """Base error raised by a remote file system provider."""
+
+
+class RemoteAuthenticationError(RemoteFileSystemError):
+    """The server rejected the credentials or the host key."""
+
+
+class RemoteEntry:
+    """One directory entry returned by a remote file system.
+
+    Fields are plain JSON-friendly values so a future sandboxed provider can
+    send them across the process boundary unchanged. ``modified`` is already
+    formatted for display (``YYYY-MM-DD HH:MM:SS``) or empty when unknown.
+    """
+
+    __slots__ = ("name", "path", "is_dir", "size", "modified", "permissions")
+
+    def __init__(
+        self,
+        name: str,
+        path: str,
+        is_dir: bool,
+        size: int = 0,
+        modified: str = "",
+        permissions: str = "",
+    ):
+        self.name = name
+        self.path = path
+        self.is_dir = bool(is_dir)
+        self.size = int(size or 0)
+        self.modified = modified or ""
+        self.permissions = permissions or ""
+
+    def to_dict(self) -> Dict[str, Any]:
+        return {
+            "name": self.name,
+            "path": self.path,
+            "is_dir": self.is_dir,
+            "size": self.size,
+            "modified": self.modified,
+            "permissions": self.permissions,
+        }
+
+    def __repr__(self) -> str:
+        return (
+            f"RemoteEntry(name={self.name!r}, path={self.path!r}, "
+            f"is_dir={self.is_dir!r}, size={self.size!r})"
+        )
+
+
+class RemoteFileSystem(ABC):
+    """A connection to one remote server.
+
+    The host creates one instance per open profile and shares it between
+    panels. ``listdir`` serialises calls with a lock, so a background listing
+    from one panel cannot interleave with another on the same connection.
+    Implementations only override :meth:`_listdir`; everything else is the
+    contract the host relies on.
+    """
+
+    def __init__(self, profile: Dict[str, Any], password: str = ""):
+        self.profile = dict(profile)
+        # Kept in memory only. Never expose it through ``profile`` or __repr__.
+        self._password = password or ""
+        self._lock = threading.RLock()
+
+    def listdir(self, path: str) -> list[RemoteEntry]:
+        with self._lock:
+            return list(self._listdir(path))
+
+    def home(self) -> str:
+        """The directory a panel opens for this profile."""
+        return self.profile.get("start_path") or "/"
+
+    def close(self) -> None:
+        """Releases the connection. Must not raise on an already closed link."""
+
+    @abstractmethod
+    def _listdir(self, path: str) -> list[RemoteEntry]:
+        """Lists ``path`` without acquiring the lock."""
 
 
 class PluginBase(ABC):

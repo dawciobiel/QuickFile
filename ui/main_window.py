@@ -219,6 +219,7 @@ class MainWindow(QMainWindow):
     def closeEvent(self, event):
         action_logger.log_action("close_app")
         self.persist_session_state()
+        self.folder_browser.remote_sessions.close_all()
         self.background_task_manager.shutdown()
         self.task_queue_manager.plugin_manager.shutdown()
         super().closeEvent(event)

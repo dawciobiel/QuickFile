@@ -15,7 +15,8 @@ w [`TODO-archive.PL.md`](TODO-archive.PL.md).
     - Wybraną ikonę zapisywać w konfiguracji i stosować w głównym oknie oraz jako ikonę aplikacji; przy braku wyboru pozostaje `app_icon.ico`.
 
 - [ ] **Plugin: FTP/SFTP Client**:
-    - Stworzenie pluginu do obsługi protokołów FTP/SFTP, pozwalającego na przeglądanie zdalnych serwerów jak lokalnych dysków.
+    - Etap 1 (0.21.102) ukończony: profile połączeń, przeglądanie FTP/FTPS w istniejących panelach, hasła tylko w pamięci sesji, ochrona operacji lokalnych. Szczegóły: `docs/architecture/plugins/ftp-filesystem.md`.
+    - Kolejne etapy: pobieranie i wysyłanie plików, usuwanie/zmiana nazw/tworzenie katalogów na serwerze, trwały zaszyfrowany magazyn haseł, provider SFTP i otwieranie zdalnych plików w edytorze/podglądarce.
 
 - [ ] **Plugin: Cloud Integration**:
     - Stworzenie pluginu do integracji z popularnymi chmurami (np. Dropbox, Google Drive).

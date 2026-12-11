@@ -29,6 +29,7 @@
           pytest-mock
           pytest-order
           pytest-qt
+          pyftpdlib
 
           # Packaging
           build

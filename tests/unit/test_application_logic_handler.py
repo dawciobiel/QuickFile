@@ -51,12 +51,37 @@ def test_add_favorite_no_path(app_logic_handler):
     """Test that add_favorite does nothing if no path is returned."""
     # Arrange
     app_logic_handler.ui_state_provider.get_active_panel_path.return_value = None
-    
+
     # Act
     app_logic_handler.add_favorite()
-    
+
     # Assert
     app_logic_handler.favorites_manager.add_favorite.assert_not_called()
+
+
+@patch('app.application_logic_handler.show_info_message')
+def test_remote_path_blocks_local_operations(mock_show_info, app_logic_handler):
+    """A remote panel must not pass an ftp:// URL to local file code."""
+    app_logic_handler.ui_state_provider.get_selected_paths.return_value = []
+    app_logic_handler.ui_state_provider.get_active_panel_path.return_value = (
+        "ftp://Work/pub"
+    )
+
+    app_logic_handler.add_favorite()
+
+    app_logic_handler.favorites_manager.add_favorite.assert_not_called()
+    mock_show_info.assert_called_once()
+
+
+@patch('app.application_logic_handler.show_info_message')
+def test_local_path_is_not_blocked(mock_show_info, app_logic_handler):
+    app_logic_handler.ui_state_provider.get_selected_paths.return_value = []
+    app_logic_handler.ui_state_provider.get_active_panel_path.return_value = "/tmp"
+
+    app_logic_handler.add_favorite()
+
+    app_logic_handler.favorites_manager.add_favorite.assert_called_once_with("/tmp")
+    mock_show_info.assert_not_called()
 
 @patch('app.application_logic_handler.subprocess.Popen')
 def test_execute_external_command_with_f_placeholder(mock_popen, app_logic_handler):

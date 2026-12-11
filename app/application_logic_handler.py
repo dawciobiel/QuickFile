@@ -22,6 +22,7 @@ from app.admin_relaunch import (
 )
 from app.task_queue_manager import Task, TaskType, TaskStatus
 from app.translation_manager import translation_manager
+from app.remote.paths import is_remote_path
 from app.file_association_manager import FileAction
 from utils.dialogs import show_error_message, show_info_message
 from utils.select_dialog import SelectDialog
@@ -452,18 +453,62 @@ class ApplicationLogicHandler(QObject):
             "Could not start QuickFile with administrator rights: {error}",
         ).format(error=error.detail or error.reason)
 
+    def _remote_action_blocked(
+        self, include_active_path=True, include_inactive_path=False
+    ):
+        """Stops a local-file operation when the panel shows a remote path.
+
+        Phase 1 of the FTP client is a browser; upload, download and the
+        other mutations are implemented in the next phase. Refusing here is
+        safer than passing ``ftp://...`` to ``os`` and to local plugins.
+        """
+        paths = []
+        selected_paths = self.ui_state_provider.get_selected_paths()
+        if isinstance(selected_paths, (list, tuple, set)):
+            paths.extend(
+                path for path in selected_paths if isinstance(path, str)
+            )
+        if include_active_path:
+            active_path = self.ui_state_provider.get_active_panel_path()
+            if isinstance(active_path, str) and active_path:
+                paths.append(active_path)
+        if include_inactive_path:
+            inactive_path = self.ui_state_provider.get_inactive_panel_path()
+            if isinstance(inactive_path, str) and inactive_path:
+                paths.append(inactive_path)
+        if not any(is_remote_path(path) for path in paths):
+            return False
+
+        show_info_message(
+            self.main_window,
+            translation_manager.translate(
+                "ApplicationLogicHandler", "Remote Connection"
+            ),
+            translation_manager.translate(
+                "ApplicationLogicHandler",
+                "This operation is not supported for remote files yet.",
+            ),
+        )
+        return True
+
     @handle_error
     def open_terminal_here(self, checked=False):
+        if self._remote_action_blocked():
+            return
         current_path = self.ui_state_provider.get_active_panel_path()
         self.open_terminal_in_path(current_path)
 
     @handle_error
     def open_admin_terminal_here(self, checked=False):
+        if self._remote_action_blocked():
+            return
         current_path = self.ui_state_provider.get_active_panel_path()
         self.open_admin_terminal_in_path(current_path)
 
     @handle_error
     def _handle_f3_key(self, checked=False):
+        if self._remote_action_blocked(include_active_path=False):
+            return
         selected_path = self.ui_state_provider.get_current_selected_path()
         if not selected_path or not os.path.isfile(selected_path):
             return  # Silently ignore if not a file
@@ -477,6 +522,8 @@ class ApplicationLogicHandler(QObject):
 
     @handle_error
     def _handle_f4_key(self, checked=False):
+        if self._remote_action_blocked(include_active_path=False):
+            return
         selected_path = self.ui_state_provider.get_current_selected_path()
         if not selected_path or not os.path.isfile(selected_path):
             return  # Silently ignore if not a file
@@ -490,6 +537,8 @@ class ApplicationLogicHandler(QObject):
 
     @handle_error
     def change_owner(self, checked=False):
+        if self._remote_action_blocked():
+            return
         selected_path = self.ui_state_provider.get_current_selected_path()
         if not selected_path:
             raise ValueError(translation_manager.translate("MenuPanel", "No file or folder selected."))
@@ -512,10 +561,14 @@ class ApplicationLogicHandler(QObject):
 
     @handle_error
     def start_file_search(self, checked=False):
+        if self._remote_action_blocked():
+            return
         self.dialog_handler.start_search()
 
     @handle_error
     def add_favorite(self, checked=False):
+        if self._remote_action_blocked():
+            return
         current_path = self.ui_state_provider.get_active_panel_path()
         if current_path:
             self.favorites_manager.add_favorite(current_path)
@@ -531,27 +584,47 @@ class ApplicationLogicHandler(QObject):
 
     @handle_error
     def create_new_file(self, current_dir=None, checked=False):
+        if self._remote_action_blocked():
+            return
         self.dialog_handler.create_new_file(current_dir)
 
     @handle_error
     def create_new_directory(self, current_dir=None, checked=False):
+        if self._remote_action_blocked():
+            return
         self.dialog_handler.create_new_directory(current_dir)
 
     @handle_error
     def copy_selected_item(self, checked=False):
+        if self._remote_action_blocked(
+            include_active_path=False, include_inactive_path=True
+        ):
+            return
         self.dialog_handler.copy_selected_item()
 
     @handle_error
     def move_selected_item(self, checked=False):
+        if self._remote_action_blocked(
+            include_active_path=False, include_inactive_path=True
+        ):
+            return
         self.dialog_handler.move_selected_item()
 
     @handle_error
     def delete_selected_item(self, checked=False):
+        if self._remote_action_blocked(include_active_path=False):
+            return
         self.dialog_handler.delete_selected_item()
 
     @handle_error
     def rename_selected_item(self, checked=False):
+        if self._remote_action_blocked():
+            return
         self.dialog_handler.rename_selected_item()
+
+    @handle_error
+    def open_remote_connection_dialog(self, checked=False):
+        self.dialog_handler.open_remote_connection_dialog()
 
     @handle_error
     def open_general_settings_dialog(self, checked=False):
@@ -565,6 +638,8 @@ class ApplicationLogicHandler(QObject):
 
     @handle_error
     def show_properties_dialog(self, checked=False, parent=None):
+        if self._remote_action_blocked():
+            return
         self.dialog_handler.show_properties_dialog(checked, parent)
 
     @handle_error
@@ -644,6 +719,8 @@ class ApplicationLogicHandler(QObject):
 
     @handle_error
     def compare_selected_items(self, checked=False):
+        if self._remote_action_blocked(include_active_path=False):
+            return
         selected_paths = self.ui_state_provider.get_selected_paths()
         
         if len(selected_paths) == 2:
@@ -677,22 +754,32 @@ class ApplicationLogicHandler(QObject):
 
     @handle_error
     def create_archive(self, checked=False):
+        if self._remote_action_blocked(include_active_path=False):
+            return
         self.dialog_handler.create_archive()
 
     @handle_error
     def extract_archive(self, checked=False):
+        if self._remote_action_blocked(include_active_path=False):
+            return
         self.dialog_handler.extract_archive()
 
     @handle_error
     def synchronize_directories(self, checked=False):
+        if self._remote_action_blocked(include_inactive_path=True):
+            return
         self.dialog_handler.synchronize_directories()
 
     @handle_error
     def calculate_checksum(self, checked=False):
+        if self._remote_action_blocked(include_active_path=False):
+            return
         self.dialog_handler.calculate_checksum()
 
     @handle_error
     def calculate_directory_size(self, checked=False):
+        if self._remote_action_blocked():
+            return
         path = self.ui_state_provider.get_current_selected_path()
         if path and os.path.isdir(path):
             task = Task(TaskType.CALCULATE_SIZE, [path])
@@ -714,6 +801,8 @@ class ApplicationLogicHandler(QObject):
 
     @handle_error
     def create_link(self, checked=False):
+        if self._remote_action_blocked():
+            return
         source_path = self.ui_state_provider.get_current_selected_path()
         if not source_path:
             QMessageBox.warning(
@@ -745,6 +834,8 @@ class ApplicationLogicHandler(QObject):
 
     @handle_error
     def modify_symbolic_link(self, checked=False):
+        if self._remote_action_blocked():
+            return
         link_path = self.ui_state_provider.get_current_selected_path()
         if not link_path:
             QMessageBox.warning(

@@ -20,7 +20,8 @@ from app.plugin_sandbox import SandboxedPluginWrapper  # Import the new wrapper
 from app.plugin_state import DISABLED_SUFFIX
 from plugins.base import StandardOperationsPlugin, ViewModePlugin, AttributeEditorPlugin, ViewerPlugin, SymlinkPlugin, \
     ArchivePlugin, \
-    ChecksumPlugin, SearchPlugin, UiExtensionPlugin, DiskUtilsPlugin, EditorPlugin, MenuActionPlugin
+    ChecksumPlugin, SearchPlugin, UiExtensionPlugin, DiskUtilsPlugin, EditorPlugin, MenuActionPlugin, \
+    RemoteFileSystemPlugin
 
 
 class PluginManager:
@@ -49,6 +50,7 @@ class PluginManager:
             "disk_utils": [],
             "menu_action": [],
             "directory_size": [],
+            "remote_filesystem": [],
         }
         self.version_regex = re.compile(r"^\d+(\.\d+)*$")
         self.dependency_manager = PluginDependencyManager()
@@ -378,6 +380,34 @@ class PluginManager:
                 logging.error(f"Error getting view_mode_name from plugin {plugin}: {e}")
         logging.warning(f"View mode plugin with id '{view_id}' not found.")
         return None
+
+    def get_remote_filesystem_plugin(self, scheme: str) -> RemoteFileSystemPlugin | None:
+        """Returns the plugin that handles a remote URL scheme."""
+        wanted = (scheme or "").lower()
+        for plugin in self.plugins["remote_filesystem"]:
+            try:
+                schemes = [item.lower() for item in plugin.get_schemes()]
+            except Exception as error:
+                logging.error(
+                    "Error getting remote schemes from plugin %s: %s", plugin, error
+                )
+                continue
+            if wanted in schemes:
+                return plugin
+        logging.warning("No remote file system plugin handles scheme '%s'.", scheme)
+        return None
+
+    def get_remote_schemes(self) -> list[str]:
+        """All schemes declared by loaded remote file system plugins."""
+        schemes = set()
+        for plugin in self.plugins["remote_filesystem"]:
+            try:
+                schemes.update(item.lower() for item in plugin.get_schemes())
+            except Exception as error:
+                logging.error(
+                    "Error getting remote schemes from plugin %s: %s", plugin, error
+                )
+        return sorted(schemes)
 
     def get_attribute_editor_plugin(self, editor_id=None) -> AttributeEditorPlugin | None:
         if self.plugins["attribute_editor"]:

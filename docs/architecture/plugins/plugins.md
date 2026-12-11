@@ -218,7 +218,7 @@ Każda wtyczka musi zawierać plik `metadata.json` w swoim katalogu wersji. Plik
 *   **id**: Unikalny identyfikator wtyczki (odwrócona domena).
 *   **name**: Wyświetlana nazwa wtyczki.
 *   **version**: Wersja wtyczki; musi być równa nazwie katalogu wersji.
-*   **type**: Typ wtyczki (np. `archive`, `checksum`, `disk_utils`, `ui_extension`, `viewer`, `menu_action`). Używany przez `PluginManager` do kategoryzacji.
+*   **type**: Typ wtyczki (np. `archive`, `checksum`, `disk_utils`, `ui_extension`, `viewer`, `menu_action`, `remote_filesystem`). Używany przez `PluginManager` do kategoryzacji.
 *   **capabilities**: (Opcjonalnie, `array of strings`) Możliwości w obrębie typu, np. `archive.create` / `archive.extract` — patrz „Capabilities”.
 *   **settings**: (Opcjonalnie, `object`) Deklaracja ustawień — patrz „Ustawienia pluginów”.
 *   **description**: Krótki opis.
@@ -226,6 +226,7 @@ Każda wtyczka musi zawierać plik `metadata.json` w swoim katalogu wersji. Plik
 *   **class_name**: Nazwa klasy implementującej interfejs wtyczki.
 *   **sandboxed**: (Opcjonalnie, `boolean`) Jeśli `true`, wtyczka zostanie uruchomiona w osobnym procesie. **Wymagane, gdy wtyczka potrzebuje zależności z `libs/`**; zależności dostarczane przez host nie wymagają sandboxu. To wybór trybu uruchomienia, a nie deklaracja bezpieczeństwa — patrz „Izolacja Procesów”.
 *   **platforms**: (Opcjonalnie, `array of strings`) Lista platform, na których wtyczka jest wspierana (np. `"windows"`, `"linux"`, `"macos"`).
+*   **schemes**: (Opcjonalnie, `array of strings`, tylko `remote_filesystem`) Schematy URL obsługiwane przez wtyczkę, np. `["ftp", "ftps"]`. Muszą odpowiadać wartościom zwracanym przez `get_schemes()`.
 *   **python_dependencies**: (Opcjonalnie, `array of strings`) Zależności Pythona (PEP 508) — patrz „Zależności wtyczek”.
 *   **python_import_names**: (Opcjonalnie, `object`) Mapa dystrybucja → moduł dla zależności bez metadanych dystrybucji.
 *   **dependency_lock**: (Opcjonalnie, `string`, domyślnie `requirements.lock`) Ścieżka do hashowanego locka wewnątrz katalogu wersji.
@@ -448,6 +449,19 @@ Interfejs dla wtyczek obsługujących archiwizację.
 Wbudowana wtyczka `org.quickfile.sevenzip_archiver` tworzy i wypakowuje
 archiwa `.7z` przez `py7zr`, bez zewnętrznego programu. Szczegóły, ustawienia
 i zasady bezpieczeństwa: `docs/architecture/plugins/sevenzip-archiver.md`.
+
+### `RemoteFileSystemPlugin` (Typ: `remote_filesystem`)
+
+Interfejs dla wtyczek dostarczających zdalny system plików do paneli.
+Wtyczka działa w procesie hosta (`sandboxed: false`), ponieważ zwraca żywy
+obiekt połączenia, a nie zadanie IPC.
+
+* `get_schemes() -> list[str]`: Schematy URL obsługiwane przez wtyczkę, np. `["ftp", "ftps"]`.
+* `create_filesystem(profile: dict, password: str) -> RemoteFileSystem`: Tworzy providera dla profilu; hasło jest przekazywane tylko w pamięci.
+
+Provider implementuje `listdir(path)`, `home()` i `close()`; szczegóły
+kontraktu i zachowanie wbudowanego klienta FTP/FTPS:
+`docs/architecture/plugins/ftp-filesystem.md`.
 
 ### `DiskUtilsPlugin` (Typ: `disk_utils`)
 Interfejs dla wtyczek dostarczających informacje o systemie plików i dyskach. Służy do oddzielenia warstwy prezentacji (UI) od warstwy dostępu do danych systemowych.
