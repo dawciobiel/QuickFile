@@ -20,8 +20,9 @@ def test_the_settings_dialog_opens_wide_enough(qapp, tmp_path, monkeypatch):
     settings = SettingsManager()
     dialog = SettingsDialog(None, settings, ThemeManager(settings))
     try:
-        assert dialog.width() >= 850
-        assert dialog.category_tree.maximumWidth() == 200
+        assert dialog.width() >= 1000
+        assert dialog.category_tree.minimumWidth() == 220
+        assert dialog.category_tree.maximumWidth() == 220
     finally:
         dialog.deleteLater()
 
