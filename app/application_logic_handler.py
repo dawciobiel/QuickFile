@@ -596,10 +596,6 @@ class ApplicationLogicHandler(QObject):
 
     @handle_error
     def copy_selected_item(self, checked=False):
-        if self._remote_action_blocked(
-            include_active_path=False, include_inactive_path=True
-        ):
-            return
         self.dialog_handler.copy_selected_item()
 
     @handle_error

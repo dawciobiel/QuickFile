@@ -15,7 +15,7 @@ from app.plugin_ids import (
     SEARCH_PLUGIN_ID,
 )
 from app.plugin_system.api import Capability
-from app.remote.paths import build_remote_path
+from app.remote.paths import build_remote_path, is_remote_path
 from app.remote.session import RemoteSessionError
 from app.settings_manager import SettingsManager
 from app.task_queue_manager import TaskQueueManager, Task, TaskType
@@ -34,6 +34,7 @@ from utils.create_archive_dialog import CreateArchiveDialog
 from utils.delete_dialog import DeleteDialog
 from utils.favorites_dialog import FavoritesDialog
 from utils.move_dialog import MoveDialog
+from utils.remote_transfer_dialog import RemoteTransferDialog
 from utils.properties_dialog import PropertiesDialog
 from utils.search_dialog import SearchDialog
 from utils.settings_dialog import SettingsDialog
@@ -462,6 +463,84 @@ class DialogHandler:
             self.main_window.statusBar().showMessage(message)
             self.ui_state_provider.folder_browser.refresh_all_views()
 
+    def _copy_to_or_from_remote(self, browser, source_paths, destination_path):
+        """Starts a download/upload when exactly one side is remote.
+
+        Returns ``True`` when the copy was handled here, so the local copy
+        dialog is not opened with ``ftp://`` paths.
+        """
+        remote_sources = [is_remote_path(path) for path in source_paths]
+        destination_is_remote = is_remote_path(destination_path)
+        if not any(remote_sources) and not destination_is_remote:
+            return False
+
+        if any(remote_sources) and not all(remote_sources):
+            QMessageBox.information(
+                self.main_window,
+                translation_manager.translate("DialogHandler", "Remote Connection"),
+                translation_manager.translate(
+                    "DialogHandler",
+                    "Copying a mix of local and remote items is not supported.",
+                ),
+            )
+            return True
+
+        if all(remote_sources) and destination_is_remote:
+            QMessageBox.information(
+                self.main_window,
+                translation_manager.translate("DialogHandler", "Remote Connection"),
+                translation_manager.translate(
+                    "DialogHandler",
+                    "Copying between two remote locations is not supported yet.",
+                ),
+            )
+            return True
+
+        direction = "download" if all(remote_sources) else "upload"
+        panel = (
+            getattr(browser, "active_panel_widget", None)
+            if direction == "download"
+            else browser.get_inactive_panel_widget()
+        )
+        view = getattr(panel, "file_view", None)
+        ensure_session = getattr(view, "ensure_session", None)
+        if callable(ensure_session) and not ensure_session():
+            return True
+
+        dialog = RemoteTransferDialog(
+            self.main_window,
+            source_paths,
+            destination_path,
+            self.task_queue_manager,
+            self.background_task_manager,
+            self.theme_manager,
+            direction,
+        )
+        dialog.exec()
+
+        if dialog.result() == QDialog.DialogCode.Accepted and not dialog.task:
+            options = dialog.get_options()
+            action_logger.log_action(
+                dialog.action_name,
+                sources=source_paths,
+                destination=destination_path,
+                options=options,
+            )
+            task = Task(
+                TaskType.REMOTE_TRANSFER,
+                source_paths,
+                destination_path,
+                options,
+            )
+            self.task_queue_manager.add_task(task)
+            self._show_task_queued(TaskType.REMOTE_TRANSFER)
+            browser.refresh_all_views()
+            browser.clear_selection()
+        elif dialog.result() == QDialog.DialogCode.Accepted and dialog.task:
+            browser.refresh_all_views()
+            browser.clear_selection()
+        return True
+
     def copy_selected_item(self, checked=False):
         source_paths = self.ui_state_provider.get_selected_paths()
         if not source_paths:
@@ -473,6 +552,12 @@ class DialogHandler:
             raise ValueError(
                 translation_manager.translate("DialogHandler", "No inactive panel path to copy to.")
             )
+
+        browser = getattr(self.main_window, "folder_browser", None)
+        if browser is not None and self._copy_to_or_from_remote(
+            browser, source_paths, destination_path
+        ):
+            return
 
         dialog = CopyDialog(self.main_window, source_paths, destination_path, self.task_queue_manager, self.background_task_manager, self.theme_manager)
         dialog.exec()

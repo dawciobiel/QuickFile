@@ -16,7 +16,8 @@ w [`TODO-archive.PL.md`](TODO-archive.PL.md).
 
 - [ ] **Plugin: FTP/SFTP Client**:
     - Etap 1 (0.21.102) ukończony: profile połączeń, przeglądanie FTP/FTPS w istniejących panelach, hasła tylko w pamięci sesji, ochrona operacji lokalnych. Szczegóły: `docs/architecture/plugins/ftp-filesystem.md`.
-    - Kolejne etapy: pobieranie i wysyłanie plików, usuwanie/zmiana nazw/tworzenie katalogów na serwerze, trwały zaszyfrowany magazyn haseł, provider SFTP i otwieranie zdalnych plików w edytorze/podglądarce.
+    - Etap 2 (0.21.103) ukończony: pobieranie i wysyłanie plików oraz katalogów przez F5/menu Kopiuj, tworzenie brakujących katalogów, nadpisywanie i pomijanie kolizji, limit prędkości, pauza, anulowanie i pliki tymczasowe.
+    - Kolejne etapy: usuwanie/zmiana nazw/tworzenie katalogów na serwerze, przenoszenie między panelami, trwały zaszyfrowany magazyn haseł, provider SFTP i otwieranie zdalnych plików w edytorze/podglądarce.
 
 - [ ] **Plugin: Cloud Integration**:
     - Stworzenie pluginu do integracji z popularnymi chmurami (np. Dropbox, Google Drive).
@@ -28,6 +29,7 @@ w [`TODO-archive.PL.md`](TODO-archive.PL.md).
 
 ## Ostatnio ukończone
 
+- [x] **0.21.103 — transfery FTP**: pobieranie i wysyłanie plików oraz katalogów między panelem lokalnym i zdalnym przez F5/menu Kopiuj; okno z limitem prędkości, pauzą i anulowaniem; tworzenie katalogów, obsługa kolizji i pliki tymczasowe `.qfpart-*`. Testy: `tests/unit/test_remote_transfer.py`, `tests/unit/test_ftp_filesystem_plugin.py`, `tests/unit/test_remote_transfer_dialog.py`; opis: `docs/architecture/plugins/ftp-filesystem.md`.
 - [x] **0.21.100 — Advanced Archive Support (7z)**: wbudowana wtyczka `org.quickfile.sevenzip_archiver` 1.0.0 tworzy i wypakowuje `.7z` przez `py7zr`, z ustawieniami LZMA2/Store, postępem, pauzą, anulowaniem i ochroną przed zip-slip. Testy: `tests/unit/test_sevenzip_archiver_plugin.py`; opis: `docs/architecture/plugins/sevenzip-archiver.md`.
 - [x] **0.21.99 — ikona okna głównego**: `MainWindow` ładuje istniejący `resources/icons/app_icon.ico` zamiast nieistniejącego `app_icon.png`; regresja pokryta przez `tests/unit/test_main_window_icon.py`.
 - [x] **0.21.98 — ikony 3D i zrzut ekranu**: dodano sześć wariantów ikon 3D w `resources/icons`, podniesiono rodzinę zasobów `icons` do 1.0.1, dodano `scripts/generate_screenshot.py` i zrzut w `docs/screenshots/application-main-window.png`.

@@ -206,3 +206,174 @@ def test_broken_connection_is_dropped_for_the_next_refresh(provider_module):
 
     assert filesystem._client is None
     assert client.closed is True
+
+
+def test_download_writes_the_file_and_reports_each_chunk(
+    provider_module, ftp_server, tmp_path
+):
+    filesystem = provider_module.FtpFileSystem(_profile(ftp_server), "pass")
+    target_dir = tmp_path / "downloads"
+    target_dir.mkdir()
+    target = target_dir / "hello.txt"
+    chunks = []
+    try:
+        written = filesystem.download_file(
+            "/hello.txt", str(target), progress=chunks.append
+        )
+    finally:
+        filesystem.close()
+
+    assert target.read_text(encoding="utf-8") == "hello"
+    assert written == 5
+    assert sum(chunks) == 5
+
+
+def test_upload_writes_the_file_on_the_server(provider_module, ftp_server, tmp_path):
+    source_dir = tmp_path / "uploads"
+    source_dir.mkdir()
+    source = source_dir / "report.txt"
+    source.write_text("uploaded", encoding="utf-8")
+
+    filesystem = provider_module.FtpFileSystem(_profile(ftp_server), "pass")
+    chunks = []
+    try:
+        written = filesystem.upload_file(
+            str(source), "/report.txt", progress=chunks.append
+        )
+    finally:
+        filesystem.close()
+
+    assert written == 8
+    assert sum(chunks) == 8
+    assert (tmp_path / "report.txt").read_text(encoding="utf-8") == "uploaded"
+
+
+def test_mkdir_rename_and_remove_change_the_server(provider_module, ftp_server, tmp_path):
+    filesystem = provider_module.FtpFileSystem(_profile(ftp_server), "pass")
+    try:
+        filesystem.mkdir("/created")
+        assert (tmp_path / "created").is_dir()
+
+        filesystem.rename("/created", "/renamed")
+        assert not (tmp_path / "created").exists()
+        assert (tmp_path / "renamed").is_dir()
+
+        filesystem.rename("/hello.txt", "/renamed/hello.txt")
+        assert (tmp_path / "renamed" / "hello.txt").read_text(encoding="utf-8") == "hello"
+
+        filesystem.remove("/renamed/hello.txt")
+        filesystem.remove("/renamed", is_dir=True)
+    finally:
+        filesystem.close()
+
+    assert not (tmp_path / "renamed").exists()
+
+
+def test_cancelling_a_download_drops_the_connection(
+    provider_module, ftp_server, tmp_path
+):
+    from app.plugin_system.api import RemoteTransferCancelled
+
+    target_dir = tmp_path / "downloads"
+    target_dir.mkdir()
+    target = target_dir / "hello.txt"
+
+    def checkpoint():
+        raise RemoteTransferCancelled("cancelled")
+
+    filesystem = provider_module.FtpFileSystem(_profile(ftp_server), "pass")
+    try:
+        with pytest.raises(RemoteTransferCancelled):
+            filesystem.download_file("/hello.txt", str(target), checkpoint=checkpoint)
+
+        # The interrupted command may leave a reply on the shared channel.
+        assert filesystem._client is None
+    finally:
+        filesystem.close()
+
+
+def test_a_listing_waits_for_a_running_transfer(provider_module):
+    """Browsing and transferring share one control channel, so they serialise."""
+    filesystem = provider_module.FtpFileSystem(
+        {"protocol": "ftp", "host": "example.com", "port": 21, "username": ""}
+    )
+    started = threading.Event()
+    release = threading.Event()
+
+    class FakeClient:
+        def delete(self, path):
+            started.set()
+            assert release.wait(2)
+
+    filesystem._client = FakeClient()
+    transfer = threading.Thread(target=filesystem.remove, args=("/anything.txt",))
+    transfer.start()
+    try:
+        assert started.wait(2)
+
+        acquired = []
+
+        def probe():
+            got = filesystem._lock.acquire(timeout=0.1)
+            acquired.append(got)
+            if got:
+                filesystem._lock.release()
+
+        waiter = threading.Thread(target=probe)
+        waiter.start()
+        waiter.join(timeout=2)
+
+        assert acquired == [False]
+    finally:
+        release.set()
+        transfer.join(timeout=2)
+
+    assert transfer.is_alive() is False
+
+
+
+def test_list_fallback_drops_names_that_could_leave_the_directory(provider_module):
+    import ftplib
+
+    class FakeClient:
+        def mlsd(self, path, facts=None):
+            raise ftplib.error_perm("500 MLSD not understood")
+
+        def retrlines(self, command, callback):
+            callback("total 2")
+            callback("-rw-r--r-- 1 user group 5 Jan 02 12:30 ../escape.txt")
+            callback("-rw-r--r-- 1 user group 5 Jan 02 12:30 safe.txt")
+
+    filesystem = provider_module.FtpFileSystem(
+        {"protocol": "ftp", "host": "example.com", "port": 21, "username": ""}
+    )
+    filesystem._ensure_connected = lambda: FakeClient()
+    try:
+        names = [entry.name for entry in filesystem.listdir("/pub")]
+    finally:
+        filesystem.close()
+
+    assert names == ["safe.txt"]
+
+
+def test_cancelling_an_upload_drops_the_connection(
+    provider_module, ftp_server, tmp_path
+):
+    from app.plugin_system.api import RemoteTransferCancelled
+
+    source_dir = tmp_path / "uploads"
+    source_dir.mkdir()
+    source = source_dir / "large.txt"
+    source.write_bytes(b"x" * 20000)
+
+    def checkpoint():
+        raise RemoteTransferCancelled("cancelled")
+
+    filesystem = provider_module.FtpFileSystem(_profile(ftp_server), "pass")
+    try:
+        with pytest.raises(RemoteTransferCancelled):
+            filesystem.upload_file(str(source), "/large.txt", checkpoint=checkpoint)
+
+        assert filesystem._client is None
+    finally:
+        filesystem.close()

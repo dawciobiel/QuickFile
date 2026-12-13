@@ -3,13 +3,16 @@
 ## Cel
 
 Wbudowana wtyczka `org.quickfile.ftp_filesystem` pozwala przeglądać katalogi
-serwera FTP i FTPS w istniejących panelach QuickFile — bez osobnego okna
-przeglądarki zdalnej. Docelowo ten sam mechanizm obsłuży SFTP.
+oraz pobierać i wysyłać pliki na serwerze FTP i FTPS w istniejących panelach
+QuickFile — bez osobnego okna przeglądarki zdalnej. Docelowo ten sam mechanizm
+obsłuży SFTP.
 
-Ten etap jest **tylko do odczytu**. Zdalny panel wyświetla katalogi i pliki;
-kopiowanie, przenoszenie, usuwanie, zmiana nazw, archiwizacja i inne operacje
-mutujące są odrzucane z przetłumaczonym komunikatem. Operacje zapisu oraz
-SFTP są kolejnymi etapami opisanymi w TODO.
+Ten etap obsługuje **przeglądanie oraz pobieranie i wysyłanie** plików i
+katalogów. Zdalny panel wyświetla katalogi i pliki, a F5/kopiowanie wykrywa
+kierunek: z panelu zdalnego do lokalnego (pobieranie) albo z lokalnego do
+zdalnego (wysyłanie). Operacje mutujące bezpośrednio na zdalnym panelu
+(usuwanie, zmiana nazw, tworzenie katalogów), SFTP oraz trwały magazyn haseł są
+kolejnymi etapami opisanymi w TODO.
 
 ## Adres zdalny
 
@@ -84,6 +87,16 @@ Kontrakt połączenia (`app/plugin_system/api.py`):
 
 * `RemoteFileSystem.listdir(path) -> list[RemoteEntry]` — serializuje wywołania
   blokadą, więc dwie strony panelu mogą współdzielić jedno połączenie,
+* `RemoteFileSystem.download_file(remote_path, local_path, progress, checkpoint)`
+  i `upload_file(local_path, remote_path, progress, checkpoint)` — strumieniują
+  jeden plik i raportują każdy zapisany/wysłany fragment; `checkpoint` jest
+  wywoływany przed każdym fragmentem, żeby host mógł wstrzymać lub anulować
+  transfer,
+* `RemoteFileSystem.mkdir(path)`, `remove(path, is_dir)` i
+  `rename(old_path, new_path)` — pojedyncze operacje mutujące używane przez
+  menedżera transferów do tworzenia katalogów i podmiany pliku tymczasowego;
+  starsze providery mogą ich nie implementować i wtedy zgłaszają
+  `RemoteFileSystemError`,
 * `RemoteFileSystem.home() -> str` — katalog startowy z profilu,
 * `RemoteFileSystem.close()` — zwalnia połączenie i nie zgłasza błędu, gdy
   połączenie już zamknięto,
@@ -92,11 +105,14 @@ Kontrakt połączenia (`app/plugin_system/api.py`):
   przez IPC bez zmian,
 * `RemoteAuthenticationError` — złe dane logowania lub odrzucony klucz hosta;
   menedżer sesji zamyka wtedy połączenie, aby następne odświeżenie zapytało o
-  hasło ponownie.
+  hasło ponownie,
+* `RemoteTransferCancelled` — użytkownik anulował transfer; provider zamyka
+  połączenie, bo przerwane polecenie może zostawić odpowiedź na wspólnym
+  kanale sterującym.
 
 ## Zachowanie providera FTP/FTPS
 
-`plugins/org.quickfile/ftp_filesystem/1.0.0/ftp_provider.py` używa `ftplib` ze
+`plugins/org.quickfile/ftp_filesystem/1.1.0/ftp_provider.py` używa `ftplib` ze
 standardowej biblioteki Pythona.
 
 * FTP: `ftplib.FTP`, FTPS: `ftplib.FTP_TLS` z `prot_p()` po zalogowaniu.
@@ -111,8 +127,58 @@ standardowej biblioteki Pythona.
 * Gdy połączenie zerwie się w trakcie listowania, provider zamyka klienta, więc
   następne odświeżenie łączy się ponownie zamiast wielokrotnie używać martwego
   gniazda.
-* Provider jest read-only: nie implementuje `STOR`, `DELE`, `RNFR`/`RNTO`,
-  `MKD` ani `RMD`.
+* `listdir`, transfery i mutacje współdzielą jedną blokadę `RLock`. Dzięki temu
+  odświeżenie panelu nie wplata poleceń FTP w środek wysyłania lub pobierania
+  pliku na tym samym kanale sterującym.
+* Pobieranie używa `RETR` i strumieniuje fragmenty przez `retrbinary`.
+  Wysyłanie używa `STOR` i opakowuje plik w czytnik, który przed każdym
+  fragmentem sprawdza anulowanie i pauzę.
+* `MKD`, `DELE`, `RMD` i `RNFR`/`RNTO` są dostępne w providerze, ale panel nie
+  wystawia jeszcze osobnych akcji ich wywołujących. Korzysta z nich wyłącznie
+  menedżer transferów: tworzy brakujące katalogi i podmienia plik tymczasowy.
+* Anulowanie transferu zamyka klienta (`_reset_client`), ponieważ po przerwanym
+  `RETR`/`STOR` na kanale sterującym może pozostać nieodebrana odpowiedź.
+  Następna operacja łączy się ponownie i używa hasła trzymanego w pamięci.
+
+## Transfery między panelami
+
+`DialogHandler.copy_selected_item()` rozpoznaje cztery przypadki:
+
+| Źródło | Cel | Zachowanie |
+|---|---|---|
+| lokalne | lokalne | dotychczasowe okno kopiowania i lokalna wtyczka |
+| zdalne | lokalne | pobieranie przez `RemoteTransferManager` |
+| lokalne | zdalne | wysyłanie przez `RemoteTransferManager` |
+| zdalne | zdalne | komunikat, że kopiowanie między serwerami nie jest jeszcze obsługiwane |
+
+Mieszanka elementów lokalnych i zdalnych w jednym zaznaczeniu jest odrzucana.
+Przed startem transferu panel zdalny wywołuje `ensure_session()`, więc brak
+hasła jest uzupełniany synchronicznie, jeszcze przed pokazaniem okna.
+
+Okno `RemoteTransferDialog` dziedziczy po `CopyDialog`, dzięki czemu działa ten
+sam wybór nadpisywania, limit prędkości, pasek postępu, pauza i anulowanie.
+Różnice to `TaskType.REMOTE_TRANSFER`, brak `plugin_id` oraz opcja
+`direction` (`download`/`upload`). Znacznik czasu nie jest przenoszony, bo
+kontrakt zdalny nie ma jeszcze przenośnego pola mtime.
+
+Menedżer transferu (`app/remote/transfer.py`) działa w wątku puli zadań:
+
+1. Planuje całe drzewo przed zapisem: wykrywa kolizje, respektuje
+   `overwrite` i tworzy listę plików oraz brakujących katalogów.
+2. Tworzy katalogi lokalne przez `os.makedirs` albo zdalne przez `MKD`.
+3. Pobiera plik do `.nazwa.qfpart-<uuid>` w katalogu docelowym i podmienia go
+   przez `os.replace`, więc przerwany transfer nie zostawia częściowego pliku
+   pod docelową nazwą.
+4. Wysyła plik pod zdalną nazwę `.qfpart-<uuid>`, usuwa stary plik docelowy
+   (gdy nadpisanie jest włączone) i wykonuje `RNFR`/`RNTO`. Katalogi zdalne są
+   zakładane przed plikami, a nieudany transfer usuwa plik tymczasowy.
+5. Raportuje postęp jako `(bieżący, ogólny, prędkość)`; `Task` i pasek
+   dwupanelowy obsługują ten format. Po zakończeniu oba panele są odświeżane.
+
+Kolizje nazw katalogu i pliku są błędem planowania zamiast cichego nadpisania.
+Niebezpieczne nazwy zwrócone przez serwer (`.`/`..`, ukośnik lub backslash) są
+pomijane zarówno przy `MLSD`, jak i przy fallbacku `LIST`, żeby nie mogły
+wybrać ścieżki poza katalogiem docelowym.
 
 ## Panele i wątki
 
@@ -141,14 +207,22 @@ panelu oraz — dla operacji dwupanelowych — panel nieaktywny. Gdy którakolwi
 „Ta operacja nie jest jeszcze obsługiwana dla plików zdalnych.”
 
 Dotyczy to m.in. terminala, wyszukiwania, właściwości, tworzenia plików i
-katalogów, kopiowania, przenoszenia, usuwania, zmiany nazw, archiwizacji,
-sum kontrolnych, rozmiaru katalogu, dowiązań, ulubionych i synchronizacji.
-Dzięki temu `ftp://...` nigdy nie trafia do `os`, `shutil` ani lokalnych
-wtyczek.
+katalogów, przenoszenia, usuwania, zmiany nazw, archiwizacji, sum kontrolnych,
+rozmiaru katalogu, dowiązań, ulubionych i synchronizacji. Dzięki temu
+`ftp://...` nigdy nie trafia do `os`, `shutil` ani lokalnych wtyczek.
+
+Kopiowanie jest wyjątkiem: `copy_selected_item()` nie jest już blokowane, ale
+zamiast lokalnej wtyczki uruchamia `RemoteTransferManager`. Dzięki temu F5 i
+menu Kopiuj obsługują oba kierunki, a pozostałe operacje nadal nie trafiają do
+kodu lokalnego.
 
 ## Ograniczenia etapu
 
-* Brak zapisu na serwer i pobierania plików.
+* Brak osobnych akcji usuwania, zmiany nazw i tworzenia katalogów w panelu
+  zdalnym; provider ma te metody, ale UI ich jeszcze nie wystawia.
+* Brak przenoszenia między panelem lokalnym i zdalnym (wymaga kopiowania i
+  usunięcia źródła).
+* Brak wznawiania przerwanego transferu i przenoszenia znaczników czasu.
 * Brak SFTP (schemat jest zarezerwowany, ale nie ma providera).
 * Hasła tylko w pamięci; brak trwałego magazynu zaszyfrowanego.
 * Brak otwierania zdalnych plików w edytorze/podglądarce.
@@ -162,10 +236,16 @@ wtyczek.
 * `tests/unit/test_remote_session.py` — współdzielenie sesji, zamykanie po
   błędzie logowania.
 * `tests/unit/test_ftp_filesystem_plugin.py` — prawdziwy serwer FTP z
-  `pyftpdlib` na pętli zwrotnej, `MLSD`, fallback `LIST`, UTF-8, złe hasło
-  i odrzucenie zerwanego połączenia.
+  `pyftpdlib` na pętli zwrotnej, `MLSD`, fallback `LIST`, UTF-8, złe hasło,
+  pobieranie, wysyłanie, `MKD`/`RNFR`/`RMD`, anulowanie i odrzucenie zerwanego
+  połączenia.
+* `tests/unit/test_remote_transfer.py` — planowanie i wykonanie transferu przez
+  prawdziwy serwer FTP: drzewa katalogów, nadpisywanie, pomijanie kolizji,
+  brak plików tymczasowych i anulowanie przed pierwszym plikiem.
+* `tests/unit/test_remote_transfer_dialog.py` — typ zadania, kierunek i limit
+  prędkości okna transferu.
 * `tests/unit/test_remote_view.py` — model, tło, brak pytania o hasło przy
-  przywracaniu karty.
+  przywracaniu karty oraz synchroniczne `ensure_session()` przed transferem.
 * `tests/unit/test_remote_panel_integration.py` — przełączanie panelu między
   widokiem lokalnym i zdalnym.
 * `tests/unit/test_remote_connection_dialog.py` — profile, porty, brak sekretu

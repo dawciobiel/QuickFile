@@ -1,0 +1,46 @@
+# Copyright (C) 2025 Dawid Bielecki
+# This file is part of QuickFile and is licensed under the GPLv3.
+# See LICENSE file for details.
+
+"""The remote transfer dialog is the copy dialog with a direction.
+
+Specification: ``docs/architecture/plugins/ftp-filesystem.md``.
+"""
+
+from unittest.mock import MagicMock
+
+from app.enums import TaskType
+from utils.remote_transfer_dialog import RemoteTransferDialog
+
+
+def _dialog(qapp, direction="upload"):
+    return RemoteTransferDialog(
+        None,
+        ["/tmp/report.txt"],
+        "ftp://Work/",
+        MagicMock(),
+        MagicMock(),
+        MagicMock(),
+        direction,
+    )
+
+
+def test_upload_dialog_queues_a_remote_transfer(qapp):
+    dialog = _dialog(qapp, "upload")
+
+    options = dialog.get_options()
+
+    assert dialog.task_type == TaskType.REMOTE_TRANSFER
+    assert options["direction"] == "upload"
+    assert options["preserve_timestamp"] is False
+    assert "plugin_id" not in options
+
+
+def test_download_dialog_keeps_the_chosen_speed_limit(qapp):
+    dialog = _dialog(qapp, "download")
+    dialog.speed_limit_spinbox.setValue(2)
+
+    options = dialog.get_options()
+
+    assert options["direction"] == "download"
+    assert options["speed_limit_bytes_per_second"] == 2 * 1024 * 1024

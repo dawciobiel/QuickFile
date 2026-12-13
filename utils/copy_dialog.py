@@ -29,6 +29,9 @@ class CopyDialog(QDialog):
         self.background_task_manager = background_task_manager
         self.task = None
         self.theme_manager = theme_manager
+        self.task_type = TaskType.COPY
+        self.action_name = "copy"
+        self.plugin_id = COPY_PLUGIN_ID
         
         self.setMinimumWidth(600)
         
@@ -109,15 +112,17 @@ class CopyDialog(QDialog):
         self.cancel_button.setText(translation_manager.translate("Buttons", "Cancel"))
 
     def get_options(self):
-        return {
+        options = {
             "overwrite": self.overwrite_checkbox.isChecked(),
             "preserve_timestamp": self.preserve_timestamp_checkbox.isChecked(),
             # The dialog uses MB/s, the plugin works in bytes per second.
             "speed_limit_bytes_per_second": int(
                 self.speed_limit_spinbox.value() * 1024 * 1024
             ),
-            "plugin_id": COPY_PLUGIN_ID,
         }
+        if self.plugin_id:
+            options["plugin_id"] = self.plugin_id
+        return options
 
     def start_operation(self):
         self.stackedWidget.setCurrentWidget(self.progress_page)
@@ -130,9 +135,9 @@ class CopyDialog(QDialog):
         self.adjustSize()
 
         options = self.get_options()
-        action_logger.log_action("copy", sources=self.source_paths, destination=self.destination_path, options=options)
+        action_logger.log_action(self.action_name, sources=self.source_paths, destination=self.destination_path, options=options)
         
-        self.task = Task(TaskType.COPY, self.source_paths, self.destination_path, options)
+        self.task = Task(self.task_type, self.source_paths, self.destination_path, options)
         self.task_queue_manager.add_task(self.task)
 
         self.task.progress_changed.connect(self.update_file_progress)
@@ -158,8 +163,8 @@ class CopyDialog(QDialog):
 
     def queue_operation(self):
         options = self.get_options()
-        action_logger.log_action("copy", sources=self.source_paths, destination=self.destination_path, options=options)
-        self.task = Task(TaskType.COPY, self.source_paths, self.destination_path, options)
+        action_logger.log_action(self.action_name, sources=self.source_paths, destination=self.destination_path, options=options)
+        self.task = Task(self.task_type, self.source_paths, self.destination_path, options)
         self.task_queue_manager.add_task(self.task)
         self.accept()
 
