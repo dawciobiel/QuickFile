@@ -1,0 +1,312 @@
+# Copyright (C) 2025 Dawid Bielecki
+# This file is part of QuickFile and is licensed under the GPLv3.
+# See LICENSE file for details.
+
+"""Remote create/rename/delete operations against a real FTP server.
+
+The manager is the host half of the remote mutation contract. These tests use
+the bundled provider so planning, recursive deletion and the provider calls run
+together over the loopback.
+
+Specification: ``docs/architecture/plugins/ftp-filesystem.md``.
+"""
+
+import importlib.util
+import os
+import threading
+
+import pytest
+from pyftpdlib.authorizers import DummyAuthorizer
+from pyftpdlib.handlers import FTPHandler
+from pyftpdlib.servers import FTPServer
+
+from app.plugin_system.api import (
+    RemoteAuthenticationError,
+    RemoteOperationCancelled,
+)
+from app.remote.operations import RemoteOperationError, RemoteOperationManager
+from tests.plugin_helpers import get_latest_plugin_path
+
+
+def _load_module(name, path):
+    spec = importlib.util.spec_from_file_location(name, path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+@pytest.fixture(scope="module")
+def provider_module():
+    plugin_dir = get_latest_plugin_path("org.quickfile", "ftp_filesystem")
+    return _load_module(
+        "quickfile_ftp_provider_operations", os.path.join(plugin_dir, "ftp_provider.py")
+    )
+
+
+@pytest.fixture
+def ftp_server(tmp_path):
+    root = tmp_path / "server"
+    root.mkdir()
+    (root / "hello.txt").write_text("hello", encoding="utf-8")
+    (root / "subdir").mkdir()
+    (root / "subdir" / "nested.txt").write_text("nested", encoding="utf-8")
+    (root / "subdir" / "deep").mkdir()
+    (root / "subdir" / "deep" / "inner.txt").write_text("inner", encoding="utf-8")
+    (root / "empty").mkdir()
+
+    authorizer = DummyAuthorizer()
+    authorizer.add_user("user", "pass", str(root), perm="elradfmwMT")
+    handler = FTPHandler
+    handler.authorizer = authorizer
+    handler.banner = "QuickFile operation test server"
+
+    server = FTPServer(("127.0.0.1", 0), handler)
+
+    def serve():
+        try:
+            server.serve_forever(timeout=0.05)
+        except OSError:
+            pass
+
+    thread = threading.Thread(target=serve, daemon=True)
+    thread.start()
+    try:
+        yield {
+            "host": "127.0.0.1",
+            "port": server.socket.getsockname()[1],
+            "root": root,
+        }
+    finally:
+        server.close_all()
+        thread.join(timeout=5)
+
+
+class _SessionManager:
+    def __init__(self, provider):
+        self.provider = provider
+        self.closed = []
+
+    def get(self, scheme, profile):
+        return self.provider
+
+    def close(self, scheme, profile):
+        self.closed.append((scheme, profile))
+        if self.provider is not None:
+            self.provider.close()
+
+
+class _Task:
+    def __init__(self, source_paths, destination_path, options):
+        self.source_paths = source_paths
+        self.destination_path = destination_path
+        self.options = options
+        self.details = []
+
+    def set_details(self, value):
+        self.details.append(value)
+
+
+class _CancelledContext:
+    is_cancelled = True
+
+    def wait_if_paused(self):
+        return None
+
+
+def _provider(provider_module, server):
+    profile = {
+        "name": "Test",
+        "protocol": "ftp",
+        "host": server["host"],
+        "port": server["port"],
+        "username": "user",
+        "start_path": "/",
+    }
+    return provider_module.FtpFileSystem(profile, "pass")
+
+
+def _manager(provider):
+    sessions = _SessionManager(provider)
+    return RemoteOperationManager(sessions), sessions
+
+
+def test_create_directory(provider_module, ftp_server):
+    provider = _provider(provider_module, ftp_server)
+    manager, _sessions = _manager(provider)
+    task = _Task(["ftp://Test/newdir"], None, {"action": "create_directory"})
+    try:
+        result = manager.execute(task)
+    finally:
+        provider.close()
+
+    assert (ftp_server["root"] / "newdir").is_dir()
+    assert result["action"] == "create_directory"
+    assert task.details == ["newdir"]
+
+
+def test_create_directory_rejects_an_existing_name(provider_module, ftp_server):
+    provider = _provider(provider_module, ftp_server)
+    manager, _sessions = _manager(provider)
+    task = _Task(["ftp://Test/subdir"], None, {"action": "create_directory"})
+    try:
+        with pytest.raises(RemoteOperationError, match="already exists"):
+            manager.execute(task)
+    finally:
+        provider.close()
+
+
+def test_rename_file_and_directory(provider_module, ftp_server):
+    provider = _provider(provider_module, ftp_server)
+    manager, _sessions = _manager(provider)
+    try:
+        manager.execute(
+            _Task(
+                ["ftp://Test/hello.txt"],
+                "ftp://Test/greeting.txt",
+                {"action": "rename"},
+            )
+        )
+        manager.execute(
+            _Task(
+                ["ftp://Test/subdir"],
+                "ftp://Test/renamed",
+                {"action": "rename"},
+            )
+        )
+    finally:
+        provider.close()
+
+    assert not (ftp_server["root"] / "hello.txt").exists()
+    assert (ftp_server["root"] / "greeting.txt").read_text(encoding="utf-8") == "hello"
+    assert not (ftp_server["root"] / "subdir").exists()
+    assert (ftp_server["root"] / "renamed" / "nested.txt").exists()
+
+
+def test_rename_rejects_an_existing_target(provider_module, ftp_server):
+    provider = _provider(provider_module, ftp_server)
+    manager, _sessions = _manager(provider)
+    task = _Task(
+        ["ftp://Test/hello.txt"],
+        "ftp://Test/subdir",
+        {"action": "rename"},
+    )
+    try:
+        with pytest.raises(RemoteOperationError, match="already exists"):
+            manager.execute(task)
+    finally:
+        provider.close()
+
+
+def test_rename_must_stay_in_the_same_folder(provider_module, ftp_server):
+    provider = _provider(provider_module, ftp_server)
+    manager, _sessions = _manager(provider)
+    task = _Task(
+        ["ftp://Test/hello.txt"],
+        "ftp://Test/subdir/moved.txt",
+        {"action": "rename"},
+    )
+    try:
+        with pytest.raises(RemoteOperationError, match="same folder"):
+            manager.execute(task)
+    finally:
+        provider.close()
+
+
+def test_delete_a_file(provider_module, ftp_server):
+    provider = _provider(provider_module, ftp_server)
+    manager, _sessions = _manager(provider)
+    try:
+        result = manager.execute(
+            _Task(["ftp://Test/hello.txt"], None, {"action": "delete"})
+        )
+    finally:
+        provider.close()
+
+    assert result == {"action": "delete", "entries": 1}
+    assert not (ftp_server["root"] / "hello.txt").exists()
+
+
+def test_delete_a_directory_tree_and_report_progress(provider_module, ftp_server):
+    provider = _provider(provider_module, ftp_server)
+    manager, _sessions = _manager(provider)
+    progress = []
+    try:
+        result = manager.execute(
+            _Task(["ftp://Test/subdir"], None, {"action": "delete"}),
+            progress_callback=progress.append,
+        )
+    finally:
+        provider.close()
+
+    assert result == {"action": "delete", "entries": 4}
+    assert not (ftp_server["root"] / "subdir").exists()
+    assert progress[-1] == 100
+
+
+def test_delete_rejects_the_remote_root(provider_module, ftp_server):
+    provider = _provider(provider_module, ftp_server)
+    manager, _sessions = _manager(provider)
+    try:
+        with pytest.raises(RemoteOperationError, match="root"):
+            manager.execute(_Task(["ftp://Test/"], None, {"action": "delete"}))
+    finally:
+        provider.close()
+
+
+def test_delete_reports_a_missing_entry(provider_module, ftp_server):
+    provider = _provider(provider_module, ftp_server)
+    manager, _sessions = _manager(provider)
+    try:
+        with pytest.raises(RemoteOperationError, match="not found"):
+            manager.execute(
+                _Task(["ftp://Test/missing.txt"], None, {"action": "delete"})
+            )
+    finally:
+        provider.close()
+
+
+def test_cancellation_stops_before_the_first_removal(provider_module, ftp_server):
+    provider = _provider(provider_module, ftp_server)
+    manager, _sessions = _manager(provider)
+    try:
+        with pytest.raises(RemoteOperationCancelled):
+            manager.execute(
+                _Task(["ftp://Test/subdir"], None, {"action": "delete"}),
+                task_context=_CancelledContext(),
+            )
+    finally:
+        provider.close()
+
+    assert (ftp_server["root"] / "subdir" / "nested.txt").exists()
+
+
+def test_an_unknown_action_is_reported(tmp_path):
+    manager = RemoteOperationManager(_SessionManager(None))
+
+    with pytest.raises(RemoteOperationError, match="Unknown remote operation"):
+        manager.execute(_Task([], None, {"action": "chmod"}))
+
+
+class _AuthFailureProvider:
+    def __init__(self):
+        self.closed = False
+
+    def listdir(self, path):
+        raise RemoteAuthenticationError("bad password")
+
+    def close(self):
+        self.closed = True
+
+
+def test_authentication_failure_evicts_the_session():
+    provider = _AuthFailureProvider()
+    sessions = _SessionManager(provider)
+    manager = RemoteOperationManager(sessions)
+
+    with pytest.raises(RemoteAuthenticationError):
+        manager.execute(
+            _Task(["ftp://Test/hello.txt"], None, {"action": "delete"})
+        )
+
+    assert sessions.closed == [("ftp", "test")]
+    assert provider.closed is True

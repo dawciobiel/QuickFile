@@ -1140,5 +1140,22 @@
     "DialogHandler.Copying a mix of local and remote items is not supported.": "Copying a mix of local and remote items is not supported.",
     "DialogHandler.Copying between two remote locations is not supported yet.": "Copying between two remote locations is not supported yet.",
     "RemoteTransferDialog.Download": "Download",
-    "RemoteTransferDialog.Upload": "Upload"
+    "RemoteTransferDialog.Upload": "Upload",
+    "TaskType.Remote Operation": "Remote Operation",
+    "TaskQueueManager.Remote operations are not available in this window.": "Remote operations are not available in this window.",
+    "RemoteOperation.Unknown remote operation: {action}": "Unknown remote operation: {action}",
+    "RemoteOperation.A remote rename must stay on the same connection.": "A remote rename must stay on the same connection.",
+    "RemoteOperation.A remote rename must stay in the same folder.": "A remote rename must stay in the same folder.",
+    "RemoteOperation.Connection '{profile}' is not open.": "Connection '{profile}' is not open.",
+    "RemoteOperation.Invalid remote location: {path}": "Invalid remote location: {path}",
+    "RemoteOperation.Operation cancelled.": "Operation cancelled.",
+    "RemoteOperation.The remote root cannot be changed.": "The remote root cannot be changed.",
+    "RemoteOperation.A remote entry named '{name}' already exists.": "A remote entry named '{name}' already exists.",
+    "RemoteOperation.Remote entry not found: {path}": "Remote entry not found: {path}",
+    "DialogHandler.Invalid Name": "Invalid Name",
+    "DialogHandler.Enter a name without '/' or '\\'.": "Enter a name without '/' or '\\'.",
+    "DialogHandler.Delete Remote Items": "Delete Remote Items",
+    "DialogHandler.Permanently delete {count} remote item(s)? Folders are deleted with their contents.": "Permanently delete {count} remote item(s)? Folders are deleted with their contents.",
+    "DialogHandler.Deleting a mix of local and remote items is not supported.": "Deleting a mix of local and remote items is not supported.",
+    "DialogHandler.Not a remote path: {path}": "Not a remote path: {path}"
 }

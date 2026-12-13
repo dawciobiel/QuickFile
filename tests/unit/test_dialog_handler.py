@@ -4,7 +4,7 @@
 
 import pytest
 from unittest.mock import MagicMock, patch
-from PyQt6.QtWidgets import QDialog
+from PyQt6.QtWidgets import QDialog, QMessageBox
 from app.dialog_handler import DialogHandler
 from app.enums import TaskType
 
@@ -283,4 +283,101 @@ def test_copy_to_a_remote_panel_stops_when_the_password_is_cancelled(
     dialog_handler.copy_selected_item()
 
     dialog_class.assert_not_called()
+    dialog_handler.task_queue_manager.add_task.assert_not_called()
+
+
+def test_create_remote_directory_queues_an_operation(dialog_handler, mocker):
+    dialog_handler.ui_state_provider.get_active_panel_path.return_value = "ftp://Work/docs"
+    dialog_handler.main_window.folder_browser.active_panel_widget.file_view.ensure_session.return_value = True
+    mocker.patch(
+        "app.dialog_handler.QInputDialog.getText",
+        return_value=("new folder", True),
+    )
+
+    dialog_handler.create_new_directory()
+
+    task = dialog_handler.task_queue_manager.add_task.call_args.args[0]
+    assert task.type == TaskType.REMOTE_OPERATION
+    assert task.source_paths == ["ftp://Work/docs/new folder"]
+    assert task.options == {"action": "create_directory"}
+
+
+def test_remote_directory_name_with_separator_is_rejected(dialog_handler, mocker):
+    dialog_handler.ui_state_provider.get_active_panel_path.return_value = "ftp://Work/docs"
+    warning = mocker.patch("app.dialog_handler.QMessageBox.warning")
+    mocker.patch(
+        "app.dialog_handler.QInputDialog.getText",
+        return_value=("bad/name", True),
+    )
+
+    dialog_handler.create_new_directory()
+
+    warning.assert_called_once()
+    dialog_handler.task_queue_manager.add_task.assert_not_called()
+
+
+def test_rename_remote_item_queues_an_operation(dialog_handler, mocker):
+    dialog_handler.ui_state_provider.get_current_selected_path.return_value = (
+        "ftp://Work/docs/old.txt"
+    )
+    dialog_handler.main_window.folder_browser.active_panel_widget.file_view.ensure_session.return_value = True
+    mocker.patch(
+        "app.dialog_handler.QInputDialog.getText",
+        return_value=("new.txt", True),
+    )
+
+    dialog_handler.rename_selected_item()
+
+    task = dialog_handler.task_queue_manager.add_task.call_args.args[0]
+    assert task.type == TaskType.REMOTE_OPERATION
+    assert task.source_paths == ["ftp://Work/docs/old.txt"]
+    assert task.destination_path == "ftp://Work/docs/new.txt"
+    assert task.options == {"action": "rename"}
+
+
+def test_delete_remote_items_asks_for_confirmation(dialog_handler, mocker):
+    paths = ["ftp://Work/docs/a.txt", "ftp://Work/docs/sub"]
+    dialog_handler.ui_state_provider.get_selected_paths.return_value = paths
+    dialog_handler.main_window.folder_browser.active_panel_widget.file_view.ensure_session.return_value = True
+    question = mocker.patch(
+        "app.dialog_handler.QMessageBox.question",
+        return_value=QMessageBox.StandardButton.Yes,
+    )
+
+    dialog_handler.delete_selected_item()
+
+    question.assert_called_once()
+    task = dialog_handler.task_queue_manager.add_task.call_args.args[0]
+    assert task.type == TaskType.REMOTE_OPERATION
+    assert task.source_paths == paths
+    assert task.options == {"action": "delete"}
+    dialog_handler.main_window.folder_browser.clear_selection.assert_called_once()
+
+
+def test_delete_remote_items_can_be_cancelled(dialog_handler, mocker):
+    dialog_handler.ui_state_provider.get_selected_paths.return_value = [
+        "ftp://Work/docs/a.txt"
+    ]
+    mocker.patch(
+        "app.dialog_handler.QMessageBox.question",
+        return_value=QMessageBox.StandardButton.No,
+    )
+
+    dialog_handler.delete_selected_item()
+
+    dialog_handler.task_queue_manager.add_task.assert_not_called()
+
+
+def test_remote_operation_stops_when_the_password_is_cancelled(
+    dialog_handler, mocker
+):
+    dialog_handler.ui_state_provider.get_active_panel_path.return_value = "ftp://Work/docs"
+    dialog_handler.main_window.folder_browser.active_panel_widget.file_view.ensure_session.return_value = False
+    mocker.patch(
+        "app.dialog_handler.QInputDialog.getText",
+        return_value=("new", True),
+    )
+
+    dialog_handler.create_new_directory()
+
     dialog_handler.task_queue_manager.add_task.assert_not_called()

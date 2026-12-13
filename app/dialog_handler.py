@@ -1,5 +1,6 @@
 import logging
 import os
+import posixpath
 import subprocess
 
 from PyQt6.QtWidgets import QDialog, QMessageBox, QInputDialog
@@ -15,7 +16,7 @@ from app.plugin_ids import (
     SEARCH_PLUGIN_ID,
 )
 from app.plugin_system.api import Capability
-from app.remote.paths import build_remote_path, is_remote_path
+from app.remote.paths import build_remote_path, is_remote_path, parse_remote_path
 from app.remote.session import RemoteSessionError
 from app.settings_manager import SettingsManager
 from app.task_queue_manager import TaskQueueManager, Task, TaskType
@@ -456,12 +457,140 @@ class DialogHandler:
     def create_new_directory(self, current_dir=None, checked=False):
         if not current_dir:
             current_dir = self.ui_state_provider.get_active_panel_path()
+        if is_remote_path(current_dir):
+            self._create_remote_directory(current_dir)
+            return
         name, ok = QInputDialog.getText(self.main_window, translation_manager.translate("DialogHandler", "New Folder"), translation_manager.translate("DialogHandler", "Folder name:"))
         if ok and name:
             action_logger.log_action("create_directory", path=os.path.join(current_dir, name))
             message = self.file_manager.create_directory(current_dir, name)
             self.main_window.statusBar().showMessage(message)
             self.ui_state_provider.folder_browser.refresh_all_views()
+
+    def _remote_child_url(self, parent_url, name):
+        parsed = parse_remote_path(parent_url)
+        if parsed is None:
+            raise ValueError(
+                translation_manager.translate("DialogHandler", "Not a remote path: {path}").format(
+                    path=parent_url
+                )
+            )
+        return build_remote_path(
+            parsed.scheme,
+            parsed.profile,
+            posixpath.join(parsed.path, name),
+        )
+
+    def _remote_name_is_invalid(self, name):
+        if name in ("", ".", "..") or "/" in name or "\\" in name:
+            QMessageBox.warning(
+                self.main_window,
+                translation_manager.translate("DialogHandler", "Invalid Name"),
+                translation_manager.translate(
+                    "DialogHandler",
+                    "Enter a name without '/' or '\\'.",
+                ),
+            )
+            return True
+        return False
+
+    def _queue_remote_operation(
+        self,
+        browser,
+        action,
+        source_paths,
+        destination_path=None,
+        clear_selection=False,
+    ):
+        panel = getattr(browser, "active_panel_widget", None)
+        view = getattr(panel, "file_view", None)
+        ensure_session = getattr(view, "ensure_session", None)
+        if callable(ensure_session) and not ensure_session():
+            return False
+
+        task = Task(
+            TaskType.REMOTE_OPERATION,
+            source_paths,
+            destination_path,
+            {"action": action},
+        )
+        self.task_queue_manager.add_task(task)
+        self._show_task_queued(TaskType.REMOTE_OPERATION)
+        if clear_selection:
+            browser.clear_selection()
+        return True
+
+    def _create_remote_directory(self, parent_url):
+        name, ok = QInputDialog.getText(
+            self.main_window,
+            translation_manager.translate("DialogHandler", "New Folder"),
+            translation_manager.translate("DialogHandler", "Folder name:"),
+        )
+        name = (name or "").strip()
+        if not ok or self._remote_name_is_invalid(name):
+            return
+        target = self._remote_child_url(parent_url, name)
+        action_logger.log_action("create_directory", path=target)
+        browser = getattr(self.main_window, "folder_browser", None)
+        if browser is not None:
+            self._queue_remote_operation(
+                browser, "create_directory", [target]
+            )
+
+    def _rename_remote_item(self, selected_path):
+        parsed = parse_remote_path(selected_path)
+        if parsed is None or parsed.path == "/":
+            return
+        old_name = posixpath.basename(parsed.path)
+        new_name, ok = QInputDialog.getText(
+            self.main_window,
+            translation_manager.translate("DialogHandler", "Rename"),
+            translation_manager.translate("DialogHandler", "New name:"),
+            text=old_name,
+        )
+        new_name = (new_name or "").strip()
+        if not ok or new_name == old_name:
+            return
+        if self._remote_name_is_invalid(new_name):
+            return
+        target = build_remote_path(
+            parsed.scheme,
+            parsed.profile,
+            posixpath.join(posixpath.dirname(parsed.path), new_name),
+        )
+        action_logger.log_action("rename", path=selected_path, new_name=new_name)
+        browser = getattr(self.main_window, "folder_browser", None)
+        if browser is not None:
+            self._queue_remote_operation(
+                browser,
+                "rename",
+                [selected_path],
+                destination_path=target,
+                clear_selection=True,
+            )
+
+    def _delete_remote_items(self, selected_paths):
+        answer = QMessageBox.question(
+            self.main_window,
+            translation_manager.translate("DialogHandler", "Delete Remote Items"),
+            translation_manager.translate(
+                "DialogHandler",
+                "Permanently delete {count} remote item(s)? Folders are deleted with their contents.",
+            ).format(count=len(selected_paths)),
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+            QMessageBox.StandardButton.No,
+        )
+        if answer != QMessageBox.StandardButton.Yes:
+            return
+        action_logger.log_action("delete", paths=selected_paths)
+        browser = getattr(self.main_window, "folder_browser", None)
+        if browser is not None:
+            self._queue_remote_operation(
+                browser,
+                "delete",
+                selected_paths,
+                clear_selection=True,
+            )
 
     def _copy_to_or_from_remote(self, browser, source_paths, destination_path):
         """Starts a download/upload when exactly one side is remote.
@@ -609,7 +738,22 @@ class DialogHandler:
             raise ValueError(
                 translation_manager.translate("DialogHandler", "No file/folder selected for deletion.")
             )
-        
+
+        remote_flags = [is_remote_path(path) for path in selected_paths]
+        if any(remote_flags):
+            if not all(remote_flags):
+                QMessageBox.information(
+                    self.main_window,
+                    translation_manager.translate("DialogHandler", "Remote Connection"),
+                    translation_manager.translate(
+                        "DialogHandler",
+                        "Deleting a mix of local and remote items is not supported.",
+                    ),
+                )
+                return
+            self._delete_remote_items(selected_paths)
+            return
+
         dialog = DeleteDialog(self.main_window, selected_paths, self.task_queue_manager, self.background_task_manager, self.theme_manager)
         dialog.exec()
 
@@ -632,6 +776,9 @@ class DialogHandler:
             raise ValueError(
                 translation_manager.translate("DialogHandler", "No file/folder selected for renaming.")
             )
+        if is_remote_path(selected_path):
+            self._rename_remote_item(selected_path)
+            return
         old_name = os.path.basename(selected_path)
         new_name, ok = QInputDialog.getText(self.main_window, translation_manager.translate("DialogHandler", "Rename"), translation_manager.translate("DialogHandler", "New name:"), text=old_name)
         if ok and new_name:

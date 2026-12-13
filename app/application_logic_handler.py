@@ -458,9 +458,9 @@ class ApplicationLogicHandler(QObject):
     ):
         """Stops a local-file operation when the panel shows a remote path.
 
-        Phase 1 of the FTP client is a browser; upload, download and the
-        other mutations are implemented in the next phase. Refusing here is
-        safer than passing ``ftp://...`` to ``os`` and to local plugins.
+        Browsing, transfers and the create/rename/delete actions have their own
+        remote handlers. Every other operation still refuses to pass
+        ``ftp://...`` to ``os`` and to local plugins.
         """
         paths = []
         selected_paths = self.ui_state_provider.get_selected_paths()
@@ -590,8 +590,6 @@ class ApplicationLogicHandler(QObject):
 
     @handle_error
     def create_new_directory(self, current_dir=None, checked=False):
-        if self._remote_action_blocked():
-            return
         self.dialog_handler.create_new_directory(current_dir)
 
     @handle_error
@@ -608,14 +606,10 @@ class ApplicationLogicHandler(QObject):
 
     @handle_error
     def delete_selected_item(self, checked=False):
-        if self._remote_action_blocked(include_active_path=False):
-            return
         self.dialog_handler.delete_selected_item()
 
     @handle_error
     def rename_selected_item(self, checked=False):
-        if self._remote_action_blocked():
-            return
         self.dialog_handler.rename_selected_item()
 
     @handle_error

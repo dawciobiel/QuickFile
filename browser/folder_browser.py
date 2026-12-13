@@ -11,6 +11,7 @@ from PyQt6.QtWidgets import QWidget, QVBoxLayout, QHBoxLayout, QLineEdit, QCombo
     QToolButton
 
 from app.plugin_manager import PluginManager
+from app.remote.operations import RemoteOperationManager
 from app.remote.paths import build_remote_path, is_remote_path, parse_remote_path
 from app.remote.profiles import RemoteProfileStore
 from app.remote.session import RemoteSessionManager
@@ -581,6 +582,7 @@ class FolderBrowser(QWidget):
             plugin_manager, self.remote_profiles
         )
         self.remote_transfers = RemoteTransferManager(self.remote_sessions)
+        self.remote_operations = RemoteOperationManager(self.remote_sessions)
         self.active_panel_widget = None
         self.current_paths = {}
         self._restoring_settings = False
@@ -915,7 +917,7 @@ class FolderBrowser(QWidget):
                  panel.file_view.model.update_directory_size(path, size)
 
     def handle_task_completion(self, task):
-        if task.type == TaskType.REMOTE_TRANSFER:
+        if task.type in (TaskType.REMOTE_TRANSFER, TaskType.REMOTE_OPERATION):
             if task.status == TaskStatus.FINISHED:
                 self.refresh_all_views()
             return

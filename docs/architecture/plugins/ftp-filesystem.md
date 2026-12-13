@@ -7,12 +7,12 @@ oraz pobierać i wysyłać pliki na serwerze FTP i FTPS w istniejących panelach
 QuickFile — bez osobnego okna przeglądarki zdalnej. Docelowo ten sam mechanizm
 obsłuży SFTP.
 
-Ten etap obsługuje **przeglądanie oraz pobieranie i wysyłanie** plików i
-katalogów. Zdalny panel wyświetla katalogi i pliki, a F5/kopiowanie wykrywa
-kierunek: z panelu zdalnego do lokalnego (pobieranie) albo z lokalnego do
-zdalnego (wysyłanie). Operacje mutujące bezpośrednio na zdalnym panelu
-(usuwanie, zmiana nazw, tworzenie katalogów), SFTP oraz trwały magazyn haseł są
-kolejnymi etapami opisanymi w TODO.
+Ten etap obsługuje **przeglądanie, pobieranie i wysyłanie oraz podstawowe
+operacje zdalne**. Zdalny panel wyświetla katalogi i pliki, a F5/kopiowanie
+wykrywa kierunek: z panelu zdalnego do lokalnego (pobieranie) albo z lokalnego
+do zdalnego (wysyłanie). Na zdalnym panelu działają też tworzenie katalogu,
+zmiana nazwy i trwałe usuwanie z potwierdzeniem. SFTP oraz trwały magazyn haseł
+są kolejnymi etapami opisanymi w TODO.
 
 ## Adres zdalny
 
@@ -112,7 +112,7 @@ Kontrakt połączenia (`app/plugin_system/api.py`):
 
 ## Zachowanie providera FTP/FTPS
 
-`plugins/org.quickfile/ftp_filesystem/1.1.0/ftp_provider.py` używa `ftplib` ze
+`plugins/org.quickfile/ftp_filesystem/1.2.0/ftp_provider.py` używa `ftplib` ze
 standardowej biblioteki Pythona.
 
 * FTP: `ftplib.FTP`, FTPS: `ftplib.FTP_TLS` z `prot_p()` po zalogowaniu.
@@ -133,9 +133,10 @@ standardowej biblioteki Pythona.
 * Pobieranie używa `RETR` i strumieniuje fragmenty przez `retrbinary`.
   Wysyłanie używa `STOR` i opakowuje plik w czytnik, który przed każdym
   fragmentem sprawdza anulowanie i pauzę.
-* `MKD`, `DELE`, `RMD` i `RNFR`/`RNTO` są dostępne w providerze, ale panel nie
-  wystawia jeszcze osobnych akcji ich wywołujących. Korzysta z nich wyłącznie
-  menedżer transferów: tworzy brakujące katalogi i podmienia plik tymczasowy.
+* `MKD`, `DELE`, `RMD` i `RNFR`/`RNTO` są dostępne w providerze. Korzysta z
+  nich zarówno menedżer transferów (tworzenie brakujących katalogów i podmiana
+  pliku tymczasowego), jak i menedżer operacji zdalnych (nowy katalog, zmiana
+  nazwy, usuwanie).
 * Anulowanie transferu zamyka klienta (`_reset_client`), ponieważ po przerwanym
   `RETR`/`STOR` na kanale sterującym może pozostać nieodebrana odpowiedź.
   Następna operacja łączy się ponownie i używa hasła trzymanego w pamięci.
@@ -180,6 +181,28 @@ Niebezpieczne nazwy zwrócone przez serwer (`.`/`..`, ukośnik lub backslash) s�
 pomijane zarówno przy `MLSD`, jak i przy fallbacku `LIST`, żeby nie mogły
 wybrać ścieżki poza katalogiem docelowym.
 
+## Operacje zdalne
+
+Tworzenie katalogu, zmiana nazwy i usuwanie są dostępne z tych samych menu i
+skrótów co dla plików lokalnych. `DialogHandler` rozpoznaje ścieżkę zdalną i
+zamiast `FileManager` kolejkuje zadanie `TaskType.REMOTE_OPERATION`; lokalna
+ścieżka nadal trafia do dotychczasowego kodu.
+
+* **Nowy katalog** — `MKD` w bieżącym katalogu panelu; nazwa nie może być
+  pusta, nie może zawierać `/` ani `\`.
+* **Zmień nazwę** — `RNFR`/`RNTO` w tym samym katalogu i na tym samym
+  połączeniu; nazwa docelowa nie może już istnieć.
+* **Usuń** — okno potwierdzenia informuje, że operacja jest trwała, a katalogi
+  są usuwane wraz z zawartością. `RemoteOperationManager` najpierw przechodzi
+  drzewo, potem usuwa pliki i na końcu katalogi (`DELE`, następnie `RMD`).
+  Anulowanie jest sprawdzane przed każdym elementem; częściowo wykonane
+  usuwanie zostaje na serwerze i widać je po odświeżeniu.
+
+Wszystkie trzy akcje wywołują `ensure_session()`, więc brak hasła jest
+uzupełniany przed rozpoczęciem zadania. Operacje działają w wątku puli zadań,
+raportują postęp i mogą być wstrzymane lub anulowane. Po sukcesie oba panele są
+odświeżane. Korzeń zdalny (`/`) nie może być zmieniany ani usunięty.
+
 ## Panele i wątki
 
 `RemoteFileView` (`browser/remote_view.py`) implementuje ten sam interfejs co
@@ -206,20 +229,22 @@ panelu oraz — dla operacji dwupanelowych — panel nieaktywny. Gdy którakolwi
 ścieżka jest zdalna, operacja jest przerywana z komunikatem
 „Ta operacja nie jest jeszcze obsługiwana dla plików zdalnych.”
 
-Dotyczy to m.in. terminala, wyszukiwania, właściwości, tworzenia plików i
-katalogów, przenoszenia, usuwania, zmiany nazw, archiwizacji, sum kontrolnych,
-rozmiaru katalogu, dowiązań, ulubionych i synchronizacji. Dzięki temu
-`ftp://...` nigdy nie trafia do `os`, `shutil` ani lokalnych wtyczek.
+Dotyczy to m.in. terminala, wyszukiwania, właściwości, tworzenia plików,
+przenoszenia, archiwizacji, sum kontrolnych, rozmiaru katalogu, dowiązań,
+ulubionych i synchronizacji. Dzięki temu `ftp://...` nigdy nie trafia do `os`,
+`shutil` ani lokalnych wtyczek.
 
 Kopiowanie jest wyjątkiem: `copy_selected_item()` nie jest już blokowane, ale
 zamiast lokalnej wtyczki uruchamia `RemoteTransferManager`. Dzięki temu F5 i
 menu Kopiuj obsługują oba kierunki, a pozostałe operacje nadal nie trafiają do
 kodu lokalnego.
 
+Tworzenie katalogu, zmiana nazwy i usuwanie również mają osobne gałęzie
+zdalne (`RemoteOperationManager`). Ich lokalne odpowiedniki pozostają bez zmian,
+a mieszane zaznaczenie lokalno-zdalne jest odrzucane z komunikatem.
+
 ## Ograniczenia etapu
 
-* Brak osobnych akcji usuwania, zmiany nazw i tworzenia katalogów w panelu
-  zdalnym; provider ma te metody, ale UI ich jeszcze nie wystawia.
 * Brak przenoszenia między panelem lokalnym i zdalnym (wymaga kopiowania i
   usunięcia źródła).
 * Brak wznawiania przerwanego transferu i przenoszenia znaczników czasu.
@@ -244,6 +269,9 @@ kodu lokalnego.
   brak plików tymczasowych i anulowanie przed pierwszym plikiem.
 * `tests/unit/test_remote_transfer_dialog.py` — typ zadania, kierunek i limit
   prędkości okna transferu.
+* `tests/unit/test_remote_operations.py` — `MKD`, `RNFR`/`RNTO`, usuwanie pliku
+  i całego drzewa, kolizje nazw, korzeń, anulowanie i utrata sesji przy błędzie
+  logowania.
 * `tests/unit/test_remote_view.py` — model, tło, brak pytania o hasło przy
   przywracaniu karty oraz synchroniczne `ensure_session()` przed transferem.
 * `tests/unit/test_remote_panel_integration.py` — przełączanie panelu między
