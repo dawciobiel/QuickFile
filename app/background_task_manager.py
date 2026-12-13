@@ -94,7 +94,10 @@ class Worker(QRunnable):
 
 
 class BackgroundTaskManager(QObject):
-    task_progress_updated = pyqtSignal(str, int)
+    # ``int`` for simple progress, ``(current, overall, speed)`` for
+    # operations that show two progress bars. PyQt would silently truncate a
+    # tuple emitted through an ``int`` parameter, so keep it dynamic.
+    task_progress_updated = pyqtSignal(str, object)
     task_succeeded = pyqtSignal(str, object)
     task_failed = pyqtSignal(str, str)
     task_finished = pyqtSignal(str) # Emitted on success, failure, or cancellation

@@ -4,9 +4,10 @@
 
 """FTP/FTPS provider for the remote file system plugin API.
 
-Only browsing is implemented in this version. Creating, renaming and deleting
-entries belongs to the next phase; keeping the connection read-only here means
-a wrong panel action cannot damage a server by accident.
+Browsing has its own lock; transfers and mutations reuse it so a background
+listing cannot interleave commands with a download or upload on the shared
+control connection. Cancelling a transfer drops the connection, because the
+server may still be sending the final reply to the interrupted command.
 """
 
 import datetime
@@ -20,6 +21,7 @@ from app.plugin_system.api import (
     RemoteEntry,
     RemoteFileSystem,
     RemoteFileSystemError,
+    RemoteTransferCancelled,
 )
 
 DEFAULT_TIMEOUT = 20
@@ -48,6 +50,26 @@ _MONTHS = {
 }
 
 _MLSD_UNSUPPORTED_CODES = ("500", "501", "502", "504")
+
+
+class _ProgressReader:
+    """File wrapper that lets an upload pause, cancel and report chunks."""
+
+    def __init__(self, handle, progress=None, checkpoint=None):
+        self._handle = handle
+        self._progress = progress
+        self._checkpoint = checkpoint
+        self.total = 0
+
+    def read(self, size=-1):
+        if self._checkpoint is not None:
+            self._checkpoint()
+        chunk = self._handle.read(size)
+        if chunk:
+            self.total += len(chunk)
+            if self._progress is not None:
+                self._progress(len(chunk))
+        return chunk
 
 
 def _join(path, name):
@@ -106,6 +128,9 @@ def parse_list_line(line):
     name = name.split(" -> ", 1)[0].strip()
     if not name or name in (".", ".."):
         return None
+    if "/" in name or "\\" in name:
+        # A name cannot address a different directory on the client.
+        return None
 
     return RemoteEntry(
         name=name,
@@ -118,7 +143,7 @@ def parse_list_line(line):
 
 
 class FtpFileSystem(RemoteFileSystem):
-    """A read-only FTP or FTPS connection."""
+    """An FTP or FTPS connection with shared browsing and transfer calls."""
 
     def __init__(self, profile, password=""):
         super().__init__(profile, password)
@@ -259,3 +284,72 @@ class FtpFileSystem(RemoteFileSystem):
             entry.path = _join(path, entry.name)
             entries.append(entry)
         return entries
+
+    def _transfer(self, action, operation):
+        with self._lock:
+            client = self._ensure_connected()
+            try:
+                return operation(client)
+            except RemoteTransferCancelled:
+                # The final reply of the interrupted command may still be on
+                # the control channel; reconnect instead of guessing.
+                self._reset_client()
+                raise
+            except RemoteFileSystemError:
+                raise
+            except ftplib.error_perm as error:
+                raise RemoteFileSystemError(f"{action}: {error}") from error
+            except Exception as error:
+                # A dropped data connection must not poison the control channel.
+                self._reset_client()
+                raise RemoteFileSystemError(f"{action}: {error}") from error
+
+    def download_file(self, remote_path, local_path, progress=None, checkpoint=None):
+        def operation(client):
+            written = 0
+            with open(local_path, "wb") as handle:
+                def write(chunk):
+                    nonlocal written
+                    if checkpoint is not None:
+                        checkpoint()
+                    handle.write(chunk)
+                    written += len(chunk)
+                    if progress is not None:
+                        progress(len(chunk))
+
+                client.retrbinary(f"RETR {remote_path}", write)
+            return written
+
+        return self._transfer(
+            f"Could not download '{remote_path}'", operation
+        )
+
+    def upload_file(self, local_path, remote_path, progress=None, checkpoint=None):
+        def operation(client):
+            with open(local_path, "rb") as handle:
+                reader = _ProgressReader(handle, progress, checkpoint)
+                client.storbinary(f"STOR {remote_path}", reader)
+                return reader.total
+
+        return self._transfer(f"Could not upload '{remote_path}'", operation)
+
+    def mkdir(self, path):
+        self._transfer(
+            f"Could not create the directory '{path}'",
+            lambda client: client.mkd(path),
+        )
+
+    def remove(self, path, is_dir=False):
+        def operation(client):
+            if is_dir:
+                client.rmd(path)
+            else:
+                client.delete(path)
+
+        self._transfer(f"Could not remove '{path}'", operation)
+
+    def rename(self, old_path, new_path):
+        self._transfer(
+            f"Could not rename '{old_path}' to '{new_path}'",
+            lambda client: client.rename(old_path, new_path),
+        )

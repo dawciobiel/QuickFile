@@ -26,3 +26,4 @@ class TaskType(Enum):
     CALCULATE_SIZE = "calculate_directory_size"
     SPLIT_FILE = "split_file"
     JOIN_FILES = "join_files"
+    REMOTE_TRANSFER = "remote_transfer"

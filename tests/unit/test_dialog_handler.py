@@ -6,6 +6,7 @@ import pytest
 from unittest.mock import MagicMock, patch
 from PyQt6.QtWidgets import QDialog
 from app.dialog_handler import DialogHandler
+from app.enums import TaskType
 
 @pytest.fixture
 def mock_dependencies(mocker):
@@ -219,3 +220,67 @@ def test_check_for_updates_uses_the_running_version(dialog_handler, mocker):
     dialog_handler.settings_manager.get_setting.assert_called_once_with(
         "update_channel", "stable"
     )
+
+
+def _accept_remote_transfer_dialog(mocker):
+    dialog_class = mocker.patch("app.dialog_handler.RemoteTransferDialog")
+    instance = dialog_class.return_value
+    instance.exec.return_value = QDialog.DialogCode.Accepted
+    instance.result.return_value = QDialog.DialogCode.Accepted
+    instance.task = None
+    instance.get_options.return_value = {"direction": "download"}
+    instance.action_name = "remote_download"
+    return dialog_class, instance
+
+
+def test_copy_from_a_remote_panel_queues_a_download(dialog_handler, mocker):
+    dialog_handler.ui_state_provider.get_selected_paths.return_value = [
+        "ftp://Work/hello.txt"
+    ]
+    dialog_handler.ui_state_provider.get_inactive_panel_path.return_value = "/tmp"
+    dialog_handler.main_window.folder_browser.active_panel_widget.file_view.ensure_session.return_value = True
+    dialog_class, _instance = _accept_remote_transfer_dialog(mocker)
+
+    dialog_handler.copy_selected_item()
+
+    dialog_class.assert_called_once()
+    assert dialog_class.call_args.args[-1] == "download"
+    task = dialog_handler.task_queue_manager.add_task.call_args.args[0]
+    assert task.type == TaskType.REMOTE_TRANSFER
+    assert task.source_paths == ["ftp://Work/hello.txt"]
+    assert task.destination_path == "/tmp"
+
+
+def test_copy_to_a_remote_panel_checks_the_destination_session(
+    dialog_handler, mocker
+):
+    dialog_handler.ui_state_provider.get_selected_paths.return_value = ["/tmp/file"]
+    dialog_handler.ui_state_provider.get_inactive_panel_path.return_value = "ftp://Work/"
+    view = dialog_handler.main_window.folder_browser.get_inactive_panel_widget.return_value.file_view
+    view.ensure_session.return_value = True
+    dialog_class, instance = _accept_remote_transfer_dialog(mocker)
+    instance.get_options.return_value = {"direction": "upload"}
+    instance.action_name = "remote_upload"
+
+    dialog_handler.copy_selected_item()
+
+    view.ensure_session.assert_called_once_with()
+    assert dialog_class.call_args.args[-1] == "upload"
+    task = dialog_handler.task_queue_manager.add_task.call_args.args[0]
+    assert task.type == TaskType.REMOTE_TRANSFER
+    assert task.destination_path == "ftp://Work/"
+
+
+def test_copy_to_a_remote_panel_stops_when_the_password_is_cancelled(
+    dialog_handler, mocker
+):
+    dialog_handler.ui_state_provider.get_selected_paths.return_value = ["/tmp/file"]
+    dialog_handler.ui_state_provider.get_inactive_panel_path.return_value = "ftp://Work/"
+    view = dialog_handler.main_window.folder_browser.get_inactive_panel_widget.return_value.file_view
+    view.ensure_session.return_value = False
+    dialog_class, _instance = _accept_remote_transfer_dialog(mocker)
+
+    dialog_handler.copy_selected_item()
+
+    dialog_class.assert_not_called()
+    dialog_handler.task_queue_manager.add_task.assert_not_called()

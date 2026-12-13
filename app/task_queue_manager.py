@@ -97,6 +97,7 @@ class TaskQueueManager(QObject):
         self.directory_synchronizer = directory_synchronizer
         self.plugin_manager = plugin_manager
         self.background_task_manager = background_task_manager
+        self.remote_transfer_manager = None
         self.active_tasks = {}
         self.all_tasks = []
 
@@ -126,6 +127,24 @@ class TaskQueueManager(QObject):
                 dir1=task.source_paths[0],
                 dir2=task.destination_path,
                 options=task.options
+            )
+            return
+
+        if task.type == TaskType.REMOTE_TRANSFER:
+            if self.remote_transfer_manager is None:
+                task.set_status(TaskStatus.ERROR)
+                task.set_details(
+                    translation_manager.translate(
+                        "TaskQueueManager",
+                        "Remote transfers are not available in this window.",
+                    )
+                )
+                self._on_task_finished_cleanup(task.id)
+                return
+            self.background_task_manager.run_task(
+                task,
+                target=self.remote_transfer_manager.transfer,
+                task=task,
             )
             return
 

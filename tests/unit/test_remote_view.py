@@ -158,3 +158,32 @@ def test_go_up_stays_at_the_remote_root(qtbot, view, remote_setup):
     with qtbot.waitSignal(view.load_finished, timeout=3000):
         view.go_up()
     assert view.get_current_path() == "ftp://Work/"
+
+
+def test_ensure_session_prompts_before_a_transfer(view, remote_setup, monkeypatch):
+    _settings, _store, _profile, manager, plugins = remote_setup
+    view._current_path = "ftp://Work/pub"
+    monkeypatch.setattr(
+        remote_view.QInputDialog,
+        "getText",
+        staticmethod(lambda *args, **kwargs: ("secret", True)),
+    )
+
+    assert view.ensure_session() is True
+    assert manager.has_session("ftp", "Work") is True
+    assert plugins.plugin.passwords == ["secret"]
+
+
+def test_ensure_session_stops_when_the_password_prompt_is_cancelled(
+    view, remote_setup, monkeypatch
+):
+    _settings, _store, _profile, manager, _plugins = remote_setup
+    view._current_path = "ftp://Work/pub"
+    monkeypatch.setattr(
+        remote_view.QInputDialog,
+        "getText",
+        staticmethod(lambda *args, **kwargs: ("", False)),
+    )
+
+    assert view.ensure_session() is False
+    assert manager.has_session("ftp", "Work") is False

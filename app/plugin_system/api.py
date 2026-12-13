@@ -155,6 +155,10 @@ class RemoteAuthenticationError(RemoteFileSystemError):
     """The server rejected the credentials or the host key."""
 
 
+class RemoteTransferCancelled(RemoteFileSystemError):
+    """The user cancelled a transfer between a panel and a remote server."""
+
+
 class RemoteEntry:
     """One directory entry returned by a remote file system.
 
@@ -202,10 +206,11 @@ class RemoteFileSystem(ABC):
     """A connection to one remote server.
 
     The host creates one instance per open profile and shares it between
-    panels. ``listdir`` serialises calls with a lock, so a background listing
-    from one panel cannot interleave with another on the same connection.
-    Implementations only override :meth:`_listdir`; everything else is the
-    contract the host relies on.
+    panels. ``listdir`` and the transfer/mutation methods serialise with the
+    same lock, so a background listing from one panel cannot interleave
+    commands with another call on the same connection. Implementations only
+    override :meth:`_listdir`; everything else is the contract the host relies
+    on.
     """
 
     def __init__(self, profile: Dict[str, Any], password: str = ""):
@@ -217,6 +222,53 @@ class RemoteFileSystem(ABC):
     def listdir(self, path: str) -> list[RemoteEntry]:
         with self._lock:
             return list(self._listdir(path))
+
+    def download_file(
+        self,
+        remote_path: str,
+        local_path: str,
+        progress: Optional[Callable[[int], None]] = None,
+        checkpoint: Optional[Callable[[], None]] = None,
+    ) -> int:
+        """Downloads one file, reporting each written chunk.
+
+        ``checkpoint`` is called before every chunk so the host can pause or
+        cancel the transfer. The default implementation reports that transfers
+        are not supported, which keeps older providers loadable.
+        """
+        raise RemoteFileSystemError(
+            "This remote file system does not support downloads."
+        )
+
+    def upload_file(
+        self,
+        local_path: str,
+        remote_path: str,
+        progress: Optional[Callable[[int], None]] = None,
+        checkpoint: Optional[Callable[[], None]] = None,
+    ) -> int:
+        """Uploads one file, reporting each sent chunk."""
+        raise RemoteFileSystemError(
+            "This remote file system does not support uploads."
+        )
+
+    def mkdir(self, path: str) -> None:
+        """Creates a remote directory."""
+        raise RemoteFileSystemError(
+            "This remote file system does not support directories."
+        )
+
+    def remove(self, path: str, is_dir: bool = False) -> None:
+        """Removes one remote file or empty directory."""
+        raise RemoteFileSystemError(
+            "This remote file system does not support deletion."
+        )
+
+    def rename(self, old_path: str, new_path: str) -> None:
+        """Renames or moves one remote entry."""
+        raise RemoteFileSystemError(
+            "This remote file system does not support renaming."
+        )
 
     def home(self) -> str:
         """The directory a panel opens for this profile."""

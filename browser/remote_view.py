@@ -414,6 +414,42 @@ class RemoteFileView(AbstractFileView):
             return None
         return password
 
+    def ensure_session(self):
+        """Makes sure this panel has an authenticated session.
+
+        The connection dialog and transfers run before a background listing
+        starts, so they need a synchronous way to ask for a missing password.
+        Returns ``False`` when the user cancels or the profile is gone.
+        """
+        parsed = parse_remote_path(self._current_path)
+        if parsed is None:
+            return False
+        if self.session_manager.has_session(parsed.scheme, parsed.profile):
+            return True
+
+        profile = self.session_manager.profile_for(parsed.scheme, parsed.profile)
+        if profile is None:
+            self._report_error(
+                translation_manager.translate(
+                    "RemoteFileView",
+                    "Connection profile '{profile}' was not found.",
+                ).format(profile=parsed.profile)
+            )
+            return False
+
+        password = self._ask_password(profile)
+        if password is None:
+            return False
+
+        try:
+            self.session_manager.open(profile, password)
+        except RemoteSessionError as error:
+            self._report_error(str(error))
+            return False
+
+        self._needs_authentication = False
+        return True
+
     def _on_listing_completed(self, request_id, path, entries):
         self._pending_signals.pop(request_id, None)
         if request_id != self._request_id:
