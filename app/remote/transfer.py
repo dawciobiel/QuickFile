@@ -111,16 +111,17 @@ class RemoteTransferManager:
     def _transfer_locked(self, task, progress_callback, task_context):
         direction = task.options.get("direction")
         overwrite = bool(task.options.get("overwrite", False))
+        move = bool(task.options.get("move", False))
         speed_limit = task.options.get("speed_limit_bytes_per_second", 0)
 
         try:
             if direction == "download":
-                files, directories = self._plan_download(
-                    task.source_paths, task.destination_path, overwrite
+                files, directories, source_dirs = self._plan_download(
+                    task.source_paths, task.destination_path, overwrite, move
                 )
             elif direction == "upload":
-                files, directories = self._plan_upload(
-                    task.source_paths, task.destination_path, overwrite
+                files, directories, source_dirs = self._plan_upload(
+                    task.source_paths, task.destination_path, overwrite, move
                 )
             else:
                 raise RemoteTransferError(
@@ -159,6 +160,12 @@ class RemoteTransferManager:
                     task.set_details(f"{index}/{len(files)} {name}")
                 self._transfer_file(task_context, tracker, item)
             tracker.finish()
+
+            removed = 0
+            if move:
+                removed = self._remove_moved_sources(
+                    direction, files, source_dirs, task, task_context
+                )
         except RemoteAuthenticationError:
             self._close_targets()
             raise
@@ -172,7 +179,10 @@ class RemoteTransferManager:
             self._listings.clear()
             self._known_dirs.clear()
 
-        return {"files": len(files), "bytes": total}
+        result = {"files": len(files), "bytes": total}
+        if move:
+            result["removed"] = removed
+        return result
 
     def _transfer_file(self, task_context, tracker, item: _FilePlan):
         provider = self._provider_for(item.remote_url)
@@ -216,7 +226,7 @@ class RemoteTransferManager:
             self._remove_remote(provider, temp_path)
             raise
 
-    def _plan_download(self, remote_urls, local_dir, overwrite):
+    def _plan_download(self, remote_urls, local_dir, overwrite, move=False):
         if not local_dir or not os.path.isdir(local_dir):
             raise RemoteTransferError(
                 translation_manager.translate(
@@ -226,6 +236,7 @@ class RemoteTransferManager:
 
         files = []
         directories = []
+        source_dirs = []
         for url in remote_urls:
             parsed = parse_remote_path(url)
             if parsed is None or parsed.profile == "":
@@ -237,9 +248,17 @@ class RemoteTransferManager:
 
             provider = self._provider_for(url)
             if parsed.path == "/":
+                if move:
+                    raise RemoteTransferError(
+                        translation_manager.translate(
+                            "RemoteTransfer",
+                            "The remote root cannot be moved.",
+                        )
+                    )
                 target = local_dir
                 self._walk_download(
-                    provider, "/", target, files, directories, overwrite, url
+                    provider, "/", target, files, directories, source_dirs,
+                    overwrite, url,
                 )
                 continue
 
@@ -262,9 +281,10 @@ class RemoteTransferManager:
                         ).format(name=name)
                     )
                 directories.append(target)
+                source_dirs.append((url, parsed.path))
                 self._walk_download(
-                    provider, parsed.path, target, files, directories, overwrite,
-                    url,
+                    provider, parsed.path, target, files, directories,
+                    source_dirs, overwrite, url,
                 )
             else:
                 if os.path.isdir(target):
@@ -280,11 +300,11 @@ class RemoteTransferManager:
                     _FilePlan(url, target, entry.size, True, url, parsed.path)
                 )
 
-        return files, list(dict.fromkeys(directories))
+        return files, list(dict.fromkeys(directories)), source_dirs
 
     def _walk_download(
-        self, provider, remote_path, local_path, files, directories, overwrite,
-        remote_url,
+        self, provider, remote_path, local_path, files, directories, source_dirs,
+        overwrite, remote_url,
     ):
         for entry in self._entries(provider, remote_path):
             if (
@@ -305,9 +325,10 @@ class RemoteTransferManager:
                         ).format(name=entry.name)
                     )
                 directories.append(target)
+                source_dirs.append((remote_url, entry.path))
                 self._walk_download(
-                    provider, entry.path, target, files, directories, overwrite,
-                    remote_url,
+                    provider, entry.path, target, files, directories,
+                    source_dirs, overwrite, remote_url,
                 )
                 continue
 
@@ -331,7 +352,7 @@ class RemoteTransferManager:
                 )
             )
 
-    def _plan_upload(self, local_paths, remote_url, overwrite):
+    def _plan_upload(self, local_paths, remote_url, overwrite, move=False):
         parsed = parse_remote_path(remote_url)
         if parsed is None:
             raise RemoteTransferError(
@@ -353,12 +374,24 @@ class RemoteTransferManager:
 
         files = []
         directories = []
+        source_dirs = []
         for path in local_paths:
             if not os.path.exists(path) and not os.path.islink(path):
                 raise RemoteTransferError(
                     translation_manager.translate(
                         "RemoteTransfer", "Local entry not found: {path}"
                     ).format(path=path)
+                )
+
+            absolute = os.path.abspath(path)
+            if move and os.path.dirname(os.path.normpath(absolute)) == os.path.normpath(
+                absolute
+            ):
+                raise RemoteTransferError(
+                    translation_manager.translate(
+                        "RemoteTransfer",
+                        "The filesystem root cannot be moved.",
+                    )
                 )
 
             name = os.path.basename(os.path.normpath(path))
@@ -371,9 +404,10 @@ class RemoteTransferManager:
             target = posixpath.join(remote_dir, name)
 
             if os.path.isdir(path) and not os.path.islink(path):
+                source_dirs.append((None, path))
                 self._plan_upload_dir(
-                    provider, path, target, files, directories, overwrite,
-                    remote_url,
+                    provider, path, target, files, directories, source_dirs,
+                    overwrite, remote_url,
                 )
             elif os.path.islink(path) and os.path.isdir(path):
                 logging.info("Skipping symlinked directory %s", path)
@@ -382,11 +416,11 @@ class RemoteTransferManager:
                     provider, path, target, files, overwrite, remote_url
                 )
 
-        return files, directories
+        return files, directories, source_dirs
 
     def _plan_upload_dir(
-        self, provider, local_path, remote_path, files, directories, overwrite,
-        remote_url,
+        self, provider, local_path, remote_path, files, directories, source_dirs,
+        overwrite, remote_url,
     ):
         existing = self._remote_entry(provider, remote_path)
         if existing is not None and not existing.is_dir:
@@ -404,9 +438,10 @@ class RemoteTransferManager:
             source = os.path.join(local_path, name)
             target = posixpath.join(remote_path, name)
             if os.path.isdir(source) and not os.path.islink(source):
+                source_dirs.append((None, source))
                 self._plan_upload_dir(
-                    provider, source, target, files, directories, overwrite,
-                    remote_url,
+                    provider, source, target, files, directories, source_dirs,
+                    overwrite, remote_url,
                 )
             elif os.path.islink(source) and os.path.isdir(source):
                 logging.info("Skipping symlinked directory %s", source)
@@ -439,6 +474,83 @@ class RemoteTransferManager:
                 remote_path,
             )
         )
+
+    def _remove_moved_sources(
+        self, direction, files, source_dirs, task, task_context
+    ):
+        """Removes a move's sources only after every file was transferred.
+
+        Files are removed one by one, so a skipped collision stays in place.
+        Directories are then attempted deepest first; a directory that still
+        holds a skipped file simply remains, which is why ``rmdir``/``RMD``
+        failures are logged instead of failing the task.
+        """
+        removed = 0
+        failures = []
+        seen_sources = set()
+        total = len(files)
+        for index, item in enumerate(files, start=1):
+            self._checkpoint(task_context)
+            if direction == "download":
+                source = item.remote_path
+                name = posixpath.basename(item.remote_path)
+            else:
+                source = item.source
+                name = os.path.basename(item.source)
+            if source in seen_sources:
+                continue
+            seen_sources.add(source)
+            if task is not None:
+                task.set_details(f"{index}/{total} {name}")
+            try:
+                if direction == "download":
+                    provider = self._provider_for(item.remote_url)
+                    provider.remove(item.remote_path)
+                    self._forget_listing(
+                        provider, posixpath.dirname(item.remote_path)
+                    )
+                else:
+                    os.remove(item.source)
+            except RemoteAuthenticationError:
+                self._close_targets()
+                raise
+            except (OSError, RemoteFileSystemError) as error:
+                failures.append((source, error))
+                continue
+            removed += 1
+
+        for remote_url, path in sorted(
+            set(source_dirs),
+            key=lambda item: item[1].replace("\\", "/").count("/"),
+            reverse=True,
+        ):
+            self._checkpoint(task_context)
+            try:
+                if remote_url is not None:
+                    provider = self._provider_for(remote_url)
+                    provider.remove(path, is_dir=True)
+                    self._forget_listing(
+                        provider, posixpath.dirname(path)
+                    )
+                else:
+                    os.rmdir(path)
+            except RemoteAuthenticationError:
+                self._close_targets()
+                raise
+            except (OSError, RemoteFileSystemError) as error:
+                # A skipped file keeps its directory non-empty on purpose.
+                logging.info(
+                    "Source directory kept after move: %s (%s)", path, error
+                )
+
+        if failures:
+            raise RemoteTransferError(
+                translation_manager.translate(
+                    "RemoteTransfer",
+                    "Copied the files, but could not remove {count} source item(s).",
+                ).format(count=len(failures))
+            )
+        return removed
 
     def _ensure_remote_dir(self, provider, path):
         if path in ("", "/"):

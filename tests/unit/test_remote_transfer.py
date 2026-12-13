@@ -305,3 +305,176 @@ def test_authentication_failure_evicts_the_session(tmp_path):
 
     assert sessions.closed == [("ftp", "test")]
     assert provider.closed is True
+
+
+def test_download_move_removes_the_remote_source(
+    provider_module, ftp_server, tmp_path
+):
+    provider = _provider(provider_module, ftp_server)
+    local_dir = tmp_path / "local"
+    local_dir.mkdir()
+    manager = RemoteTransferManager(_SessionManager(provider))
+    task = _Task(
+        ["ftp://Test/hello.txt", "ftp://Test/subdir"],
+        str(local_dir),
+        {"direction": "download", "move": True},
+    )
+    try:
+        result = manager.transfer(task)
+    finally:
+        provider.close()
+
+    assert (local_dir / "hello.txt").read_text(encoding="utf-8") == "hello"
+    assert (local_dir / "subdir" / "nested.txt").read_text(encoding="utf-8") == "nested"
+    assert not (ftp_server["root"] / "hello.txt").exists()
+    assert not (ftp_server["root"] / "subdir").exists()
+    assert result == {"files": 2, "bytes": 11, "removed": 2}
+
+
+def test_upload_move_removes_the_local_source(
+    provider_module, ftp_server, tmp_path
+):
+    provider = _provider(provider_module, ftp_server)
+    source = tmp_path / "source"
+    source.mkdir()
+    (source / "top.txt").write_text("top", encoding="utf-8")
+    (source / "nested").mkdir()
+    (source / "nested" / "inner.txt").write_text("inner", encoding="utf-8")
+
+    manager = RemoteTransferManager(_SessionManager(provider))
+    task = _Task(
+        [str(source)], "ftp://Test/", {"direction": "upload", "move": True}
+    )
+    try:
+        result = manager.transfer(task)
+    finally:
+        provider.close()
+
+    assert (ftp_server["root"] / "source" / "top.txt").read_text(encoding="utf-8") == "top"
+    assert (
+        ftp_server["root"] / "source" / "nested" / "inner.txt"
+    ).read_text(encoding="utf-8") == "inner"
+    assert not source.exists()
+    assert result == {"files": 2, "bytes": 8, "removed": 2}
+
+
+def test_move_keeps_a_source_file_that_was_skipped_on_collision(
+    provider_module, ftp_server, tmp_path
+):
+    provider = _provider(provider_module, ftp_server)
+    local_dir = tmp_path / "local"
+    local_dir.mkdir()
+    (local_dir / "hello.txt").write_text("keep me", encoding="utf-8")
+    manager = RemoteTransferManager(_SessionManager(provider))
+    task = _Task(
+        ["ftp://Test/hello.txt"],
+        str(local_dir),
+        {"direction": "download", "move": True, "overwrite": False},
+    )
+    try:
+        result = manager.transfer(task)
+    finally:
+        provider.close()
+
+    assert (local_dir / "hello.txt").read_text(encoding="utf-8") == "keep me"
+    assert (ftp_server["root"] / "hello.txt").read_text(encoding="utf-8") == "hello"
+    assert result == {"files": 0, "bytes": 0, "removed": 0}
+
+
+def test_move_keeps_a_source_directory_with_a_skipped_file(
+    provider_module, ftp_server, tmp_path
+):
+    provider = _provider(provider_module, ftp_server)
+    local_dir = tmp_path / "local"
+    (local_dir / "subdir").mkdir(parents=True)
+    (local_dir / "subdir" / "nested.txt").write_text("keep", encoding="utf-8")
+    manager = RemoteTransferManager(_SessionManager(provider))
+    task = _Task(
+        ["ftp://Test/subdir"],
+        str(local_dir),
+        {"direction": "download", "move": True, "overwrite": False},
+    )
+    try:
+        result = manager.transfer(task)
+    finally:
+        provider.close()
+
+    assert (local_dir / "subdir" / "nested.txt").read_text(encoding="utf-8") == "keep"
+    assert (ftp_server["root"] / "subdir" / "nested.txt").exists()
+    assert result == {"files": 0, "bytes": 0, "removed": 0}
+
+
+def test_move_rejects_the_remote_root(provider_module, ftp_server, tmp_path):
+    provider = _provider(provider_module, ftp_server)
+    manager = RemoteTransferManager(_SessionManager(provider))
+    task = _Task(
+        ["ftp://Test/"], str(tmp_path), {"direction": "download", "move": True}
+    )
+    try:
+        with pytest.raises(RemoteTransferError, match="remote root"):
+            manager.transfer(task)
+    finally:
+        provider.close()
+
+
+def test_move_rejects_the_local_filesystem_root(
+    provider_module, ftp_server, tmp_path
+):
+    provider = _provider(provider_module, ftp_server)
+    manager = RemoteTransferManager(_SessionManager(provider))
+    task = _Task(
+        [os.path.abspath(os.sep)],
+        "ftp://Test/",
+        {"direction": "upload", "move": True},
+    )
+    try:
+        with pytest.raises(RemoteTransferError, match="filesystem root"):
+            manager.transfer(task)
+    finally:
+        provider.close()
+
+
+def test_move_reports_a_source_file_it_could_not_remove(
+    provider_module, ftp_server, tmp_path, monkeypatch
+):
+    provider = _provider(provider_module, ftp_server)
+    source = tmp_path / "keep.txt"
+    source.write_text("data", encoding="utf-8")
+    manager = RemoteTransferManager(_SessionManager(provider))
+    task = _Task(
+        [str(source)], "ftp://Test/", {"direction": "upload", "move": True}
+    )
+
+    def refuse_remove(path):
+        raise PermissionError("read-only source")
+
+    monkeypatch.setattr("app.remote.transfer.os.remove", refuse_remove)
+    try:
+        with pytest.raises(RemoteTransferError, match="could not remove 1"):
+            manager.transfer(task)
+    finally:
+        provider.close()
+
+    assert source.exists()
+    assert (ftp_server["root"] / "keep.txt").read_text(encoding="utf-8") == "data"
+
+
+def test_download_move_removes_an_empty_source_directory(
+    provider_module, ftp_server, tmp_path
+):
+    (ftp_server["root"] / "empty").mkdir()
+    provider = _provider(provider_module, ftp_server)
+    local_dir = tmp_path / "local"
+    local_dir.mkdir()
+    manager = RemoteTransferManager(_SessionManager(provider))
+    task = _Task(
+        ["ftp://Test/empty"], str(local_dir), {"direction": "download", "move": True}
+    )
+    try:
+        result = manager.transfer(task)
+    finally:
+        provider.close()
+
+    assert (local_dir / "empty").is_dir()
+    assert not (ftp_server["root"] / "empty").exists()
+    assert result == {"files": 0, "bytes": 0, "removed": 0}
