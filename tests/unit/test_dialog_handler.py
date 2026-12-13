@@ -381,3 +381,78 @@ def test_remote_operation_stops_when_the_password_is_cancelled(
     dialog_handler.create_new_directory()
 
     dialog_handler.task_queue_manager.add_task.assert_not_called()
+
+
+def test_move_from_a_remote_panel_queues_a_download(dialog_handler, mocker):
+    dialog_handler.ui_state_provider.get_selected_paths.return_value = [
+        "ftp://Work/hello.txt"
+    ]
+    dialog_handler.ui_state_provider.get_inactive_panel_path.return_value = "/tmp"
+    dialog_handler.main_window.folder_browser.active_panel_widget.file_view.ensure_session.return_value = True
+    dialog_class, _instance = _accept_remote_transfer_dialog(mocker)
+    _instance.get_options.return_value = {"direction": "download", "move": True}
+
+    dialog_handler.move_selected_item()
+
+    dialog_class.assert_called_once()
+    assert dialog_class.call_args.args[-1] == "download"
+    assert dialog_class.call_args.kwargs["move"] is True
+    task = dialog_handler.task_queue_manager.add_task.call_args.args[0]
+    assert task.type == TaskType.REMOTE_TRANSFER
+    assert task.source_paths == ["ftp://Work/hello.txt"]
+    assert task.destination_path == "/tmp"
+    assert task.options["move"] is True
+
+
+def test_move_to_a_remote_panel_checks_the_destination_session(
+    dialog_handler, mocker
+):
+    dialog_handler.ui_state_provider.get_selected_paths.return_value = ["/tmp/file"]
+    dialog_handler.ui_state_provider.get_inactive_panel_path.return_value = "ftp://Work/"
+    view = dialog_handler.main_window.folder_browser.get_inactive_panel_widget.return_value.file_view
+    view.ensure_session.return_value = True
+    dialog_class, instance = _accept_remote_transfer_dialog(mocker)
+    instance.get_options.return_value = {"direction": "upload", "move": True}
+    instance.action_name = "remote_move"
+
+    dialog_handler.move_selected_item()
+
+    view.ensure_session.assert_called_once_with()
+    assert dialog_class.call_args.args[-1] == "upload"
+    assert dialog_class.call_args.kwargs["move"] is True
+    task = dialog_handler.task_queue_manager.add_task.call_args.args[0]
+    assert task.destination_path == "ftp://Work/"
+    assert task.options["move"] is True
+
+
+def test_move_rejects_a_mixed_selection(dialog_handler, mocker):
+    dialog_handler.ui_state_provider.get_selected_paths.return_value = [
+        "/tmp/file",
+        "ftp://Work/file",
+    ]
+    dialog_handler.ui_state_provider.get_inactive_panel_path.return_value = "/tmp"
+    info = mocker.patch("app.dialog_handler.QMessageBox.information")
+    dialog_class, _instance = _accept_remote_transfer_dialog(mocker)
+
+    dialog_handler.move_selected_item()
+
+    info.assert_called_once()
+    dialog_class.assert_not_called()
+    dialog_handler.task_queue_manager.add_task.assert_not_called()
+
+
+def test_move_rejects_two_remote_locations(dialog_handler, mocker):
+    dialog_handler.ui_state_provider.get_selected_paths.return_value = [
+        "ftp://Work/file"
+    ]
+    dialog_handler.ui_state_provider.get_inactive_panel_path.return_value = (
+        "ftp://Other/"
+    )
+    info = mocker.patch("app.dialog_handler.QMessageBox.information")
+    dialog_class, _instance = _accept_remote_transfer_dialog(mocker)
+
+    dialog_handler.move_selected_item()
+
+    info.assert_called_once()
+    dialog_class.assert_not_called()
+    dialog_handler.task_queue_manager.add_task.assert_not_called()

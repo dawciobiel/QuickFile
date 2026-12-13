@@ -6,7 +6,9 @@
 
 It reuses the local copy dialog so overwrite, speed limit, progress, pause and
 cancel behave the same way. The only differences are the task type and the
-``direction`` option understood by ``RemoteTransferManager``.
+``direction`` option understood by ``RemoteTransferManager``. The same dialog
+also serves a move: the manager copies first and removes the source only after
+every file arrived.
 """
 
 from app.enums import TaskType
@@ -24,6 +26,7 @@ class RemoteTransferDialog(CopyDialog):
         background_task_manager,
         theme_manager,
         direction,
+        move=False,
     ):
         super().__init__(
             parent,
@@ -34,21 +37,29 @@ class RemoteTransferDialog(CopyDialog):
             theme_manager,
         )
         self.direction = direction
+        self.move = move
         self.task_type = TaskType.REMOTE_TRANSFER
-        self.action_name = f"remote_{direction}"
+        if move:
+            self.action_name = "remote_move"
+        else:
+            self.action_name = f"remote_{direction}"
         self.plugin_id = None
         self.preserve_timestamp_checkbox.setChecked(False)
         self.preserve_timestamp_checkbox.setVisible(False)
-        title = (
-            translation_manager.translate("RemoteTransferDialog", "Download")
-            if direction == "download"
-            else translation_manager.translate("RemoteTransferDialog", "Upload")
-        )
-        self.setWindowTitle(title)
+        self.setWindowTitle(self._title())
+
+    def _title(self):
+        if self.move:
+            return translation_manager.translate("RemoteTransferDialog", "Move")
+        if self.direction == "download":
+            return translation_manager.translate("RemoteTransferDialog", "Download")
+        return translation_manager.translate("RemoteTransferDialog", "Upload")
 
     def get_options(self):
         options = super().get_options()
         options["direction"] = self.direction
         # Remote providers do not expose a portable mtime yet.
         options["preserve_timestamp"] = False
+        if self.move:
+            options["move"] = True
         return options

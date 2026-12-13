@@ -592,11 +592,15 @@ class DialogHandler:
                 clear_selection=True,
             )
 
-    def _copy_to_or_from_remote(self, browser, source_paths, destination_path):
+    def _transfer_to_or_from_remote(
+        self, browser, source_paths, destination_path, move=False
+    ):
         """Starts a download/upload when exactly one side is remote.
 
-        Returns ``True`` when the copy was handled here, so the local copy
-        dialog is not opened with ``ftp://`` paths.
+        Returns ``True`` when the transfer was handled here, so the local
+        copy/move dialog is not opened with ``ftp://`` paths. A move uses the
+        same dialog and task type; the manager removes the source after all
+        files arrive.
         """
         remote_sources = [is_remote_path(path) for path in source_paths]
         destination_is_remote = is_remote_path(destination_path)
@@ -609,7 +613,9 @@ class DialogHandler:
                 translation_manager.translate("DialogHandler", "Remote Connection"),
                 translation_manager.translate(
                     "DialogHandler",
-                    "Copying a mix of local and remote items is not supported.",
+                    "Moving a mix of local and remote items is not supported."
+                    if move
+                    else "Copying a mix of local and remote items is not supported.",
                 ),
             )
             return True
@@ -620,7 +626,9 @@ class DialogHandler:
                 translation_manager.translate("DialogHandler", "Remote Connection"),
                 translation_manager.translate(
                     "DialogHandler",
-                    "Copying between two remote locations is not supported yet.",
+                    "Moving between two remote locations is not supported yet."
+                    if move
+                    else "Copying between two remote locations is not supported yet.",
                 ),
             )
             return True
@@ -644,6 +652,7 @@ class DialogHandler:
             self.background_task_manager,
             self.theme_manager,
             direction,
+            move=move,
         )
         dialog.exec()
 
@@ -683,7 +692,7 @@ class DialogHandler:
             )
 
         browser = getattr(self.main_window, "folder_browser", None)
-        if browser is not None and self._copy_to_or_from_remote(
+        if browser is not None and self._transfer_to_or_from_remote(
             browser, source_paths, destination_path
         ):
             return
@@ -715,7 +724,13 @@ class DialogHandler:
             raise ValueError(
                 translation_manager.translate("DialogHandler", "No inactive panel path to move to.")
             )
-        
+
+        browser = getattr(self.main_window, "folder_browser", None)
+        if browser is not None and self._transfer_to_or_from_remote(
+            browser, paths_to_move, destination_path, move=True
+        ):
+            return
+
         dialog = MoveDialog(self.main_window, paths_to_move, destination_path, self.task_queue_manager, self.background_task_manager, self.theme_manager)
         dialog.exec()
 

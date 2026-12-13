@@ -44,3 +44,24 @@ def test_download_dialog_keeps_the_chosen_speed_limit(qapp):
 
     assert options["direction"] == "download"
     assert options["speed_limit_bytes_per_second"] == 2 * 1024 * 1024
+
+
+def test_move_dialog_queues_a_remote_move(qapp):
+    dialog = RemoteTransferDialog(
+        None,
+        ["ftp://Work/report.txt"],
+        "/tmp",
+        MagicMock(),
+        MagicMock(),
+        MagicMock(),
+        "download",
+        move=True,
+    )
+
+    options = dialog.get_options()
+
+    assert dialog.task_type == TaskType.REMOTE_TRANSFER
+    assert dialog.action_name == "remote_move"
+    assert dialog.windowTitle() == "Move"
+    assert options["direction"] == "download"
+    assert options["move"] is True

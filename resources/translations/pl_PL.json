@@ -1157,5 +1157,11 @@
     "DialogHandler.Delete Remote Items": "Usuń zdalne elementy",
     "DialogHandler.Permanently delete {count} remote item(s)? Folders are deleted with their contents.": "Trwale usunąć zdalne elementy ({count})? Katalogi zostaną usunięte wraz z zawartością.",
     "DialogHandler.Deleting a mix of local and remote items is not supported.": "Usuwanie mieszanki elementów lokalnych i zdalnych nie jest obsługiwane.",
-    "DialogHandler.Not a remote path: {path}": "To nie jest ścieżka zdalna: {path}"
+    "DialogHandler.Not a remote path: {path}": "To nie jest ścieżka zdalna: {path}",
+    "DialogHandler.Moving a mix of local and remote items is not supported.": "Przenoszenie mieszanki elementów lokalnych i zdalnych nie jest obsługiwane.",
+    "DialogHandler.Moving between two remote locations is not supported yet.": "Przenoszenie między dwiema lokalizacjami zdalnymi nie jest jeszcze obsługiwane.",
+    "RemoteTransfer.The remote root cannot be moved.": "Zdalny katalog główny nie może być przenoszony.",
+    "RemoteTransfer.The filesystem root cannot be moved.": "Główny katalog systemu plików nie może być przenoszony.",
+    "RemoteTransfer.Copied the files, but could not remove {count} source item(s).": "Pliki zostały skopiowane, ale nie udało się usunąć źródłowych elementów ({count}).",
+    "RemoteTransferDialog.Move": "Przenoszenie"
 }

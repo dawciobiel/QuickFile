@@ -7,12 +7,14 @@ oraz pobierać i wysyłać pliki na serwerze FTP i FTPS w istniejących panelach
 QuickFile — bez osobnego okna przeglądarki zdalnej. Docelowo ten sam mechanizm
 obsłuży SFTP.
 
-Ten etap obsługuje **przeglądanie, pobieranie i wysyłanie oraz podstawowe
-operacje zdalne**. Zdalny panel wyświetla katalogi i pliki, a F5/kopiowanie
-wykrywa kierunek: z panelu zdalnego do lokalnego (pobieranie) albo z lokalnego
-do zdalnego (wysyłanie). Na zdalnym panelu działają też tworzenie katalogu,
-zmiana nazwy i trwałe usuwanie z potwierdzeniem. SFTP oraz trwały magazyn haseł
-są kolejnymi etapami opisanymi w TODO.
+Ten etap obsługuje **przeglądanie, pobieranie, wysyłanie, przenoszenie oraz
+podstawowe operacje zdalne**. Zdalny panel wyświetla katalogi i pliki, a
+F5/kopiowanie wykrywa kierunek: z panelu zdalnego do lokalnego (pobieranie)
+albo z lokalnego do zdalnego (wysyłanie). F6/przenoszenie korzysta z tej samej
+ścieżki i usuwa źródło dopiero po skopiowaniu wszystkich plików. Na zdalnym
+panelu działają też tworzenie katalogu, zmiana nazwy i trwałe usuwanie z
+potwierdzeniem. SFTP oraz trwały magazyn haseł są kolejnymi etapami opisanymi
+w TODO.
 
 ## Adres zdalny
 
@@ -143,14 +145,15 @@ standardowej biblioteki Pythona.
 
 ## Transfery między panelami
 
-`DialogHandler.copy_selected_item()` rozpoznaje cztery przypadki:
+`DialogHandler.copy_selected_item()` i `move_selected_item()` rozpoznają
+cztery przypadki:
 
 | Źródło | Cel | Zachowanie |
 |---|---|---|
-| lokalne | lokalne | dotychczasowe okno kopiowania i lokalna wtyczka |
+| lokalne | lokalne | dotychczasowe okno kopiowania/przenoszenia i lokalna wtyczka |
 | zdalne | lokalne | pobieranie przez `RemoteTransferManager` |
 | lokalne | zdalne | wysyłanie przez `RemoteTransferManager` |
-| zdalne | zdalne | komunikat, że kopiowanie między serwerami nie jest jeszcze obsługiwane |
+| zdalne | zdalne | komunikat, że praca między serwerami nie jest jeszcze obsługiwana |
 
 Mieszanka elementów lokalnych i zdalnych w jednym zaznaczeniu jest odrzucana.
 Przed startem transferu panel zdalny wywołuje `ensure_session()`, więc brak
@@ -159,8 +162,9 @@ hasła jest uzupełniany synchronicznie, jeszcze przed pokazaniem okna.
 Okno `RemoteTransferDialog` dziedziczy po `CopyDialog`, dzięki czemu działa ten
 sam wybór nadpisywania, limit prędkości, pasek postępu, pauza i anulowanie.
 Różnice to `TaskType.REMOTE_TRANSFER`, brak `plugin_id` oraz opcja
-`direction` (`download`/`upload`). Znacznik czasu nie jest przenoszony, bo
-kontrakt zdalny nie ma jeszcze przenośnego pola mtime.
+`direction` (`download`/`upload`). Dla przenoszenia dochodzi `move=True`,
+a tytuł okna i nazwa akcji zmieniają się na „Move”/`remote_move`. Znacznik czasu
+nie jest przenoszony, bo kontrakt zdalny nie ma jeszcze przenośnego pola mtime.
 
 Menedżer transferu (`app/remote/transfer.py`) działa w wątku puli zadań:
 
@@ -180,6 +184,24 @@ Kolizje nazw katalogu i pliku są błędem planowania zamiast cichego nadpisania
 Niebezpieczne nazwy zwrócone przez serwer (`.`/`..`, ukośnik lub backslash) są
 pomijane zarówno przy `MLSD`, jak i przy fallbacku `LIST`, żeby nie mogły
 wybrać ścieżki poza katalogiem docelowym.
+
+## Przenoszenie między panelami
+
+F6/menu Przenieś używa tej samej ścieżki co kopiowanie, ale zadanie dostaje
+`move=True`. Menedżer najpierw wykonuje cały transfer, a źródło usuwa dopiero
+po jego sukcesie:
+
+* Usuwane są wyłącznie pliki faktycznie skopiowane. Plik pominięty przy
+  kolizji zostaje na miejscu, a jego katalog nie znika, bo `RMD`/`rmdir` nie
+  usuwa niepustego katalogu.
+* Katalogi źródłowe są próbowane od najgłębszych. Błąd usunięcia katalogu jest
+  logowany, bo zwykle oznacza pominięty plik; błąd usunięcia pliku kończy
+  zadanie komunikatem, choć kopie już istnieją.
+* Nie można przenieść zdalnego korzenia `/` ani lokalnego korzenia systemu
+  plików — to zabezpieczenie przed skasowaniem całego drzewa po kopiowaniu.
+* Anulowanie w trakcie sprzątania zostawia część źródeł, ale wszystkie kopie
+  są już kompletne. Przenoszenie między dwiema lokalizacjami zdalnymi nadal
+  nie jest obsługiwane.
 
 ## Operacje zdalne
 
@@ -234,10 +256,10 @@ przenoszenia, archiwizacji, sum kontrolnych, rozmiaru katalogu, dowiązań,
 ulubionych i synchronizacji. Dzięki temu `ftp://...` nigdy nie trafia do `os`,
 `shutil` ani lokalnych wtyczek.
 
-Kopiowanie jest wyjątkiem: `copy_selected_item()` nie jest już blokowane, ale
-zamiast lokalnej wtyczki uruchamia `RemoteTransferManager`. Dzięki temu F5 i
-menu Kopiuj obsługują oba kierunki, a pozostałe operacje nadal nie trafiają do
-kodu lokalnego.
+Kopiowanie i przenoszenie są wyjątkami: `copy_selected_item()` i
+`move_selected_item()` nie są już blokowane, ale zamiast lokalnej wtyczki
+uruchamiają `RemoteTransferManager`. Dzięki temu F5 i F6 obsługują oba
+kierunki, a pozostałe operacje nadal nie trafiają do kodu lokalnego.
 
 Tworzenie katalogu, zmiana nazwy i usuwanie również mają osobne gałęzie
 zdalne (`RemoteOperationManager`). Ich lokalne odpowiedniki pozostają bez zmian,
@@ -245,8 +267,8 @@ a mieszane zaznaczenie lokalno-zdalne jest odrzucane z komunikatem.
 
 ## Ograniczenia etapu
 
-* Brak przenoszenia między panelem lokalnym i zdalnym (wymaga kopiowania i
-  usunięcia źródła).
+* Brak przenoszenia między dwiema lokalizacjami zdalnymi (wymaga kopiowania i
+  usunięcia źródła po obu stronach).
 * Brak wznawiania przerwanego transferu i przenoszenia znaczników czasu.
 * Brak SFTP (schemat jest zarezerwowany, ale nie ma providera).
 * Hasła tylko w pamięci; brak trwałego magazynu zaszyfrowanego.
@@ -266,9 +288,10 @@ a mieszane zaznaczenie lokalno-zdalne jest odrzucane z komunikatem.
   połączenia.
 * `tests/unit/test_remote_transfer.py` — planowanie i wykonanie transferu przez
   prawdziwy serwer FTP: drzewa katalogów, nadpisywanie, pomijanie kolizji,
-  brak plików tymczasowych i anulowanie przed pierwszym plikiem.
-* `tests/unit/test_remote_transfer_dialog.py` — typ zadania, kierunek i limit
-  prędkości okna transferu.
+  brak plików tymczasowych, anulowanie przed pierwszym plikiem oraz
+  przenoszenie z usuwaniem źródła i zachowaniem pominiętych plików.
+* `tests/unit/test_remote_transfer_dialog.py` — typ zadania, kierunek, limit
+  prędkości oraz tryb przenoszenia okna transferu.
 * `tests/unit/test_remote_operations.py` — `MKD`, `RNFR`/`RNTO`, usuwanie pliku
   i całego drzewa, kolizje nazw, korzeń, anulowanie i utrata sesji przy błędzie
   logowania.
