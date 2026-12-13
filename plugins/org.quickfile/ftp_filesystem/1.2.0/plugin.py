@@ -11,7 +11,7 @@ class FtpFileSystemPlugin(RemoteFileSystemPlugin):
         return "FTP/FTPS Client"
 
     def get_description(self):
-        return "Browses and transfers files on FTP and FTPS servers in QuickFile panels."
+        return "Browses, transfers and manages files on FTP and FTPS servers in QuickFile panels."
 
     def get_schemes(self):
         return ["ftp", "ftps"]

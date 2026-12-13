@@ -159,6 +159,10 @@ class RemoteTransferCancelled(RemoteFileSystemError):
     """The user cancelled a transfer between a panel and a remote server."""
 
 
+class RemoteOperationCancelled(RemoteFileSystemError):
+    """The user cancelled a remote mutation requested by a panel."""
+
+
 class RemoteEntry:
     """One directory entry returned by a remote file system.
 

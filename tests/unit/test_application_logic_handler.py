@@ -534,3 +534,26 @@ def test_check_for_updates_delegates_to_the_dialog_handler(app_logic_handler):
     app_logic_handler.check_for_updates()
 
     app_logic_handler.dialog_handler.check_for_updates.assert_called_once_with()
+
+
+@patch('app.application_logic_handler.show_info_message')
+def test_remote_create_rename_delete_delegate_to_the_dialog_handler(
+    mock_show_info, app_logic_handler
+):
+    app_logic_handler.ui_state_provider.get_selected_paths.return_value = [
+        "ftp://Work/pub/old.txt"
+    ]
+    app_logic_handler.ui_state_provider.get_current_selected_path.return_value = (
+        "ftp://Work/pub/old.txt"
+    )
+
+    app_logic_handler.create_new_directory("ftp://Work/pub")
+    app_logic_handler.rename_selected_item()
+    app_logic_handler.delete_selected_item()
+
+    app_logic_handler.dialog_handler.create_new_directory.assert_called_once_with(
+        "ftp://Work/pub"
+    )
+    app_logic_handler.dialog_handler.rename_selected_item.assert_called_once_with()
+    app_logic_handler.dialog_handler.delete_selected_item.assert_called_once_with()
+    mock_show_info.assert_not_called()

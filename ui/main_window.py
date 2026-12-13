@@ -76,6 +76,7 @@ class MainWindow(QMainWindow):
         self.folder_browser = FolderBrowser(self.settings_manager, self.theme_manager, self.task_queue_manager.plugin_manager, self.notification_manager, self.keyboard_event_manager, self)
         self.browser_layout.addWidget(self.folder_browser)
         self.task_queue_manager.remote_transfer_manager = self.folder_browser.remote_transfers
+        self.task_queue_manager.remote_operation_manager = self.folder_browser.remote_operations
         self.ui_state_provider = UIStateProvider(self.folder_browser)
         
         # Now that folder_browser is created, set it in keyboard_event_manager

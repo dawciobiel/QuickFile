@@ -98,6 +98,7 @@ class TaskQueueManager(QObject):
         self.plugin_manager = plugin_manager
         self.background_task_manager = background_task_manager
         self.remote_transfer_manager = None
+        self.remote_operation_manager = None
         self.active_tasks = {}
         self.all_tasks = []
 
@@ -144,6 +145,24 @@ class TaskQueueManager(QObject):
             self.background_task_manager.run_task(
                 task,
                 target=self.remote_transfer_manager.transfer,
+                task=task,
+            )
+            return
+
+        if task.type == TaskType.REMOTE_OPERATION:
+            if self.remote_operation_manager is None:
+                task.set_status(TaskStatus.ERROR)
+                task.set_details(
+                    translation_manager.translate(
+                        "TaskQueueManager",
+                        "Remote operations are not available in this window.",
+                    )
+                )
+                self._on_task_finished_cleanup(task.id)
+                return
+            self.background_task_manager.run_task(
+                task,
+                target=self.remote_operation_manager.execute,
                 task=task,
             )
             return

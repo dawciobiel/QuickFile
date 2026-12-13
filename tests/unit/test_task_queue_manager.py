@@ -128,3 +128,36 @@ def test_task_fails_clearly_when_no_plugin_exists(queue, plugin_manager):
     assert task.status == TaskStatus.ERROR
     assert COPY_PLUGIN_ID in task.details
     assert task.id not in queue.active_tasks
+
+
+def test_remote_operation_is_dispatched_to_the_remote_manager(queue):
+    manager = MagicMock()
+    queue.remote_operation_manager = manager
+    task = Task(
+        TaskType.REMOTE_OPERATION,
+        ["ftp://Work/pub/old.txt"],
+        "ftp://Work/pub/new.txt",
+        {"action": "rename"},
+    )
+
+    queue.add_task(task)
+
+    queue.background_task_manager.run_task.assert_called_once_with(
+        task, target=manager.execute, task=task
+    )
+    assert task.status == TaskStatus.IN_PROGRESS
+
+
+def test_remote_operation_fails_clearly_without_a_panel(queue):
+    task = Task(
+        TaskType.REMOTE_OPERATION,
+        ["ftp://Work/pub/old.txt"],
+        None,
+        {"action": "delete"},
+    )
+
+    queue.add_task(task)
+
+    assert task.status == TaskStatus.ERROR
+    assert "not available" in task.details
+    assert task.id not in queue.active_tasks

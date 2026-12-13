@@ -27,3 +27,4 @@ class TaskType(Enum):
     SPLIT_FILE = "split_file"
     JOIN_FILES = "join_files"
     REMOTE_TRANSFER = "remote_transfer"
+    REMOTE_OPERATION = "remote_operation"
