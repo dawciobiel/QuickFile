@@ -108,14 +108,14 @@ def test_plugin_metadata_declares_the_schemes_it_handles(plugin_dir):
         metadata = json.load(handle)
 
     assert metadata["type"] == "remote_filesystem"
-    assert metadata["schemes"] == ["ftp", "ftps"]
+    assert metadata["schemes"] == ["ftp", "ftps", "sftp"]
     assert metadata["sandboxed"] is False
 
 
 def test_plugin_creates_a_provider_for_ftp(plugin_module, ftp_server):
     plugin = plugin_module.FtpFileSystemPlugin()
 
-    assert plugin.get_schemes() == ["ftp", "ftps"]
+    assert plugin.get_schemes() == ["ftp", "ftps", "sftp"]
     filesystem = plugin.create_filesystem(_profile(ftp_server), "pass")
     try:
         names = {entry.name for entry in filesystem.listdir("/")}

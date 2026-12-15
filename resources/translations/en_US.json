@@ -1118,7 +1118,7 @@
     "ApplicationLogicHandler.Remote Connection": "Remote Connection",
     "ApplicationLogicHandler.This operation is not supported for remote files yet.": "This operation is not supported for remote files yet.",
     "MenuPanel.Remote Connection...": "Remote Connection...",
-    "PluginName.FTP/FTPS Client": "FTP/FTPS Client",
+    "PluginName.FTP/SFTP Client": "FTP/SFTP Client",
     "RemotePaths.Remote location has no connection profile.": "Remote location has no connection profile.",
     "RemotePaths.Remote location has an invalid connection profile.": "Remote location has an invalid connection profile.",
     "RemotePaths.Unsupported remote scheme: {scheme}": "Unsupported remote scheme: {scheme}",

@@ -1,0 +1,328 @@
+# Copyright (C) 2025 Dawid Bielecki
+# This file is part of QuickFile and is licensed under the GPLv3.
+# See LICENSE file for details.
+
+"""SFTP provider for the remote file system plugin API.
+
+The provider keeps one SSH connection with one SFTP session. Browsing,
+transfers and mutations share the provider lock, so panel refreshes cannot
+interleave requests with a transfer on the same session.
+
+Host keys are checked against the user's OpenSSH ``known_hosts`` and a
+QuickFile-owned ``~/.config/QuickFile/known_hosts``. A previously unknown host
+is trusted on first use and recorded in the QuickFile file; a changed key is
+rejected as an authentication error before any credentials are sent.
+"""
+
+import datetime
+import getpass
+import logging
+import os
+import posixpath
+import stat
+import tempfile
+
+import paramiko
+
+from app.plugin_system.api import (
+    RemoteAuthenticationError,
+    RemoteEntry,
+    RemoteFileSystem,
+    RemoteFileSystemError,
+    RemoteTransferCancelled,
+)
+
+DEFAULT_TIMEOUT = 20
+CHUNK_SIZE = 32768
+
+
+class _TrustOnFirstUsePolicy(paramiko.MissingHostKeyPolicy):
+    """Accepts a new host key in memory and remembers that it was added.
+
+    Persistence is done by the provider after authentication succeeds, so a
+    failed login cannot leave an unverified entry in the known-hosts file.
+    """
+
+    def __init__(self):
+        self.new_keys = []
+
+    def missing_host_key(self, client, hostname, key):
+        client.get_host_keys().add(hostname, key.get_name(), key)
+        self.new_keys.append((hostname, key.get_name()))
+        logging.info(
+            "Trusting new SSH host key %s for %s (first use).",
+            key.get_name(),
+            hostname,
+        )
+
+
+def _known_hosts_path():
+    """Location of the writable QuickFile host-key file."""
+    return os.path.join(
+        os.path.expanduser("~"), ".config", "QuickFile", "known_hosts"
+    )
+
+
+def _save_host_keys(host_keys, path):
+    """Writes host keys atomically with owner-only permissions."""
+    directory = os.path.dirname(path)
+    os.makedirs(directory, mode=0o700, exist_ok=True)
+    handle, temporary = tempfile.mkstemp(prefix=".known_hosts.", dir=directory)
+    os.close(handle)
+    try:
+        host_keys.save(temporary)
+        os.chmod(temporary, 0o600)
+        with open(temporary, "rb+") as stream:
+            os.fsync(stream.fileno())
+        os.replace(temporary, path)
+        try:
+            os.chmod(path, 0o600)
+        except OSError:
+            pass
+    except Exception:
+        try:
+            os.unlink(temporary)
+        except OSError:
+            pass
+        raise
+
+
+def _join(path, name):
+    return posixpath.join(path or "/", name)
+
+
+def _format_mtime(value):
+    if value is None:
+        return ""
+    try:
+        return datetime.datetime.fromtimestamp(float(value)).strftime(
+            "%Y-%m-%d %H:%M:%S"
+        )
+    except (TypeError, ValueError, OSError, OverflowError):
+        return ""
+
+
+def _format_permissions(mode):
+    if not mode:
+        return ""
+    try:
+        return stat.filemode(int(mode))[1:]
+    except (TypeError, ValueError):
+        return ""
+
+
+class SftpFileSystem(RemoteFileSystem):
+    """An SFTP connection with shared browsing and transfer calls."""
+
+    def __init__(self, profile, password=""):
+        super().__init__(profile, password)
+        self._ssh = None
+        self._sftp = None
+
+    def _ensure_connected(self):
+        if self._sftp is not None:
+            return self._sftp
+
+        host = self.profile.get("host", "")
+        port = int(self.profile.get("port") or 22)
+        username = self.profile.get("username") or getpass.getuser()
+        password = self._password
+        known_hosts = _known_hosts_path()
+
+        ssh = paramiko.SSHClient()
+        policy = _TrustOnFirstUsePolicy()
+        try:
+            ssh.load_system_host_keys()
+            if os.path.isfile(known_hosts):
+                ssh.load_host_keys(known_hosts)
+            ssh.set_missing_host_key_policy(policy)
+            ssh.connect(
+                hostname=host,
+                port=port,
+                username=username,
+                password=password,
+                timeout=DEFAULT_TIMEOUT,
+                banner_timeout=DEFAULT_TIMEOUT,
+                auth_timeout=DEFAULT_TIMEOUT,
+                look_for_keys=False,
+                allow_agent=False,
+            )
+            sftp = ssh.open_sftp()
+        except paramiko.BadHostKeyException as error:
+            self._safe_close(ssh)
+            raise RemoteAuthenticationError(
+                f"Host key verification failed for '{host}'."
+            ) from error
+        except paramiko.AuthenticationException as error:
+            self._safe_close(ssh)
+            raise RemoteAuthenticationError(
+                f"Authentication failed for '{host}'."
+            ) from error
+        except Exception as error:
+            self._safe_close(ssh)
+            raise RemoteFileSystemError(
+                f"Could not connect to '{host}:{port}': {error}"
+            ) from error
+
+        if policy.new_keys:
+            try:
+                _save_host_keys(ssh.get_host_keys(), known_hosts)
+            except OSError as error:
+                logging.warning(
+                    "Could not save the SSH host key to %s: %s",
+                    known_hosts,
+                    error,
+                )
+
+        self._ssh = ssh
+        self._sftp = sftp
+        return sftp
+
+    @staticmethod
+    def _safe_close(resource):
+        if resource is None:
+            return
+        try:
+            resource.close()
+        except Exception:
+            pass
+
+    def close(self):
+        sftp, self._sftp = self._sftp, None
+        ssh, self._ssh = self._ssh, None
+        self._safe_close(sftp)
+        self._safe_close(ssh)
+
+    def _reset_client(self):
+        self.close()
+
+    def _listdir(self, path):
+        path = path or "/"
+        try:
+            sftp = self._ensure_connected()
+            attributes = sftp.listdir_attr(path)
+        except RemoteFileSystemError:
+            raise
+        except Exception as error:
+            self._reset_client()
+            raise RemoteFileSystemError(
+                f"Could not list '{path}': {error}"
+            ) from error
+
+        entries = []
+        for attribute in attributes:
+            name = getattr(attribute, "filename", "")
+            if not name or name in (".", ".."):
+                continue
+            if "/" in name or "\\" in name:
+                # A name with a separator cannot be represented in the panel.
+                continue
+
+            try:
+                mode = int(getattr(attribute, "st_mode", 0) or 0)
+            except (TypeError, ValueError):
+                mode = 0
+            is_dir = stat.S_ISDIR(mode)
+            try:
+                size = 0 if is_dir else int(attribute.st_size or 0)
+            except (TypeError, ValueError):
+                size = 0
+
+            entries.append(
+                RemoteEntry(
+                    name=name,
+                    path=_join(path, name),
+                    is_dir=is_dir,
+                    size=size,
+                    modified=_format_mtime(getattr(attribute, "st_mtime", None)),
+                    permissions=_format_permissions(mode),
+                )
+            )
+        return entries
+
+    def _transfer(self, action, operation):
+        with self._lock:
+            sftp = self._ensure_connected()
+            try:
+                return operation(sftp)
+            except RemoteTransferCancelled:
+                # The open SFTP channel may be left mid-request; drop the
+                # whole connection so the next operation starts cleanly.
+                self._reset_client()
+                raise
+            except RemoteFileSystemError:
+                raise
+            except Exception as error:
+                self._reset_client()
+                raise RemoteFileSystemError(f"{action}: {error}") from error
+
+    def download_file(self, remote_path, local_path, progress=None, checkpoint=None):
+        def operation(sftp):
+            written = 0
+            remote = sftp.open(remote_path, "rb")
+            try:
+                with open(local_path, "wb") as handle:
+                    while True:
+                        chunk = remote.read(CHUNK_SIZE)
+                        if not chunk:
+                            break
+                        if checkpoint is not None:
+                            checkpoint()
+                        handle.write(chunk)
+                        written += len(chunk)
+                        if progress is not None:
+                            progress(len(chunk))
+            finally:
+                try:
+                    remote.close()
+                except Exception:
+                    pass
+            return written
+
+        return self._transfer(f"Could not download '{remote_path}'", operation)
+
+    def upload_file(self, local_path, remote_path, progress=None, checkpoint=None):
+        def operation(sftp):
+            written = 0
+            with open(local_path, "rb") as handle:
+                remote = sftp.open(remote_path, "wb")
+                try:
+                    while True:
+                        chunk = handle.read(CHUNK_SIZE)
+                        if not chunk:
+                            break
+                        if checkpoint is not None:
+                            checkpoint()
+                        remote.write(chunk)
+                        written += len(chunk)
+                        if progress is not None:
+                            progress(len(chunk))
+                finally:
+                    try:
+                        remote.close()
+                    except Exception:
+                        pass
+            return written
+
+        return self._transfer(f"Could not upload '{remote_path}'", operation)
+
+    def mkdir(self, path):
+        self._transfer(
+            f"Could not create the directory '{path}'",
+            lambda sftp: sftp.mkdir(path),
+        )
+
+    def remove(self, path, is_dir=False):
+        def operation(sftp):
+            if is_dir:
+                sftp.rmdir(path)
+            else:
+                sftp.remove(path)
+
+        self._transfer(f"Could not remove '{path}'", operation)
+
+    def rename(self, old_path, new_path):
+        self._transfer(
+            f"Could not rename '{old_path}' to '{new_path}'",
+            lambda sftp: sftp.rename(old_path, new_path),
+        )

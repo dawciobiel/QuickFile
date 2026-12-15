@@ -2,15 +2,16 @@
   "id": "org.quickfile.ftp_filesystem",
   "group_id": "org.quickfile",
   "artifact_id": "ftp_filesystem",
-  "version": "1.2.0",
+  "version": "1.3.0",
   "type": "remote_filesystem",
-  "name": "FTP/FTPS Client",
-  "description": "Browses, transfers and manages files on FTP and FTPS servers in QuickFile panels.",
+  "name": "FTP/SFTP Client",
+  "description": "Browses, transfers and manages files on FTP, FTPS and SFTP servers in QuickFile panels.",
   "entry_point": "plugin:FtpFileSystemPlugin",
   "class_name": "FtpFileSystemPlugin",
   "schemes": [
     "ftp",
-    "ftps"
+    "ftps",
+    "sftp"
   ],
   "platforms": [
     "windows",
