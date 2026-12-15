@@ -47,3 +47,15 @@ def test_unlocking_asks_only_for_the_master_password(qtbot):
 
     assert dialog.confirm_edit is None
     assert dialog.get_password() == "master-secret"
+
+
+def test_changing_the_master_password_asks_for_confirmation(qtbot):
+    dialog = VaultPasswordDialog(None, changing=True)
+    qtbot.addWidget(dialog)
+
+    assert dialog.confirm_edit is not None
+    dialog.password_edit.setText("new-master")
+    dialog.confirm_edit.setText("new-master")
+    dialog._validate_and_accept()
+
+    assert dialog.get_password() == "new-master"

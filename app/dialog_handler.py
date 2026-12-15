@@ -234,6 +234,19 @@ class DialogHandler:
                 str(error),
             )
 
+    def manage_saved_passwords(self):
+        """Opens the dialog that manages the encrypted password vault."""
+        browser = getattr(self.main_window, "folder_browser", None)
+        if browser is None:
+            return
+
+        from ui.vault_management_dialog import VaultManagementDialog
+
+        dialog = VaultManagementDialog(
+            self.main_window, browser.remote_sessions
+        )
+        dialog.exec()
+
     def lock_saved_passwords(self):
         """Locks the encrypted vault and forgets the in-memory data key."""
         browser = getattr(self.main_window, "folder_browser", None)

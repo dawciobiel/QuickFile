@@ -204,3 +204,22 @@ def test_closing_every_session_locks_the_vault(tmp_path):
     manager.close_all()
 
     assert vault.is_unlocked is False
+
+
+def test_managing_the_vault_lists_changes_and_deletes_entries(tmp_path):
+    manager, profile, _plugin, vault = make_vault_manager(tmp_path)
+
+    manager.create_vault("master-secret")
+    manager.remember_password(profile, "secret")
+    assert manager.saved_password_entries() == [("ftp", "work")]
+
+    manager.change_vault_master_password("new-master")
+    manager.lock_vault()
+    with pytest.raises(RemoteVaultError):
+        manager.unlock_vault("master-secret")
+    manager.unlock_vault("new-master")
+    assert manager.remove_saved_password("ftp", "work") is True
+    assert manager.saved_password_entries() == []
+
+    manager.destroy_vault()
+    assert vault.exists() is False

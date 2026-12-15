@@ -238,6 +238,16 @@ class RemotePasswordVault:
         profiles = self._require_unlocked()
         return profiles.get(_profile_key(protocol, profile_name))
 
+    def list_entries(self) -> list[tuple[str, str]]:
+        """Returns ``(protocol, profile name)`` pairs without their secrets."""
+        profiles = self._require_unlocked()
+        entries = []
+        for key in sorted(profiles):
+            protocol, separator, profile_name = key.partition(":")
+            if separator and protocol and profile_name:
+                entries.append((protocol, profile_name))
+        return entries
+
     def set(self, protocol: str, profile_name: str, password: str) -> None:
         profiles = self._require_unlocked()
         profiles[_profile_key(protocol, profile_name)] = password

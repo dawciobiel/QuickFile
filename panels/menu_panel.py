@@ -86,6 +86,7 @@ class MenuPanel:
             "view.synchronize": get_resource_path(os.path.join(base_path, "synchronize.svg")),
             "options.general_settings": get_resource_path(os.path.join(base_path, "settings.svg")),
             "options.lock_saved_passwords": get_resource_path(os.path.join(base_path, "lock.svg")),
+            "options.manage_saved_passwords": get_resource_path(os.path.join(base_path, "lock.svg")),
             "operations.rename": get_resource_path(os.path.join(base_path, "rename.svg")),
             "operations.new_file": get_resource_path(os.path.join(base_path, "new_file.svg")),
             "operations.change_owner": get_resource_path(os.path.join(base_path, "change_owner.svg")),
@@ -152,6 +153,8 @@ class MenuPanel:
                                  self.app_logic_handler.synchronize_directories),
             "view.focus_path": (translation_manager.translate("MenuPanel", "Focus Path Edit"), self.app_logic_handler.set_focus_on_path_edit),
             # Options Menu
+            "options.manage_saved_passwords": (translation_manager.translate("MenuPanel", "Manage Saved Passwords..."),
+                                               self.app_logic_handler.manage_saved_passwords),
             "options.lock_saved_passwords": (translation_manager.translate("MenuPanel", "Lock Saved Passwords"),
                                              self.app_logic_handler.lock_saved_passwords),
             "options.general_settings": (translation_manager.translate("MenuPanel", "General Settings"),
@@ -281,6 +284,7 @@ class MenuPanel:
 
     def _create_options_menu(self):
         self.options_menu = self.main_window.menuBar().addMenu(translation_manager.translate("MenuPanel", "&Options"))
+        self._add_action_to_menu(self.options_menu, "options.manage_saved_passwords")
         self._add_action_to_menu(self.options_menu, "options.lock_saved_passwords")
         self.options_menu.addSeparator()
         self._add_action_to_menu(self.options_menu, "options.general_settings")

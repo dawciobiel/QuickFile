@@ -169,3 +169,12 @@ def test_creating_over_an_existing_vault_is_refused(tmp_path):
 
     with pytest.raises(RemoteVaultError, match="already exists"):
         vault.create("other")
+
+
+def test_list_entries_returns_profile_keys_without_passwords(tmp_path):
+    vault = _vault(tmp_path)
+    vault.create("master-secret")
+    vault.set("ftp", "Work", "server-secret")
+    vault.set("ftps", "Backup", "other-secret")
+
+    assert vault.list_entries() == [("ftp", "work"), ("ftps", "backup")]

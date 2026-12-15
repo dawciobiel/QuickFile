@@ -20,7 +20,8 @@ w [`TODO-archive.PL.md`](TODO-archive.PL.md).
     - Etap 3 (0.21.104) ukończony: tworzenie katalogu, zmiana nazwy i trwałe usuwanie z potwierdzeniem bezpośrednio w panelu zdalnym, z obsługą drzew katalogów, kolizji nazw i anulowania.
     - Etap 4 (0.21.105) ukończony: przenoszenie między panelem lokalnym i zdalnym (F6), z kopiowaniem przed usunięciem źródła, zachowaniem pominiętych kolizji i ochroną korzeni.
     - Etap 5 (0.21.106) ukończony: zaszyfrowany magazyn haseł (envelope encryption: scrypt + AES-256-GCM), opt-in per profil, blokowanie magazynu, brak zapisu haseł w `settings.json`.
-    - Kolejne etapy: provider SFTP, otwieranie zdalnych plików w edytorze/podglądarce oraz systemowy keychain i zarządzanie magazynem w UI.
+    - Etap 6 (0.21.107) ukończony: UI zarządzania magazynem haseł (`Options → Manage Saved Passwords...`) — tworzenie, odblokowywanie, lista profili, usuwanie wpisów i całego magazynu oraz zmiana hasła głównego.
+    - Kolejne etapy: provider SFTP, otwieranie zdalnych plików w edytorze/podglądarce, automatyczna blokada po bezczynności i systemowy keychain.
 
 - [ ] **Plugin: Cloud Integration**:
     - Stworzenie pluginu do integracji z popularnymi chmurami (np. Dropbox, Google Drive).
@@ -32,6 +33,7 @@ w [`TODO-archive.PL.md`](TODO-archive.PL.md).
 
 ## Ostatnio ukończone
 
+- [x] **0.21.107 — UI zarządzania magazynem haseł**: `Options → Manage Saved Passwords...` z tworzeniem i odblokowywaniem magazynu, listą profili bez wyświetlania haseł, usuwaniem pojedynczych wpisów i całego magazynu (również zablokowanego) oraz zmianą hasła głównego bez ponownego szyfrowania sekretów. Testy: `tests/unit/test_vault_management_dialog.py`, `tests/unit/test_vault_password_dialog.py`, `tests/unit/test_dialog_handler.py`; opis: `docs/architecture/plugins/ftp-filesystem.md`.
 - [x] **0.21.106 — zaszyfrowany magazyn haseł FTP**: osobny plik `~/.config/QuickFile/secrets.vault` z szyfrowaniem kopertowym (losowy DEK AES-256-GCM zawijany kluczem z hasła głównego przez scrypt), uwierzytelnianie nagłówka jako AAD, atomowy zapis z uprawnieniami `0600`, opt-in per profil w dialogu połączenia, odblokowywanie przy pierwszym użyciu, blokada z menu Options i przy zamykaniu sesji oraz ochrona przed pętlą po odrzuceniu zapisanego hasła. Testy: `tests/unit/test_remote_vault.py`, `tests/unit/test_remote_session.py`, `tests/unit/test_remote_view.py`, `tests/unit/test_vault_password_dialog.py`; opis: `docs/architecture/plugins/ftp-filesystem.md`.
 - [x] **0.21.105 — przenoszenie FTP**: F6/menu Przenieś między panelem lokalnym i zdalnym; transfer wykonuje się przed usunięciem źródła, pominięte kolizje zostają na miejscu, katalogi źródłowe są usuwane od najgłębszych, a korzeń zdalny i lokalny korzeń systemu plików są chronione. Testy: `tests/unit/test_remote_transfer.py`, `tests/unit/test_remote_transfer_dialog.py`, `tests/unit/test_dialog_handler.py`; opis: `docs/architecture/plugins/ftp-filesystem.md`.
 - [x] **0.21.104 — operacje zdalne FTP**: tworzenie katalogu, zmiana nazwy i trwałe usuwanie z potwierdzeniem w panelu zdalnym; rekurencyjne usuwanie drzew (`DELE` przed `RMD`), kolizje nazw, ochrona korzenia, anulowanie i odświeżanie paneli. Testy: `tests/unit/test_remote_operations.py`, `tests/unit/test_dialog_handler.py`, `tests/unit/test_task_queue_manager.py`; opis: `docs/architecture/plugins/ftp-filesystem.md`.

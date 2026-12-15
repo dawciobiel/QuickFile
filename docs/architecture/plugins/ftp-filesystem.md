@@ -108,6 +108,13 @@ Magazyn (`RemotePasswordVault` w `app/remote/vault.py`) jest osobnym plikiem
   literami>`, więc hasło jest związane z protokołem i profilem.
 * **Odrzucone hasło.** Jeżeli serwer odrzuci zapisane hasło, widok nadal
   przechodzi do zwykłego pytania o hasło zamiast w pętli ponawiać zapisane.
+* **Zarządzanie.** `Options → Manage Saved Passwords...` otwiera
+  `VaultManagementDialog`. Dialog tworzy magazyn, odblokowuje go hasłem
+  głównym, pokazuje listę profili z zapisanymi hasłami (nigdy samych haseł),
+  usuwa pojedynczy wpis po potwierdzeniu, zmienia hasło główne bez ponownego
+  szyfrowania danych i po potwierdzeniu usuwa cały plik magazynu. Usunięcie
+  magazynu działa także, gdy jest zablokowany — to jedyna droga wyjścia po
+  zapomnieniu hasła głównego.
 
 Magazyn chroni przed odczytem plików konfiguracji przez inne konto, wyciekiem
 przez backup lub synchronizację dysku oraz kradzieżą nośnika. Nie chroni przed
@@ -313,9 +320,9 @@ a mieszane zaznaczenie lokalno-zdalne jest odrzucane z komunikatem.
   usunięcia źródła po obu stronach).
 * Brak wznawiania przerwanego transferu i przenoszenia znaczników czasu.
 * Brak SFTP (schemat jest zarezerwowany, ale nie ma providera).
-* Magazyn haseł nie ma jeszcze UI do zmiany hasła głównego, czyszczenia ani
-  usuwania pliku (API `change_master_password()`, `clear()`, `destroy()` jest
-  gotowe), ani integracji z systemowym keychainem.
+* Magazyn haseł nie blokuje się automatycznie po bezczynności i nie ma
+  integracji z systemowym keychainem (Windows Credential Manager, macOS
+  Keychain, Linux Secret Service).
 * Brak otwierania zdalnych plików w edytorze/podglądarce.
 * Brak kosza, uprawnień i metadanych systemowych poza tym, co zwróci serwer.
 
@@ -329,8 +336,11 @@ a mieszane zaznaczenie lokalno-zdalne jest odrzucane z komunikatem.
 * `tests/unit/test_remote_vault.py` — szyfrowanie kopertowe, złe hasło główne,
   wykrywanie podmiany nagłówka i ciphertextu, świeże nonce, atomowy zapis,
   uprawnienia `0600`, zmiana hasła głównego, usuwanie i czyszczenie.
-* `tests/unit/test_vault_password_dialog.py` — walidacja nowego hasła głównego
-  i pojedyncze pole przy odblokowywaniu.
+* `tests/unit/test_vault_password_dialog.py` — walidacja nowego hasła głównego,
+  tryb zmiany hasła i pojedyncze pole przy odblokowywaniu.
+* `tests/unit/test_vault_management_dialog.py` — tworzenie i odblokowywanie
+  magazynu, lista profili bez haseł, usuwanie wpisu i całego magazynu oraz
+  zmiana hasła głównego.
 * `tests/unit/test_ftp_filesystem_plugin.py` — prawdziwy serwer FTP z
   `pyftpdlib` na pętli zwrotnej, `MLSD`, fallback `LIST`, UTF-8, złe hasło,
   pobieranie, wysyłanie, `MKD`/`RNFR`/`RMD`, anulowanie i odrzucenie zerwanego

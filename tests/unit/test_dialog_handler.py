@@ -568,3 +568,16 @@ def test_locking_saved_passwords_locks_the_vault(dialog_handler):
     dialog_handler.lock_saved_passwords()
 
     browser.remote_sessions.lock_vault.assert_called_once_with()
+
+
+def test_manage_saved_passwords_opens_the_management_dialog(dialog_handler, mocker):
+    browser = MagicMock()
+    dialog_handler.main_window.folder_browser = browser
+    dialog_class = mocker.patch("ui.vault_management_dialog.VaultManagementDialog")
+
+    dialog_handler.manage_saved_passwords()
+
+    dialog_class.assert_called_once_with(
+        dialog_handler.main_window, browser.remote_sessions
+    )
+    dialog_class.return_value.exec.assert_called_once_with()
