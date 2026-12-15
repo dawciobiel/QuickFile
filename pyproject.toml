@@ -19,6 +19,7 @@ dependencies = [
     "Send2Trash",
     "Pygments",
     "cryptography>=42",
+    "paramiko>=3.4",
 ]
 
 [project.gui-scripts]

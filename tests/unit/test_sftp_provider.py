@@ -1,0 +1,655 @@
+# Copyright (C) 2025 Dawid Bielecki
+# This file is part of QuickFile and is licensed under the GPLv3.
+# See LICENSE file for details.
+
+"""The bundled SFTP provider operates against an in-process SSH/SFTP server.
+
+Specification: ``docs/architecture/plugins/ftp-filesystem.md``.
+"""
+
+import errno
+import importlib.util
+import os
+import posixpath
+import socket
+import stat
+import sys
+import threading
+import time
+
+import paramiko
+import pytest
+
+from app.plugin_system.api import (
+    RemoteAuthenticationError,
+    RemoteFileSystemError,
+    RemoteTransferCancelled,
+)
+from tests.plugin_helpers import get_latest_plugin_path
+
+
+def _load_module(name, path):
+    spec = importlib.util.spec_from_file_location(name, path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+@pytest.fixture(scope="module")
+def plugin_dir():
+    return get_latest_plugin_path("org.quickfile", "ftp_filesystem")
+
+
+@pytest.fixture(scope="module")
+def provider_module(plugin_dir):
+    return _load_module(
+        "quickfile_sftp_provider",
+        os.path.join(plugin_dir, "sftp_provider.py"),
+    )
+
+
+@pytest.fixture(scope="module")
+def plugin_module(plugin_dir):
+    saved = {
+        name: sys.modules.pop(name, None)
+        for name in ("plugin", "ftp_provider", "sftp_provider")
+    }
+    sys.path.insert(0, plugin_dir)
+    try:
+        return _load_module(
+            "quickfile_sftp_plugin", os.path.join(plugin_dir, "plugin.py")
+        )
+    finally:
+        sys.path.remove(plugin_dir)
+        for name in ("plugin", "ftp_provider", "sftp_provider"):
+            sys.modules.pop(name, None)
+        for name, module in saved.items():
+            if module is not None:
+                sys.modules[name] = module
+
+
+@pytest.fixture(scope="module")
+def host_key():
+    return paramiko.RSAKey.generate(2048)
+
+
+@pytest.fixture(scope="module")
+def other_host_key():
+    return paramiko.RSAKey.generate(2048)
+
+
+class _TestSshServer(paramiko.ServerInterface):
+    def __init__(self, username, password, record_auth):
+        self.username = username
+        self.password = password
+        self.record_auth = record_auth
+
+    def check_auth_password(self, username, password):
+        self.record_auth()
+        if username == self.username and password == self.password:
+            return paramiko.AUTH_SUCCESSFUL
+        return paramiko.AUTH_FAILED
+
+    def get_allowed_auths(self, username):
+        return "password"
+
+    def check_channel_request(self, kind, chanid):
+        if kind == "session":
+            return paramiko.OPEN_SUCCEEDED
+        return paramiko.OPEN_FAILED_ADMINISTRATIVELY_PROHIBITED
+
+
+class _TestSftpServerInterface(paramiko.SFTPServerInterface):
+    def __init__(self, server, root):
+        super().__init__(server)
+        self.root = os.path.realpath(root)
+
+    def _path(self, path):
+        normalized = posixpath.normpath("/" + str(path).lstrip("/"))
+        local = os.path.realpath(
+            os.path.join(self.root, normalized.lstrip("/"))
+        )
+        if local != self.root and not local.startswith(self.root + os.sep):
+            raise OSError(errno.EACCES, "outside the test root")
+        return local
+
+    def list_folder(self, path):
+        try:
+            local = self._path(path)
+            entries = []
+            for name in os.listdir(local):
+                full = os.path.join(local, name)
+                entries.append(
+                    paramiko.SFTPAttributes.from_stat(
+                        os.lstat(full), filename=name
+                    )
+                )
+            return entries
+        except OSError as error:
+            return paramiko.SFTPServer.convert_errno(error.errno)
+
+    def stat(self, path):
+        try:
+            return paramiko.SFTPAttributes.from_stat(os.stat(self._path(path)))
+        except OSError as error:
+            return paramiko.SFTPServer.convert_errno(error.errno)
+
+    def lstat(self, path):
+        try:
+            return paramiko.SFTPAttributes.from_stat(os.lstat(self._path(path)))
+        except OSError as error:
+            return paramiko.SFTPServer.convert_errno(error.errno)
+
+    def open(self, path, flags, attr):
+        try:
+            local = self._path(path)
+            mode = 0o666
+            if attr is not None and getattr(attr, "st_mode", None) is not None:
+                mode = attr.st_mode
+            descriptor = os.open(local, flags, mode)
+            if flags & os.O_RDWR:
+                stream = os.fdopen(descriptor, "r+b")
+            elif flags & os.O_WRONLY:
+                stream = os.fdopen(descriptor, "wb")
+            else:
+                stream = os.fdopen(descriptor, "rb")
+        except OSError as error:
+            return paramiko.SFTPServer.convert_errno(error.errno)
+
+        handle = paramiko.SFTPHandle(flags)
+        if flags & os.O_RDWR:
+            handle.readfile = stream
+            handle.writefile = stream
+        elif flags & os.O_WRONLY:
+            handle.writefile = stream
+        else:
+            handle.readfile = stream
+        return handle
+
+    def mkdir(self, path, attr):
+        try:
+            mode = 0o777
+            if attr is not None and getattr(attr, "st_mode", None):
+                mode = attr.st_mode
+            os.mkdir(self._path(path), mode)
+            return paramiko.SFTP_OK
+        except OSError as error:
+            return paramiko.SFTPServer.convert_errno(error.errno)
+
+    def rmdir(self, path):
+        try:
+            os.rmdir(self._path(path))
+            return paramiko.SFTP_OK
+        except OSError as error:
+            return paramiko.SFTPServer.convert_errno(error.errno)
+
+    def remove(self, path):
+        try:
+            os.unlink(self._path(path))
+            return paramiko.SFTP_OK
+        except OSError as error:
+            return paramiko.SFTPServer.convert_errno(error.errno)
+
+    def rename(self, oldpath, newpath):
+        try:
+            os.rename(self._path(oldpath), self._path(newpath))
+            return paramiko.SFTP_OK
+        except OSError as error:
+            return paramiko.SFTPServer.convert_errno(error.errno)
+
+    def posix_rename(self, oldpath, newpath):
+        return self.rename(oldpath, newpath)
+
+    def chattr(self, path, attr):
+        try:
+            local = self._path(path)
+            if getattr(attr, "st_mode", None) is not None:
+                os.chmod(local, stat.S_IMODE(attr.st_mode))
+            if getattr(attr, "st_mtime", None) is not None:
+                os.utime(local, (time.time(), attr.st_mtime))
+            return paramiko.SFTP_OK
+        except OSError as error:
+            return paramiko.SFTPServer.convert_errno(error.errno)
+
+    def canonicalize(self, path):
+        normalized = posixpath.normpath("/" + str(path).lstrip("/"))
+        return normalized
+
+
+class _SftpTestServer:
+    def __init__(self, root, host_key, username="user", password="pass"):
+        self.root = root
+        self.host_key = host_key
+        self.username = username
+        self.password = password
+        self._stop = threading.Event()
+        self._transports = []
+        self._threads = []
+        self.auth_attempts = 0
+        self.socket = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        self.socket.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        self.socket.bind(("127.0.0.1", 0))
+        self.socket.listen(16)
+        self.socket.settimeout(0.1)
+        self.port = self.socket.getsockname()[1]
+        self._accept_thread = threading.Thread(
+            target=self._serve, daemon=True
+        )
+        self._accept_thread.start()
+
+    def _serve(self):
+        while not self._stop.is_set():
+            try:
+                connection, _address = self.socket.accept()
+            except socket.timeout:
+                continue
+            except OSError:
+                break
+            thread = threading.Thread(
+                target=self._handle, args=(connection,), daemon=True
+            )
+            self._threads.append(thread)
+            thread.start()
+
+    def _record_auth(self):
+        self.auth_attempts += 1
+
+    def _handle(self, connection):
+        interface = _TestSshServer(
+            self.username, self.password, self._record_auth
+        )
+        transport = paramiko.Transport(connection)
+        self._transports.append(transport)
+        transport.add_server_key(self.host_key)
+        transport.set_subsystem_handler(
+            "sftp",
+            paramiko.SFTPServer,
+            _TestSftpServerInterface,
+            root=self.root,
+        )
+        try:
+            transport.start_server(server=interface)
+            while transport.is_active() and not self._stop.wait(0.05):
+                pass
+        except Exception:
+            pass
+        finally:
+            try:
+                transport.close()
+            except Exception:
+                pass
+
+    def close(self):
+        self._stop.set()
+        try:
+            self.socket.close()
+        except OSError:
+            pass
+        for transport in list(self._transports):
+            try:
+                transport.close()
+            except Exception:
+                pass
+        self._accept_thread.join(timeout=2)
+        for thread in list(self._threads):
+            thread.join(timeout=2)
+
+
+@pytest.fixture
+def sftp_server(tmp_path, host_key, monkeypatch):
+    root = tmp_path / "server_root"
+    root.mkdir()
+    (root / "hello.txt").write_text("hello", encoding="utf-8")
+    (root / "subdir").mkdir()
+    (root / "subdir" / "nested.txt").write_text("nested", encoding="utf-8")
+    (root / "zażółć.txt").write_text("utf-8", encoding="utf-8")
+
+    home = tmp_path / "home"
+    home.mkdir()
+    monkeypatch.setenv("HOME", str(home))
+
+    server = _SftpTestServer(str(root), host_key)
+    try:
+        yield {
+            "host": "127.0.0.1",
+            "port": server.port,
+            "root": root,
+            "home": home,
+            "server": server,
+        }
+    finally:
+        server.close()
+
+
+def _profile(server, **overrides):
+    profile = {
+        "name": "Test",
+        "protocol": "sftp",
+        "host": server["host"],
+        "port": server["port"],
+        "username": "user",
+        "start_path": "/",
+    }
+    profile.update(overrides)
+    return profile
+
+
+def _known_hosts(server):
+    return server["home"] / ".config" / "QuickFile" / "known_hosts"
+
+
+def test_plugin_creates_an_sftp_provider(plugin_module, sftp_server):
+    plugin = plugin_module.FtpFileSystemPlugin()
+
+    assert plugin.get_schemes() == ["ftp", "ftps", "sftp"]
+    filesystem = plugin.create_filesystem(_profile(sftp_server), "pass")
+    try:
+        names = {entry.name for entry in filesystem.listdir("/")}
+    finally:
+        filesystem.close()
+
+    assert {"hello.txt", "subdir", "zażółć.txt"} <= names
+
+
+def test_listing_returns_sizes_dates_permissions_and_utf8_names(
+    provider_module, sftp_server
+):
+    filesystem = provider_module.SftpFileSystem(_profile(sftp_server), "pass")
+    try:
+        entries = {entry.name: entry for entry in filesystem.listdir("/")}
+        nested = filesystem.listdir("/subdir")
+    finally:
+        filesystem.close()
+
+    assert entries["subdir"].is_dir is True
+    assert entries["hello.txt"].is_dir is False
+    assert entries["hello.txt"].size == 5
+    assert entries["hello.txt"].path == "/hello.txt"
+    assert len(entries["hello.txt"].modified) == 19
+    assert len(entries["hello.txt"].permissions) == 9
+    assert entries["zażółć.txt"].size == 5
+    assert [entry.name for entry in nested] == ["nested.txt"]
+
+
+def test_first_login_saves_the_host_key_with_owner_only_permissions(
+    provider_module, sftp_server
+):
+    known_hosts = _known_hosts(sftp_server)
+    assert not known_hosts.exists()
+
+    filesystem = provider_module.SftpFileSystem(_profile(sftp_server), "pass")
+    try:
+        filesystem.listdir("/")
+    finally:
+        filesystem.close()
+
+    content = known_hosts.read_text(encoding="utf-8")
+    assert f"[{sftp_server['host']}]:{sftp_server['port']}" in content
+    assert stat.S_IMODE(known_hosts.stat().st_mode) == 0o600
+
+
+def test_wrong_password_is_an_authentication_error_and_stores_no_host_key(
+    provider_module, sftp_server
+):
+    filesystem = provider_module.SftpFileSystem(_profile(sftp_server), "wrong")
+    with pytest.raises(RemoteAuthenticationError):
+        filesystem.listdir("/")
+    filesystem.close()
+
+    assert not _known_hosts(sftp_server).exists()
+
+
+def test_changed_host_key_is_rejected_without_overwriting_known_hosts(
+    provider_module, sftp_server, other_host_key
+):
+    filesystem = provider_module.SftpFileSystem(_profile(sftp_server), "pass")
+    try:
+        filesystem.listdir("/")
+    finally:
+        filesystem.close()
+
+    known_hosts = _known_hosts(sftp_server)
+    expected = (
+        f"[{sftp_server['host']}]:{sftp_server['port']} "
+        f"{other_host_key.get_name()} {other_host_key.get_base64()}\n"
+    )
+    known_hosts.write_text(expected, encoding="utf-8")
+    attempts_before = sftp_server["server"].auth_attempts
+
+    filesystem = provider_module.SftpFileSystem(_profile(sftp_server), "pass")
+    with pytest.raises(RemoteAuthenticationError):
+        filesystem.listdir("/")
+    filesystem.close()
+
+    assert known_hosts.read_text(encoding="utf-8") == expected
+    assert sftp_server["server"].auth_attempts == attempts_before
+
+
+def test_download_writes_the_file_and_reports_each_chunk(
+    provider_module, sftp_server, tmp_path
+):
+    target_dir = tmp_path / "downloads"
+    target_dir.mkdir()
+    target = target_dir / "hello.txt"
+
+    filesystem = provider_module.SftpFileSystem(_profile(sftp_server), "pass")
+    chunks = []
+    try:
+        written = filesystem.download_file(
+            "/hello.txt", str(target), progress=chunks.append
+        )
+    finally:
+        filesystem.close()
+
+    assert target.read_text(encoding="utf-8") == "hello"
+    assert written == 5
+    assert sum(chunks) == 5
+
+
+def test_upload_writes_the_file_and_reports_each_chunk(
+    provider_module, sftp_server, tmp_path
+):
+    source = tmp_path / "report.txt"
+    source.write_text("uploaded", encoding="utf-8")
+
+    filesystem = provider_module.SftpFileSystem(_profile(sftp_server), "pass")
+    chunks = []
+    try:
+        written = filesystem.upload_file(
+            str(source), "/report.txt", progress=chunks.append
+        )
+    finally:
+        filesystem.close()
+
+    assert written == 8
+    assert sum(chunks) == 8
+    assert (sftp_server["root"] / "report.txt").read_text(
+        encoding="utf-8"
+    ) == "uploaded"
+
+
+def test_mkdir_rename_and_remove_change_the_server(
+    provider_module, sftp_server
+):
+    root = sftp_server["root"]
+    filesystem = provider_module.SftpFileSystem(_profile(sftp_server), "pass")
+    try:
+        filesystem.mkdir("/created")
+        assert (root / "created").is_dir()
+
+        filesystem.rename("/created", "/renamed")
+        assert not (root / "created").exists()
+        assert (root / "renamed").is_dir()
+
+        filesystem.rename("/hello.txt", "/renamed/hello.txt")
+        assert (root / "renamed" / "hello.txt").read_text(
+            encoding="utf-8"
+        ) == "hello"
+
+        filesystem.remove("/renamed/hello.txt")
+        filesystem.remove("/renamed", is_dir=True)
+    finally:
+        filesystem.close()
+
+    assert not (root / "renamed").exists()
+
+
+def test_cancelling_a_download_drops_the_connection(
+    provider_module, sftp_server, tmp_path
+):
+    target = tmp_path / "hello.txt"
+
+    def checkpoint():
+        raise RemoteTransferCancelled("cancelled")
+
+    filesystem = provider_module.SftpFileSystem(_profile(sftp_server), "pass")
+    try:
+        with pytest.raises(RemoteTransferCancelled):
+            filesystem.download_file(
+                "/hello.txt", str(target), checkpoint=checkpoint
+            )
+
+        assert filesystem._sftp is None
+        assert filesystem._ssh is None
+    finally:
+        filesystem.close()
+
+
+def test_cancelling_an_upload_drops_the_connection(
+    provider_module, sftp_server, tmp_path
+):
+    source = tmp_path / "large.txt"
+    source.write_bytes(b"x" * 20000)
+
+    def checkpoint():
+        raise RemoteTransferCancelled("cancelled")
+
+    filesystem = provider_module.SftpFileSystem(_profile(sftp_server), "pass")
+    try:
+        with pytest.raises(RemoteTransferCancelled):
+            filesystem.upload_file(
+                str(source), "/large.txt", checkpoint=checkpoint
+            )
+
+        assert filesystem._sftp is None
+        assert filesystem._ssh is None
+    finally:
+        filesystem.close()
+
+
+def test_failed_mutation_reconnects_for_the_next_operation(
+    provider_module, sftp_server
+):
+    filesystem = provider_module.SftpFileSystem(_profile(sftp_server), "pass")
+    try:
+        with pytest.raises(RemoteFileSystemError):
+            filesystem.remove("/missing.txt")
+
+        assert filesystem._sftp is None
+        assert filesystem._ssh is None
+        assert {entry.name for entry in filesystem.listdir("/")} >= {"hello.txt"}
+    finally:
+        filesystem.close()
+
+
+def test_listing_skips_unsafe_names(provider_module):
+    class Attribute:
+        def __init__(self, filename):
+            self.filename = filename
+            self.st_mode = stat.S_IFREG | 0o644
+            self.st_size = 5
+            self.st_mtime = 0
+
+    class FakeSftp:
+        def listdir_attr(self, path):
+            return [
+                Attribute("../escape.txt"),
+                Attribute("sub/escape.txt"),
+                Attribute("."),
+                Attribute(".."),
+                Attribute("safe.txt"),
+            ]
+
+    filesystem = provider_module.SftpFileSystem(
+        {"protocol": "sftp", "host": "example.com", "port": 22, "username": ""}
+    )
+    filesystem._sftp = FakeSftp()
+    try:
+        names = [entry.name for entry in filesystem.listdir("/pub")]
+    finally:
+        filesystem.close()
+
+    assert names == ["safe.txt"]
+
+
+def test_broken_listing_drops_both_resources(provider_module):
+    class BrokenSftp:
+        def __init__(self):
+            self.closed = False
+
+        def listdir_attr(self, path):
+            raise OSError("connection reset")
+
+        def close(self):
+            self.closed = True
+
+    class FakeSsh:
+        def __init__(self):
+            self.closed = False
+
+        def close(self):
+            self.closed = True
+
+    filesystem = provider_module.SftpFileSystem(
+        {"protocol": "sftp", "host": "example.com", "port": 22, "username": ""}
+    )
+    sftp = BrokenSftp()
+    ssh = FakeSsh()
+    filesystem._sftp = sftp
+    filesystem._ssh = ssh
+
+    with pytest.raises(RemoteFileSystemError):
+        filesystem.listdir("/")
+
+    assert filesystem._sftp is None
+    assert filesystem._ssh is None
+    assert sftp.closed is True
+    assert ssh.closed is True
+
+
+def test_a_listing_waits_for_a_running_mutation(provider_module):
+    filesystem = provider_module.SftpFileSystem(
+        {"protocol": "sftp", "host": "example.com", "port": 22, "username": ""}
+    )
+    started = threading.Event()
+    release = threading.Event()
+
+    class FakeSftp:
+        def mkdir(self, path):
+            started.set()
+            assert release.wait(2)
+
+    filesystem._sftp = FakeSftp()
+    operation = threading.Thread(target=filesystem.mkdir, args=("/anything",))
+    operation.start()
+    try:
+        assert started.wait(2)
+
+        acquired = []
+
+        def probe():
+            got = filesystem._lock.acquire(timeout=0.1)
+            acquired.append(got)
+            if got:
+                filesystem._lock.release()
+
+        waiter = threading.Thread(target=probe)
+        waiter.start()
+        waiter.join(timeout=2)
+
+        assert acquired == [False]
+    finally:
+        release.set()
+        operation.join(timeout=2)
+
+    assert operation.is_alive() is False

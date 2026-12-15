@@ -1118,7 +1118,7 @@
     "ApplicationLogicHandler.Remote Connection": "Połączenie zdalne",
     "ApplicationLogicHandler.This operation is not supported for remote files yet.": "Ta operacja nie jest jeszcze obsługiwana dla plików zdalnych.",
     "MenuPanel.Remote Connection...": "Połączenie zdalne...",
-    "PluginName.FTP/FTPS Client": "Klient FTP/FTPS",
+    "PluginName.FTP/SFTP Client": "Klient FTP/SFTP",
     "RemotePaths.Remote location has no connection profile.": "Lokalizacja zdalna nie ma profilu połączenia.",
     "RemotePaths.Remote location has an invalid connection profile.": "Lokalizacja zdalna ma nieprawidłowy profil połączenia.",
     "RemotePaths.Unsupported remote scheme: {scheme}": "Nieobsługiwany schemat zdalny: {scheme}",

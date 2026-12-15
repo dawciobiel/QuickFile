@@ -47,6 +47,34 @@ def test_dialog_offers_only_the_loaded_protocols(qtbot):
     assert dialog.port_spin.value() == 21
 
 
+def test_dialog_offers_sftp_and_switches_to_its_default_port(qtbot):
+    settings = FakeSettingsManager()
+    store = RemoteProfileStore(settings)
+    dialog = RemoteConnectionDialog(
+        None,
+        store,
+        available_schemes=["ftp", "ftps", "sftp"],
+    )
+    qtbot.addWidget(dialog)
+
+    protocols = [
+        dialog.protocol_combo.itemData(index)
+        for index in range(dialog.protocol_combo.count())
+    ]
+    assert protocols == ["ftp", "ftps", "sftp"]
+
+    dialog.protocol_combo.setCurrentIndex(dialog.protocol_combo.findData("sftp"))
+    assert dialog.port_spin.value() == 22
+
+    dialog.name_edit.setText("Secure")
+    dialog.host_edit.setText("sftp.example.com")
+    dialog.username_edit.setText("alice")
+    dialog._validate_and_accept()
+    profile, _password = dialog.get_connection()
+    assert profile.protocol == "sftp"
+    assert profile.port == 22
+
+
 def test_dialog_returns_a_profile_and_the_password_but_saves_no_secret(qtbot):
     dialog, settings, _store = make_dialog(qtbot)
     dialog.name_edit.setText("Work")

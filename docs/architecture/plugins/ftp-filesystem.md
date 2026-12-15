@@ -1,21 +1,20 @@
-# FTP/FTPS Client
+# FTP/SFTP Client
 
 ## Cel
 
 Wbudowana wtyczka `org.quickfile.ftp_filesystem` pozwala przeglądać katalogi
-oraz pobierać i wysyłać pliki na serwerze FTP i FTPS w istniejących panelach
-QuickFile — bez osobnego okna przeglądarki zdalnej. Docelowo ten sam mechanizm
-obsłuży SFTP.
+oraz pobierać i wysyłać pliki na serwerach FTP, FTPS i SFTP w istniejących
+panelach QuickFile — bez osobnego okna przeglądarki zdalnej.
 
-Ten etap obsługuje **przeglądanie, pobieranie, wysyłanie, przenoszenie oraz
-podstawowe operacje zdalne**. Zdalny panel wyświetla katalogi i pliki, a
-F5/kopiowanie wykrywa kierunek: z panelu zdalnego do lokalnego (pobieranie)
-albo z lokalnego do zdalnego (wysyłanie). F6/przenoszenie korzysta z tej samej
-ścieżki i usuwa źródło dopiero po skopiowaniu wszystkich plików. Na zdalnym
-panelu działają też tworzenie katalogu, zmiana nazwy i trwałe usuwanie z
-potwierdzeniem. Hasła można opcjonalnie zapisywać w zaszyfrowanym magazynie
-z hasłem głównym. SFTP i otwieranie zdalnych plików są kolejnymi etapami
-opisanymi w TODO.
+Wtyczka obsługuje **przeglądanie, pobieranie, wysyłanie, przenoszenie oraz
+podstawowe operacje zdalne** dla wszystkich trzech protokołów. Zdalny panel
+wyświetla katalogi i pliki, a F5/kopiowanie wykrywa kierunek: z panelu
+zdalnego do lokalnego (pobieranie) albo z lokalnego do zdalnego (wysyłanie).
+F6/przenoszenie korzysta z tej samej ścieżki i usuwa źródło dopiero po
+skopiowaniu wszystkich plików. Na zdalnym panelu działają też tworzenie
+katalogu, zmiana nazwy i trwałe usuwanie z potwierdzeniem. Hasła można
+opcjonalnie zapisywać w zaszyfrowanym magazynie z hasłem głównym. Otwieranie
+zdalnych plików jest kolejnym etapem opisanym w TODO.
 
 ## Adres zdalny
 
@@ -25,7 +24,7 @@ Lokalizacja zdalna ma postać:
 <scheme>://<profil>/<ścieżka>
 ```
 
-* `<scheme>` — `ftp`, `ftps`; w przyszłości `sftp`,
+* `<scheme>` — `ftp`, `ftps` lub `sftp`,
 * `<profil>` — nazwa profilu z `settings.json`, nie adres serwera,
 * `<ścieżka>` — absolutna ścieżka POSIX na serwerze, zawsze zaczynająca się od
   `/`.
@@ -49,7 +48,7 @@ Profil zawiera:
 | `protocol` | `ftp`, `ftps` lub `sftp` |
 | `host` | nazwa lub adres serwera |
 | `port` | port; domyślnie 21 dla FTP/FTPS i 22 dla SFTP |
-| `username` | nazwa użytkownika; pusta oznacza logowanie anonimowe |
+| `username` | nazwa użytkownika; dla FTP pusta oznacza logowanie anonimowe, dla SFTP pusta używa nazwy zalogowanego użytkownika systemu |
 | `start_path` | katalog otwierany po połączeniu |
 
 Profile są zapisywane w `settings.json` pod kluczem `remote_profiles`
@@ -125,7 +124,7 @@ Keychain, Linux Secret Service) pozostaje osobnym, przyszłym etapem.
 ## Kontrakt wtyczki
 
 * `type`: `remote_filesystem`
-* `schemes`: `["ftp", "ftps"]`
+* `schemes`: `["ftp", "ftps", "sftp"]`
 * `sandboxed`: `false` — wtyczka działa w procesie hosta, bo zwraca żywy obiekt
   połączenia, a nie zadanie IPC
 
@@ -163,7 +162,7 @@ Kontrakt połączenia (`app/plugin_system/api.py`):
 
 ## Zachowanie providera FTP/FTPS
 
-`plugins/org.quickfile/ftp_filesystem/1.2.0/ftp_provider.py` używa `ftplib` ze
+`plugins/org.quickfile/ftp_filesystem/1.3.0/ftp_provider.py` używa `ftplib` ze
 standardowej biblioteki Pythona.
 
 * FTP: `ftplib.FTP`, FTPS: `ftplib.FTP_TLS` z `prot_p()` po zalogowaniu.
@@ -192,6 +191,43 @@ standardowej biblioteki Pythona.
   `RETR`/`STOR` na kanale sterującym może pozostać nieodebrana odpowiedź.
   Następna operacja łączy się ponownie i używa hasła trzymanego w pamięci.
 
+## Zachowanie providera SFTP
+
+`plugins/org.quickfile/ftp_filesystem/1.3.0/sftp_provider.py` używa `paramiko`
+do połączenia SSH i sesji SFTP. `FtpFileSystemPlugin.create_filesystem()`
+wybiera ten provider, gdy profil ma protokół `sftp`; dla `ftp` i `ftps`
+pozostaje `FtpFileSystem`.
+
+* Połączenie jest nawiązywane leniwie przy pierwszym `listdir()`, z limitem
+  czasu 20 s (`timeout`, `banner_timeout` i `auth_timeout`). Provider używa
+  wyłącznie hasła z profilu/sesji: `look_for_keys=False` i
+  `allow_agent=False` wyłączają klucze z `~/.ssh` oraz agenta SSH.
+* **Weryfikacja klucza hosta (TOFU).** Klucze są sprawdzane wobec systemowego
+  `~/.ssh/known_hosts` (tylko do odczytu) oraz wobec pliku
+  `~/.config/QuickFile/known_hosts`. Nieznany klucz hosta jest zaufany przy
+  pierwszym użyciu dopiero po udanym uwierzytelnieniu i zapisany atomowo w
+  pliku QuickFile z uprawnieniami `0600` (katalog `0700`, gdy trzeba go
+  utworzyć). Zmieniony klucz jest odrzucany jako `RemoteAuthenticationError`
+  jeszcze przed wysłaniem hasła, a plik `known_hosts` nie jest nadpisywany.
+  Nieudane logowanie nie zapisuje nowego klucza. Nie ma jeszcze okna
+  potwierdzania klucza ani zarządzania `known_hosts` w UI — aby zaufać nowemu
+  kluczowi po jego zmianie, trzeba usunąć odpowiedni wpis z pliku.
+* `listdir()` korzysta z `listdir_attr()`: zwraca rozmiar, katalogi z bitów
+  `st_mode`, czas modyfikacji w formacie `YYYY-MM-DD HH:MM:SS` oraz
+  symboliczne uprawnienia (9 znaków). Nazwy `.`/`..` oraz zawierające `/` lub
+  `\` są pomijane, tak jak w providerze FTP.
+* Pobieranie i wysyłanie strumieniują pliki fragmentami po 32 KiB, wywołując
+  `checkpoint()` przed każdym fragmentem oraz `progress(len(chunk))` po jego
+  zapisaniu lub wysłaniu. Anulowanie (`RemoteTransferCancelled`) albo błąd
+  operacji zamyka sesję SFTP i połączenie SSH, więc następna operacja łączy
+  się ponownie i używa hasła z pamięci.
+* `mkdir()`, `remove()` (`remove` dla pliku, `rmdir` dla katalogu) i
+  `rename()` są mapowane odpowiednio na `mkdir`, `remove`/`rmdir` oraz
+  `rename` w SFTP. Korzystają z nich menedżer transferów i menedżer operacji
+  zdalnych.
+* `listdir`, transfery i mutacje współdzielą tę samą blokadę `RLock` co
+  provider FTP, więc odświeżenie panelu nie przerywa transferu.
+
 ## Transfery między panelami
 
 `DialogHandler.copy_selected_item()` i `move_selected_item()` rozpoznają
@@ -219,13 +255,15 @@ Menedżer transferu (`app/remote/transfer.py`) działa w wątku puli zadań:
 
 1. Planuje całe drzewo przed zapisem: wykrywa kolizje, respektuje
    `overwrite` i tworzy listę plików oraz brakujących katalogów.
-2. Tworzy katalogi lokalne przez `os.makedirs` albo zdalne przez `MKD`.
+2. Tworzy katalogi lokalne przez `os.makedirs` albo zdalne przez `MKD`
+   (SFTP `mkdir`).
 3. Pobiera plik do `.nazwa.qfpart-<uuid>` w katalogu docelowym i podmienia go
    przez `os.replace`, więc przerwany transfer nie zostawia częściowego pliku
    pod docelową nazwą.
 4. Wysyła plik pod zdalną nazwę `.qfpart-<uuid>`, usuwa stary plik docelowy
-   (gdy nadpisanie jest włączone) i wykonuje `RNFR`/`RNTO`. Katalogi zdalne są
-   zakładane przed plikami, a nieudany transfer usuwa plik tymczasowy.
+   (gdy nadpisanie jest włączone) i wykonuje `RNFR`/`RNTO` (SFTP `rename`).
+   Katalogi zdalne są zakładane przed plikami, a nieudany transfer usuwa plik
+   tymczasowy.
 5. Raportuje postęp jako `(bieżący, ogólny, prędkość)`; `Task` i pasek
    dwupanelowy obsługują ten format. Po zakończeniu oba panele są odświeżane.
 
@@ -241,8 +279,8 @@ F6/menu Przenieś używa tej samej ścieżki co kopiowanie, ale zadanie dostaje
 po jego sukcesie:
 
 * Usuwane są wyłącznie pliki faktycznie skopiowane. Plik pominięty przy
-  kolizji zostaje na miejscu, a jego katalog nie znika, bo `RMD`/`rmdir` nie
-  usuwa niepustego katalogu.
+  kolizji zostaje na miejscu, a jego katalog nie znika, bo `RMD`/`rmdir`
+  (SFTP `rmdir`) nie usuwa niepustego katalogu.
 * Katalogi źródłowe są próbowane od najgłębszych. Błąd usunięcia katalogu jest
   logowany, bo zwykle oznacza pominięty plik; błąd usunięcia pliku kończy
   zadanie komunikatem, choć kopie już istnieją.
@@ -259,13 +297,14 @@ skrótów co dla plików lokalnych. `DialogHandler` rozpoznaje ścieżkę zdaln�
 zamiast `FileManager` kolejkuje zadanie `TaskType.REMOTE_OPERATION`; lokalna
 ścieżka nadal trafia do dotychczasowego kodu.
 
-* **Nowy katalog** — `MKD` w bieżącym katalogu panelu; nazwa nie może być
-  pusta, nie może zawierać `/` ani `\`.
-* **Zmień nazwę** — `RNFR`/`RNTO` w tym samym katalogu i na tym samym
-  połączeniu; nazwa docelowa nie może już istnieć.
+* **Nowy katalog** — `MKD` (SFTP `mkdir`) w bieżącym katalogu panelu; nazwa
+  nie może być pusta, nie może zawierać `/` ani `\`.
+* **Zmień nazwę** — `RNFR`/`RNTO` (SFTP `rename`) w tym samym katalogu i na
+  tym samym połączeniu; nazwa docelowa nie może już istnieć.
 * **Usuń** — okno potwierdzenia informuje, że operacja jest trwała, a katalogi
   są usuwane wraz z zawartością. `RemoteOperationManager` najpierw przechodzi
-  drzewo, potem usuwa pliki i na końcu katalogi (`DELE`, następnie `RMD`).
+  drzewo, potem usuwa pliki i na końcu katalogi (`DELE`/`RMD` dla FTP,
+  SFTP `remove`/`rmdir`).
   Anulowanie jest sprawdzane przed każdym elementem; częściowo wykonane
   usuwanie zostaje na serwerze i widać je po odświeżeniu.
 
@@ -319,7 +358,12 @@ a mieszane zaznaczenie lokalno-zdalne jest odrzucane z komunikatem.
 * Brak przenoszenia między dwiema lokalizacjami zdalnymi (wymaga kopiowania i
   usunięcia źródła po obu stronach).
 * Brak wznawiania przerwanego transferu i przenoszenia znaczników czasu.
-* Brak SFTP (schemat jest zarezerwowany, ale nie ma providera).
+* SFTP obsługuje wyłącznie uwierzytelnianie hasłem (bez kluczy SSH i agenta)
+  oraz ma politykę zaufania nowego klucza hosta przy pierwszym użyciu (TOFU)
+  zapisywanego w `~/.config/QuickFile/known_hosts`; brak okna potwierdzania
+  klucza i zarządzania wpisami w UI.
+* Brak wsparcia dla dowiązań symbolicznych w liście SFTP poza tym, co wynika
+  z bitów `st_mode` zwróconych przez serwer.
 * Magazyn haseł nie blokuje się automatycznie po bezczynności i nie ma
   integracji z systemowym keychainem (Windows Credential Manager, macOS
   Keychain, Linux Secret Service).
@@ -328,6 +372,11 @@ a mieszane zaznaczenie lokalno-zdalne jest odrzucane z komunikatem.
 
 ## Testy
 
+* `tests/unit/test_sftp_provider.py` — w procesie testowym działa prawdziwy
+  serwer SSH/SFTP z Paramiko: logowanie hasłem, zapis i ochrona klucza hosta
+  (TOFU), odrzucenie zmienionego klucza bez wysłania hasła, listowanie z
+  metadanymi i UTF-8, pobieranie, wysyłanie, `mkdir`/`rename`/`remove`,
+  anulowanie i ponowne łączenie po błędzie.
 * `tests/unit/test_remote_paths.py` — składnia adresów, normalizacja, brak
   danych uwierzytelniających.
 * `tests/unit/test_remote_profiles.py` — walidacja i zapis profili bez hasła.

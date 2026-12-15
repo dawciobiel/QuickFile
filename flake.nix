@@ -24,6 +24,7 @@
           packaging
           pillow # used by scripts/slice_spritesheet.py
           cryptography # encrypted remote password vault
+          paramiko # SFTP remote file system
 
           # Tests
           pytest
