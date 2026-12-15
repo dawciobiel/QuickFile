@@ -18,6 +18,7 @@ from app.plugin_ids import (
 from app.plugin_system.api import Capability
 from app.remote.paths import build_remote_path, is_remote_path, parse_remote_path
 from app.remote.session import RemoteSessionError
+from app.remote.vault import RemoteVaultError
 from app.settings_manager import SettingsManager
 from app.task_queue_manager import TaskQueueManager, Task, TaskType
 from app.translation_manager import task_queued_message, translation_manager
@@ -196,10 +197,49 @@ class DialogHandler:
             )
             return
 
+        if dialog.remembers_password() and password:
+            self._remember_remote_password(browser, profile, password)
+
         path = build_remote_path(
             profile.protocol, profile.name, profile.start_path
         )
         browser.open_remote_path(path)
+
+    def _remember_remote_password(self, browser, profile, password):
+        """Stores a remote password in the encrypted vault after connecting."""
+        from ui.vault_password_dialog import ask_master_password
+
+        sessions = browser.remote_sessions
+        master_password = None
+        if not sessions.vault_exists():
+            master_password = ask_master_password(
+                self.main_window, creating=True
+            )
+            if master_password is None:
+                return
+        elif not sessions.vault_unlocked():
+            master_password = ask_master_password(
+                self.main_window, creating=False
+            )
+            if master_password is None:
+                return
+        try:
+            sessions.remember_password(
+                profile, password, master_password
+            )
+        except RemoteVaultError as error:
+            QMessageBox.warning(
+                self.main_window,
+                translation_manager.translate("DialogHandler", "Encrypted Vault"),
+                str(error),
+            )
+
+    def lock_saved_passwords(self):
+        """Locks the encrypted vault and forgets the in-memory data key."""
+        browser = getattr(self.main_window, "folder_browser", None)
+        if browser is None:
+            return
+        browser.remote_sessions.lock_vault()
 
     def open_general_settings_dialog(self, checked=False):
         action_logger.log_action("open_settings")

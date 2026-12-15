@@ -100,10 +100,22 @@ class RemoteConnectionDialog(QDialog):
         layout.addLayout(form)
 
         hint = QLabel(
-            translation_manager.translate("RemoteConnectionDialog", "The password is kept in memory for this session only.")
+            translation_manager.translate(
+                "RemoteConnectionDialog",
+                "Without the option below the password is kept in memory for this session only.",
+            )
         )
         hint.setWordWrap(True)
         layout.addWidget(hint)
+
+        self.remember_checkbox = QCheckBox(
+            translation_manager.translate(
+                "RemoteConnectionDialog",
+                "Remember password in the encrypted vault",
+            )
+        )
+        self.remember_checkbox.setChecked(False)
+        layout.addWidget(self.remember_checkbox)
 
         self.save_checkbox = QCheckBox(translation_manager.translate("RemoteConnectionDialog", "Save connection profile"))
         self.save_checkbox.setChecked(True)
@@ -152,6 +164,7 @@ class RemoteConnectionDialog(QDialog):
         self.username_edit.setText(profile.username)
         self.start_path_edit.setText(profile.start_path)
         self.password_edit.clear()
+        self.remember_checkbox.setChecked(False)
         self.save_checkbox.setChecked(True)
 
     def build_profile(self) -> RemoteProfile:
@@ -185,3 +198,7 @@ class RemoteConnectionDialog(QDialog):
     def get_connection(self):
         """Returns ``(profile, password)`` after ``accept()``, else ``None``."""
         return self._result
+
+    def remembers_password(self) -> bool:
+        """Whether the caller should store the password in the encrypted vault."""
+        return self.remember_checkbox.isChecked()

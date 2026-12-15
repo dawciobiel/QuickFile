@@ -13,8 +13,9 @@ F5/kopiowanie wykrywa kierunek: z panelu zdalnego do lokalnego (pobieranie)
 albo z lokalnego do zdalnego (wysyłanie). F6/przenoszenie korzysta z tej samej
 ścieżki i usuwa źródło dopiero po skopiowaniu wszystkich plików. Na zdalnym
 panelu działają też tworzenie katalogu, zmiana nazwy i trwałe usuwanie z
-potwierdzeniem. SFTP oraz trwały magazyn haseł są kolejnymi etapami opisanymi
-w TODO.
+potwierdzeniem. Hasła można opcjonalnie zapisywać w zaszyfrowanym magazynie
+z hasłem głównym. SFTP i otwieranie zdalnych plików są kolejnymi etapami
+opisanymi w TODO.
 
 ## Adres zdalny
 
@@ -52,10 +53,10 @@ Profil zawiera:
 | `start_path` | katalog otwierany po połączeniu |
 
 Profile są zapisywane w `settings.json` pod kluczem `remote_profiles`
-(`RemoteProfileStore`). **Hasło nigdy nie jest zapisywane.** W tym etapie żyje
-ono wyłącznie w pamięci procesu, w obiekcie połączenia. Trwałe,
-zaszyfrowane przechowywanie danych uwierzytelniających jest osobnym zadaniem
-w TODO.
+(`RemoteProfileStore`). **Hasło nigdy nie trafia do `settings.json`.** Domyślnie
+żyje ono wyłącznie w pamięci procesu, w obiekcie połączenia. Użytkownik może
+jednak włączyć per profil zapis w osobnym, zaszyfrowanym magazynie (patrz
+niżej).
 
 Przy starcie aplikacji przywrócone karty zdalne nie pytają od razu o hasło.
 Pokazują wpis `..` i czekają na odświeżenie (F5), które wywołuje pytanie o
@@ -69,9 +70,50 @@ hasło. Zapobiega to blokowaniu startu serią modalnych okien.
 * nazwa, protokół, serwer, port, użytkownik, ścieżka startowa i hasło,
 * lista protokołów pochodzi z załadowanych wtyczek `remote_filesystem`, więc
   nie proponuje protokołu, którego nie ma czym obsłużyć,
-* zapis profilu można wyłączyć; hasło i tak nie jest zapisywane.
+* zapis profilu można wyłączyć; hasło nadal nie trafia do `settings.json`,
+* checkbox `Remember password in the encrypted vault` jest domyślnie
+  wyłączony i włącza zapis hasła dopiero po poprawnym otwarciu sesji.
 
-Po zaakceptowaniu host tworzy sesję i otwiera adres w aktywnym panelu.
+Po zaakceptowaniu host tworzy sesję i — gdy zapis hasła jest włączony —
+zapisuje je w magazynie (tworząc go najpierw, jeśli nie istnieje), a następnie
+otwiera adres w aktywnym panelu.
+
+## Zaszyfrowany magazyn haseł
+
+Magazyn (`RemotePasswordVault` w `app/remote/vault.py`) jest osobnym plikiem
+`~/.config/QuickFile/secrets.vault`, niezależnym od `settings.json`.
+
+* **Szyfrowanie kopertowe.** Losowy 32-bajtowy klucz danych (DEK) szyfruje
+  zawartość magazynu algorytmem AES-256-GCM. DEK jest zawijany przez klucz
+  wyprowadzony z hasła głównego przez `scrypt` (N = 2^15, r = 8, p = 1,
+  sól 16 B, maxmem 64 MiB). Parametry KDF są zapisane w nagłówku, żeby można
+  je było później podnieść bez utraty danych.
+* **Uwierzytelnianie nagłówka.** Wersja, nazwa KDF, parametry `n`/`r`/`p`
+  i sól są przekazywane jako AAD do AES-GCM zarówno przy zawijaniu klucza, jak
+  i przy szyfrowaniu danych. Podmiana któregokolwiek z nich kończy się błędem
+  tagu, podobnie jak podmiana ciphertextu.
+* **Świeże nonce.** Każdy zapis używa nowego 12-bajtowego nonce. Zmiana hasła
+  głównego wymienia tylko sól i zawinięty DEK — dane nie są ponownie
+  szyfrowane.
+* **Zapis atomowy.** Plik powstaje przez plik tymczasowy w tym samym katalogu,
+  `fsync`, `os.replace` i `chmod 0600`. Nieudany zapis sprząta plik tymczasowy.
+* **Brak odzyskiwania.** Nie przechowujemy hasha hasła głównego; jego
+  poprawność wynika z tagu AES-GCM. Zapomniane hasło główne oznacza utratę
+  zapisanych haseł.
+* **Blokada.** Po odblokowaniu DEK i odszyfrowane wpisy żyją tylko w pamięci.
+  `Options → Lock Saved Passwords` zeruje je i blokuje magazyn; dzieje się to
+  również przy zamykaniu wszystkich sesji zdalnych. Kolejne otwarcie profilu z
+  zapisanym hasłem pyta o hasło główne (`VaultPasswordDialog`).
+* **Klucz profilu.** Wpisy są indeksowane jako `<protokół>:<nazwa małymi
+  literami>`, więc hasło jest związane z protokołem i profilem.
+* **Odrzucone hasło.** Jeżeli serwer odrzuci zapisane hasło, widok nadal
+  przechodzi do zwykłego pytania o hasło zamiast w pętli ponawiać zapisane.
+
+Magazyn chroni przed odczytem plików konfiguracji przez inne konto, wyciekiem
+przez backup lub synchronizację dysku oraz kradzieżą nośnika. Nie chroni przed
+malware działającym z uprawnieniami użytkownika, keyloggerem ani administratorem
+systemu. Integracja z systemowym keychainem (Windows Credential Manager, macOS
+Keychain, Linux Secret Service) pozostaje osobnym, przyszłym etapem.
 
 ## Kontrakt wtyczki
 
@@ -271,7 +313,9 @@ a mieszane zaznaczenie lokalno-zdalne jest odrzucane z komunikatem.
   usunięcia źródła po obu stronach).
 * Brak wznawiania przerwanego transferu i przenoszenia znaczników czasu.
 * Brak SFTP (schemat jest zarezerwowany, ale nie ma providera).
-* Hasła tylko w pamięci; brak trwałego magazynu zaszyfrowanego.
+* Magazyn haseł nie ma jeszcze UI do zmiany hasła głównego, czyszczenia ani
+  usuwania pliku (API `change_master_password()`, `clear()`, `destroy()` jest
+  gotowe), ani integracji z systemowym keychainem.
 * Brak otwierania zdalnych plików w edytorze/podglądarce.
 * Brak kosza, uprawnień i metadanych systemowych poza tym, co zwróci serwer.
 
@@ -281,7 +325,12 @@ a mieszane zaznaczenie lokalno-zdalne jest odrzucane z komunikatem.
   danych uwierzytelniających.
 * `tests/unit/test_remote_profiles.py` — walidacja i zapis profili bez hasła.
 * `tests/unit/test_remote_session.py` — współdzielenie sesji, zamykanie po
-  błędzie logowania.
+  błędzie logowania oraz integracja z magazynem haseł.
+* `tests/unit/test_remote_vault.py` — szyfrowanie kopertowe, złe hasło główne,
+  wykrywanie podmiany nagłówka i ciphertextu, świeże nonce, atomowy zapis,
+  uprawnienia `0600`, zmiana hasła głównego, usuwanie i czyszczenie.
+* `tests/unit/test_vault_password_dialog.py` — walidacja nowego hasła głównego
+  i pojedyncze pole przy odblokowywaniu.
 * `tests/unit/test_ftp_filesystem_plugin.py` — prawdziwy serwer FTP z
   `pyftpdlib` na pętli zwrotnej, `MLSD`, fallback `LIST`, UTF-8, złe hasło,
   pobieranie, wysyłanie, `MKD`/`RNFR`/`RMD`, anulowanie i odrzucenie zerwanego
@@ -296,11 +345,12 @@ a mieszane zaznaczenie lokalno-zdalne jest odrzucane z komunikatem.
   i całego drzewa, kolizje nazw, korzeń, anulowanie i utrata sesji przy błędzie
   logowania.
 * `tests/unit/test_remote_view.py` — model, tło, brak pytania o hasło przy
-  przywracaniu karty oraz synchroniczne `ensure_session()` przed transferem.
+  przywracaniu karty, synchroniczne `ensure_session()` przed transferem oraz
+  użycie zapisanego hasła, pytanie o hasło głównego i fallback po odrzuceniu.
 * `tests/unit/test_remote_panel_integration.py` — przełączanie panelu między
   widokiem lokalnym i zdalnym.
 * `tests/unit/test_remote_connection_dialog.py` — profile, porty, brak sekretu
-  w ustawieniach.
+  w ustawieniach i opt-in zapisu hasła w magazynie.
 
 `pyftpdlib` jest zależnością wyłącznie testową: jest w `flake.nix` i
 `requirements-dev.txt`, ale nie w pakiecie aplikacji.

@@ -45,8 +45,10 @@ from app.remote.paths import (
     remote_parent,
 )
 from app.remote.session import RemoteSessionError
+from app.remote.vault import RemoteVaultError, RemoteVaultLocked
 from app.translation_manager import translation_manager
 from plugins.base import AbstractFileSystemModel, AbstractFileView
+from ui.vault_password_dialog import ask_master_password
 from utils.dialogs import show_error_message
 
 
@@ -322,6 +324,7 @@ class RemoteFileView(AbstractFileView):
         self._request_id = 0
         self._pending_signals = {}
         self._needs_authentication = False
+        self._rejected_profiles = set()
 
         self.model = RemoteFileSystemModel(self)
         self.model.insert_selected_items = set()
@@ -401,7 +404,32 @@ class RemoteFileView(AbstractFileView):
             )
         )
 
+    def _stored_password(self, profile):
+        key = (profile.protocol, profile.name.casefold())
+        if key in self._rejected_profiles:
+            return None
+        try:
+            stored = self.session_manager.saved_password(profile)
+        except RemoteVaultLocked:
+            master_password = ask_master_password(self, creating=False)
+            if master_password is None:
+                return None
+            try:
+                stored = self.session_manager.saved_password(
+                    profile, master_password
+                )
+            except RemoteVaultError as error:
+                self._report_error(str(error))
+                return None
+        except RemoteVaultError as error:
+            self._report_error(str(error))
+            return None
+        return stored
+
     def _ask_password(self, profile):
+        stored = self._stored_password(profile)
+        if stored is not None:
+            return stored
         password, accepted = QInputDialog.getText(
             self,
             translation_manager.translate("RemoteFileView", "Remote Connection"),
@@ -448,6 +476,9 @@ class RemoteFileView(AbstractFileView):
             return False
 
         self._needs_authentication = False
+        self._rejected_profiles.discard(
+            (profile.protocol, profile.name.casefold())
+        )
         return True
 
     def _on_listing_completed(self, request_id, path, entries):
@@ -456,6 +487,9 @@ class RemoteFileView(AbstractFileView):
             return
         parsed = parse_remote_path(path)
         if parsed is not None:
+            self._rejected_profiles.discard(
+                (parsed.scheme, parsed.profile.casefold())
+            )
             for entry in entries:
                 if not is_remote_path(entry.path):
                     entry.path = build_remote_path(
@@ -470,6 +504,11 @@ class RemoteFileView(AbstractFileView):
             return
         if authentication:
             self._needs_authentication = True
+            parsed = parse_remote_path(path)
+            if parsed is not None:
+                self._rejected_profiles.add(
+                    (parsed.scheme, parsed.profile.casefold())
+                )
         self.load_failed.emit(path, message)
         self._report_error(
             translation_manager.translate("RemoteFileView", "Could not list the remote directory: {error}").format(

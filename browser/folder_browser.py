@@ -15,6 +15,7 @@ from app.remote.operations import RemoteOperationManager
 from app.remote.paths import build_remote_path, is_remote_path, parse_remote_path
 from app.remote.profiles import RemoteProfileStore
 from app.remote.session import RemoteSessionManager
+from app.remote.vault import RemotePasswordVault
 from app.remote.transfer import RemoteTransferManager
 from app.enums import TaskStatus, TaskType
 from app.settings_manager import SettingsManager
@@ -578,8 +579,9 @@ class FolderBrowser(QWidget):
         self.notification_manager = notification_manager
         self.keyboard_event_manager = keyboard_event_manager
         self.remote_profiles = RemoteProfileStore(settings_manager)
+        self.remote_vault = RemotePasswordVault()
         self.remote_sessions = RemoteSessionManager(
-            plugin_manager, self.remote_profiles
+            plugin_manager, self.remote_profiles, self.remote_vault
         )
         self.remote_transfers = RemoteTransferManager(self.remote_sessions)
         self.remote_operations = RemoteOperationManager(self.remote_sessions)
