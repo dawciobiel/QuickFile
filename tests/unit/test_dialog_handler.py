@@ -581,3 +581,47 @@ def test_manage_saved_passwords_opens_the_management_dialog(dialog_handler, mock
         dialog_handler.main_window, browser.remote_sessions
     )
     dialog_class.return_value.exec.assert_called_once_with()
+
+
+def test_viewing_a_remote_file_uses_the_document_manager(dialog_handler, mocker):
+    dialog_handler.ui_state_provider.get_current_selected_path.return_value = (
+        "ftp://Work/pub/readme.txt"
+    )
+    manager = mocker.patch.object(
+        dialog_handler, "_get_remote_document_manager"
+    )
+
+    dialog_handler.show_file_viewer_dialog()
+
+    manager.return_value.open.assert_called_once_with(
+        "ftp://Work/pub/readme.txt", edit=False
+    )
+
+
+def test_editing_a_remote_file_uses_the_document_manager(dialog_handler, mocker):
+    dialog_handler.ui_state_provider.get_current_selected_path.return_value = (
+        "ftp://Work/pub/readme.txt"
+    )
+    manager = mocker.patch.object(
+        dialog_handler, "_get_remote_document_manager"
+    )
+
+    dialog_handler.show_file_editor_dialog()
+
+    manager.return_value.open.assert_called_once_with(
+        "ftp://Work/pub/readme.txt", edit=True
+    )
+
+
+def test_remote_document_errors_are_reported_to_the_user(dialog_handler, mocker):
+    from app.remote.documents import RemoteDocumentError
+
+    manager = mocker.patch.object(
+        dialog_handler, "_get_remote_document_manager"
+    )
+    manager.return_value.open.side_effect = RemoteDocumentError("boom")
+    warning = mocker.patch("app.dialog_handler.QMessageBox.warning")
+
+    dialog_handler.open_remote_file("ftp://Work/pub/readme.txt")
+
+    warning.assert_called_once()

@@ -152,7 +152,14 @@ class ApplicationLogicHandler(QObject):
     @handle_error
     def open_file_with_system_default(self, file_path):
         """Open a file with the program associated with its type in the OS."""
-        if not file_path or not os.path.exists(file_path):
+        if not file_path:
+            return
+        if is_remote_path(file_path):
+            # A remote URL cannot be handed to the operating system. The
+            # internal viewer gets a downloaded copy instead.
+            self.dialog_handler.open_remote_file(file_path, edit=False)
+            return
+        if not os.path.exists(file_path):
             return
 
         if os.path.isdir(file_path):
@@ -168,7 +175,14 @@ class ApplicationLogicHandler(QObject):
         """
         Opens a file based on file associations.
         """
-        if not file_path or not os.path.exists(file_path):
+        if not file_path:
+            return
+        if is_remote_path(file_path):
+            # Local associations may point at a system command, so remote
+            # files always use the internal viewer.
+            self.dialog_handler.open_remote_file(file_path, edit=False)
+            return
+        if not os.path.exists(file_path):
             return
 
         if os.path.isdir(file_path):
@@ -507,10 +521,15 @@ class ApplicationLogicHandler(QObject):
 
     @handle_error
     def _handle_f3_key(self, checked=False):
+        selected_path = self.ui_state_provider.get_current_selected_path()
+        if not selected_path:
+            return
+        if is_remote_path(selected_path):
+            self.dialog_handler.show_file_viewer_dialog()
+            return
         if self._remote_action_blocked(include_active_path=False):
             return
-        selected_path = self.ui_state_provider.get_current_selected_path()
-        if not selected_path or not os.path.isfile(selected_path):
+        if not os.path.isfile(selected_path):
             return  # Silently ignore if not a file
 
         use_internal = self.settings_handler.settings_manager.get_setting("use_internal_viewer", True)
@@ -522,10 +541,15 @@ class ApplicationLogicHandler(QObject):
 
     @handle_error
     def _handle_f4_key(self, checked=False):
+        selected_path = self.ui_state_provider.get_current_selected_path()
+        if not selected_path:
+            return
+        if is_remote_path(selected_path):
+            self.dialog_handler.show_file_editor_dialog()
+            return
         if self._remote_action_blocked(include_active_path=False):
             return
-        selected_path = self.ui_state_provider.get_current_selected_path()
-        if not selected_path or not os.path.isfile(selected_path):
+        if not os.path.isfile(selected_path):
             return  # Silently ignore if not a file
 
         use_internal = self.settings_handler.settings_manager.get_setting("use_internal_editor", True)

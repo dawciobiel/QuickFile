@@ -16,6 +16,7 @@ from app.plugin_ids import (
     SEARCH_PLUGIN_ID,
 )
 from app.plugin_system.api import Capability
+from app.remote.documents import RemoteDocumentError, RemoteDocumentManager
 from app.remote.paths import build_remote_path, is_remote_path, parse_remote_path
 from app.remote.session import RemoteSessionError
 from app.remote.vault import RemoteVaultError
@@ -61,9 +62,85 @@ class DialogHandler:
         self.background_task_manager = background_task_manager
         self.task_queue_manager = task_queue_manager
         self.theme_manager = theme_manager
+        self._remote_document_manager = None
 
     def _show_task_queued(self, task_type):
         self.main_window.statusBar().showMessage(task_queued_message(task_type))
+
+    def _get_remote_document_manager(self):
+        """Creates the manager that opens remote files through local plugins."""
+        if self._remote_document_manager is not None:
+            return self._remote_document_manager
+
+        folder_browser = getattr(self.main_window, "folder_browser", None)
+        sessions = getattr(folder_browser, "remote_sessions", None)
+        if sessions is None:
+            raise RemoteDocumentError(
+                translation_manager.translate(
+                    "DialogHandler", "Remote connections are not available."
+                )
+            )
+
+        def ensure_session(parsed):
+            getter = getattr(
+                self.ui_state_provider, "get_active_panel_view", None
+            )
+            view = getter() if callable(getter) else None
+            if view is not None and callable(
+                getattr(view, "ensure_session", None)
+            ):
+                return view.ensure_session()
+            return sessions.has_session(parsed.scheme, parsed.profile)
+
+        plugin_manager = None
+        if self.task_queue_manager is not None:
+            plugin_manager = getattr(
+                self.task_queue_manager, "plugin_manager", None
+            )
+
+        self._remote_document_manager = RemoteDocumentManager(
+            sessions,
+            plugin_manager,
+            theme_manager=self.theme_manager,
+            parent=self.main_window,
+            ensure_session=ensure_session,
+            status_callback=self._show_remote_document_status,
+            error_callback=self._show_remote_document_error,
+        )
+        return self._remote_document_manager
+
+    def _show_remote_document_status(self, message):
+        status_bar = getattr(self.main_window, "statusBar", None)
+        if callable(status_bar):
+            status_bar().showMessage(message)
+
+    def _show_remote_document_error(self, message):
+        QMessageBox.warning(
+            self.main_window,
+            translation_manager.translate("DialogHandler", "Remote File"),
+            message,
+        )
+
+    def open_remote_file(self, remote_url, edit=False):
+        """Opens a remote file in the local viewer or editor."""
+        action_logger.log_action(
+            "edit_remote_file" if edit else "view_remote_file",
+            path=remote_url,
+        )
+        try:
+            manager = self._get_remote_document_manager()
+            manager.open(remote_url, edit=edit)
+        except RemoteDocumentError as error:
+            QMessageBox.warning(
+                self.main_window,
+                translation_manager.translate("DialogHandler", "Remote File"),
+                str(error),
+            )
+
+    def shutdown_remote_documents(self):
+        if self._remote_document_manager is not None:
+            self._remote_document_manager.flush_pending_uploads()
+            self._remote_document_manager.close_all()
 
     def show_about_dialog(self, checked=False):
         action_logger.log_action("show_about")
@@ -83,6 +160,9 @@ class DialogHandler:
 
     def show_file_viewer_dialog(self, checked=False):
         selected_path = self.ui_state_provider.get_current_selected_path()
+        if is_remote_path(selected_path):
+            self.open_remote_file(selected_path, edit=False)
+            return
         if not selected_path or not os.path.isfile(selected_path):
             raise ValueError(translation_manager.translate("MenuPanel", "No file selected or selected item is a directory."))
 
@@ -130,6 +210,9 @@ class DialogHandler:
 
     def show_file_editor_dialog(self, checked=False):
         selected_path = self.ui_state_provider.get_current_selected_path()
+        if is_remote_path(selected_path):
+            self.open_remote_file(selected_path, edit=True)
+            return
         if not selected_path or not os.path.isfile(selected_path):
             raise ValueError(translation_manager.translate("MenuPanel", "No file selected or selected item is a directory."))
 

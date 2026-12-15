@@ -542,6 +542,10 @@ class RemoteFileView(AbstractFileView):
     def on_item_double_clicked(self, index):
         if self.model.isDir(index):
             self.set_path(self.model.filePath(index))
+            return
+        path = self.model.filePath(index)
+        if path:
+            self.file_open_requested.emit(path)
 
     def refresh(self):
         parsed = parse_remote_path(self._current_path)
@@ -600,11 +604,14 @@ class RemoteFileView(AbstractFileView):
 
         if event.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter):
             index = self.view.currentIndex()
-            if index.isValid() and self.model.isDir(index):
+            if not index.isValid():
+                return True
+            if self.model.isDir(index):
                 self.set_path(self.model.filePath(index))
                 return True
-            # Opening a remote file with a local application is a later
-            # phase; doing nothing is safer than handing a URL to the OS.
+            path = self.model.filePath(index)
+            if path:
+                self.file_open_requested.emit(path)
             return True
 
         return False

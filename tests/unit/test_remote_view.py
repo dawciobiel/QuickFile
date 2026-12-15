@@ -8,7 +8,8 @@ Specification: ``docs/architecture/plugins/ftp-filesystem.md``.
 """
 
 import pytest
-from PyQt6.QtCore import Qt
+from PyQt6.QtCore import QEvent, Qt
+from PyQt6.QtGui import QKeyEvent
 
 from app.plugin_system.api import RemoteEntry, RemoteFileSystem
 from app.remote.profiles import RemoteProfile, RemoteProfileStore
@@ -264,3 +265,45 @@ def test_a_rejected_saved_password_falls_back_to_asking(
         widget.set_path("ftp://Work/pub")
 
     assert plugins.plugin.passwords == ["fresh-secret"]
+
+
+def _readme_index(view):
+    view.model.set_directory(
+        "ftp://Work/pub",
+        [
+            RemoteEntry(
+                "readme.txt",
+                "ftp://Work/pub/readme.txt",
+                False,
+                10,
+                "2026-01-02 03:04:05",
+            )
+        ],
+    )
+    index = view.model.index(1, 0)
+    view.view.setCurrentIndex(index)
+    return index
+
+
+def test_double_clicking_a_remote_file_requests_opening(qtbot, view):
+    index = _readme_index(view)
+
+    with qtbot.waitSignal(view.file_open_requested, timeout=1000) as blocker:
+        view.on_item_double_clicked(index)
+
+    assert blocker.args == ["ftp://Work/pub/readme.txt"]
+
+
+def test_enter_on_a_remote_file_requests_opening(qtbot, view):
+    _readme_index(view)
+    event = QKeyEvent(
+        QEvent.Type.KeyPress,
+        Qt.Key.Key_Return,
+        Qt.KeyboardModifier.NoModifier,
+    )
+
+    with qtbot.waitSignal(view.file_open_requested, timeout=1000) as blocker:
+        handled = view.handle_key_event(event)
+
+    assert handled is True
+    assert blocker.args == ["ftp://Work/pub/readme.txt"]
