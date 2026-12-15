@@ -50,18 +50,43 @@ class RemoteSessionManager:
     def vault_unlocked(self) -> bool:
         return self._vault is not None and self._vault.is_unlocked
 
-    def unlock_vault(self, master_password: str) -> None:
+    def _require_vault(self) -> RemotePasswordVault:
         if self._vault is None:
             raise RemoteVaultError(
                 translation_manager.translate(
                     "RemoteVault", "The password vault is not available."
                 )
             )
-        self._vault.unlock(master_password)
+        return self._vault
+
+    def create_vault(self, master_password: str) -> None:
+        self._require_vault().create(master_password)
+
+    def unlock_vault(self, master_password: str) -> None:
+        self._require_vault().unlock(master_password)
 
     def lock_vault(self) -> None:
         if self._vault is not None:
             self._vault.lock()
+
+    def destroy_vault(self) -> None:
+        self._require_vault().destroy()
+
+    def change_vault_master_password(self, new_master_password: str) -> None:
+        self._require_vault().change_master_password(new_master_password)
+
+    def saved_password_entries(self) -> list[tuple[str, str]]:
+        """Lists stored profiles; requires an existing, unlocked vault."""
+        vault = self._require_vault()
+        if not vault.exists():
+            return []
+        return vault.list_entries()
+
+    def remove_saved_password(self, protocol: str, profile_name: str) -> bool:
+        vault = self._require_vault()
+        if not vault.exists():
+            return False
+        return vault.delete(protocol, profile_name)
 
     def saved_password(
         self, profile: RemoteProfile, master_password: str | None = None

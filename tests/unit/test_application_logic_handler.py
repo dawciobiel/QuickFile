@@ -574,3 +574,13 @@ def test_remote_move_delegates_to_the_dialog_handler(
 
     app_logic_handler.dialog_handler.move_selected_item.assert_called_once_with()
     mock_show_info.assert_not_called()
+
+
+@patch('app.application_logic_handler.show_info_message')
+def test_manage_saved_passwords_delegates_to_the_dialog_handler(
+    mock_show_info, app_logic_handler
+):
+    app_logic_handler.manage_saved_passwords()
+
+    app_logic_handler.dialog_handler.manage_saved_passwords.assert_called_once_with()
+    mock_show_info.assert_not_called()

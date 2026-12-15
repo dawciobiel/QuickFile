@@ -4,9 +4,10 @@
 
 """Dialog that asks for the master password of the encrypted vault.
 
-Creating a new vault shows a confirmation field and warns that forgetting the
-master password makes the saved remote passwords unrecoverable. Unlocking an
-existing vault asks for one field only.
+Creating a new vault or changing the master password shows a confirmation
+field. Creating warns that forgetting the master password makes the saved
+remote passwords unrecoverable; changing only rewraps the data key. Unlocking
+an existing vault asks for one field only.
 
 Specification: ``docs/architecture/plugins/ftp-filesystem.md``.
 """
@@ -27,19 +28,31 @@ from app.translation_manager import translation_manager
 
 
 class VaultPasswordDialog(QDialog):
-    def __init__(self, parent=None, creating: bool = False):
+    def __init__(
+        self,
+        parent=None,
+        creating: bool = False,
+        changing: bool = False,
+    ):
         super().__init__(parent)
         self._creating = creating
+        self._changing = changing
+        self._ask_confirmation = creating or changing
         self._password = ""
         self.setModal(True)
-        self.setWindowTitle(
-            translation_manager.translate(
-                "VaultPasswordDialog",
-                "Create Encrypted Vault"
-                if creating
-                else "Unlock Saved Passwords",
+        if creating:
+            title = translation_manager.translate(
+                "VaultPasswordDialog", "Create Encrypted Vault"
             )
-        )
+        elif changing:
+            title = translation_manager.translate(
+                "VaultPasswordDialog", "Change Master Password"
+            )
+        else:
+            title = translation_manager.translate(
+                "VaultPasswordDialog", "Unlock Saved Passwords"
+            )
+        self.setWindowTitle(title)
 
         layout = QVBoxLayout(self)
         form = QFormLayout()
@@ -54,7 +67,7 @@ class VaultPasswordDialog(QDialog):
         )
 
         self.confirm_edit = None
-        if creating:
+        if self._ask_confirmation:
             self.confirm_edit = QLineEdit()
             self.confirm_edit.setEchoMode(QLineEdit.EchoMode.Password)
             form.addRow(
@@ -72,6 +85,12 @@ class VaultPasswordDialog(QDialog):
                 "Saved remote passwords are encrypted with AES-256-GCM and "
                 "a key derived from it with scrypt.",
             )
+        elif changing:
+            note = translation_manager.translate(
+                "VaultPasswordDialog",
+                "Choose a new master password. The stored data key is "
+                "rewrapped without re-encrypting the saved remote passwords.",
+            )
         else:
             note = translation_manager.translate(
                 "VaultPasswordDialog",
@@ -86,11 +105,19 @@ class VaultPasswordDialog(QDialog):
             QDialogButtonBox.StandardButton.Ok
             | QDialogButtonBox.StandardButton.Cancel
         )
-        buttons.button(QDialogButtonBox.StandardButton.Ok).setText(
-            translation_manager.translate(
-                "VaultPasswordDialog", "Create" if creating else "Unlock"
+        if creating:
+            accept_text = translation_manager.translate(
+                "VaultPasswordDialog", "Create"
             )
-        )
+        elif changing:
+            accept_text = translation_manager.translate(
+                "VaultPasswordDialog", "Change"
+            )
+        else:
+            accept_text = translation_manager.translate(
+                "VaultPasswordDialog", "Unlock"
+            )
+        buttons.button(QDialogButtonBox.StandardButton.Ok).setText(accept_text)
         buttons.button(QDialogButtonBox.StandardButton.Cancel).setText(
             translation_manager.translate("VaultPasswordDialog", "Cancel")
         )
@@ -111,7 +138,7 @@ class VaultPasswordDialog(QDialog):
             )
             return
         if (
-            self._creating
+            self._ask_confirmation
             and self.confirm_edit is not None
             and self.password_edit.text() != self.confirm_edit.text()
         ):
@@ -132,8 +159,10 @@ class VaultPasswordDialog(QDialog):
         return self._password
 
 
-def ask_master_password(parent, creating: bool = False) -> str | None:
-    dialog = VaultPasswordDialog(parent, creating=creating)
+def ask_master_password(
+    parent, creating: bool = False, changing: bool = False
+) -> str | None:
+    dialog = VaultPasswordDialog(parent, creating=creating, changing=changing)
     if dialog.exec() != QDialog.DialogCode.Accepted:
         return None
     return dialog.get_password() or None
