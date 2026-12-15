@@ -13,8 +13,9 @@ zdalnego do lokalnego (pobieranie) albo z lokalnego do zdalnego (wysyłanie).
 F6/przenoszenie korzysta z tej samej ścieżki i usuwa źródło dopiero po
 skopiowaniu wszystkich plików. Na zdalnym panelu działają też tworzenie
 katalogu, zmiana nazwy i trwałe usuwanie z potwierdzeniem. Hasła można
-opcjonalnie zapisywać w zaszyfrowanym magazynie z hasłem głównym. Otwieranie
-zdalnych plików jest kolejnym etapem opisanym w TODO.
+opcjonalnie zapisywać w zaszyfrowanym magazynie z hasłem głównym. Pliki zdalne
+można otwierać w edytorze i podglądzie; zapis w edytorze wraca na serwer
+(patrz „Otwieranie plików zdalnych”).
 
 ## Adres zdalny
 
@@ -120,6 +121,84 @@ przez backup lub synchronizację dysku oraz kradzieżą nośnika. Nie chroni prz
 malware działającym z uprawnieniami użytkownika, keyloggerem ani administratorem
 systemu. Integracja z systemowym keychainem (Windows Credential Manager, macOS
 Keychain, Linux Secret Service) pozostaje osobnym, przyszłym etapem.
+
+## Otwieranie plików zdalnych
+
+Zdalny adres nigdy nie trafia do `os`, `shutil` ani do lokalnej wtyczki.
+Menedżer `RemoteDocumentManager` (`app/remote/documents.py`) pobiera plik do
+prywatnego katalogu tymczasowego i dopiero jego lokalną ścieżkę przekazuje
+wtyczce podglądu lub edytora. Dzięki temu systemowe skojarzenia plików i
+wtyczki nie widzą adresu `ftp://`, `ftps://` ani `sftp://`.
+
+Wejścia:
+
+* dwuklik lub Enter na pliku w panelu zdalnym otwiera podgląd,
+* F3 / `Operations → View` otwiera podgląd,
+* F4 / `Operations → Edit` otwiera edytor.
+
+Podgląd jest read-only. Edytor dostaje lokalną kopię i może ją zapisywać jak
+zwykły plik; menedżer wysyła zmiany z powrotem na serwer.
+
+### Kopia tymczasowa
+
+* Każdy adres zdalny ma własny katalog `quickfile-remote-*` w katalogu
+  tymczasowym systemu, tworzony przez `tempfile.mkdtemp` i ustawiany na `0700`.
+* Nazwa pliku jest sanityzowana pod kątem Windows (znaki `<>:"/\|?*`, nazwy
+  zarezerwowane, końcowe kropki i spacje) z zachowaniem rozszerzenia, żeby
+  podświetlanie składni i podgląd nadal rozpoznawały typ pliku.
+* Ten sam adres otwarty jednocześnie w podglądzie i edytorze korzysta z jednej
+  kopii; nie jest pobierany drugi raz.
+* Kopia jest usuwana po zamknięciu ostatniego okna. Jeżeli wysłanie zmian się
+  nie udało, kopia zostaje na dysku, żeby nie utracić pracy użytkownika; można
+  ją ponownie otworzyć lub zapisać lokalnie.
+* Zamknięcie aplikacji wywołuje `flush_pending_uploads()` i usuwa pozostałe
+  kopie tymczasowe.
+
+### Zapis z edytora
+
+* `QFileSystemWatcher` obserwuje lokalną kopię; zapis jest wysyłany po 250 ms
+  bezczynności, żeby edytor mógł zapisać plik w kilku krokach.
+* Zamknięcie okna edytora dodatkowo opróżnia oczekującą zmianę przed
+  usunięciem katalogu tymczasowego.
+* Wysyłanie korzysta z `upload_file()` do pliku `.qfpart-<losowy>` w tym samym
+  katalogu zdalnym, a następnie `remove()` starego pliku i `rename()` pliku
+  tymczasowego na docelowy. Nieudane wysłanie usuwa zdalny plik tymczasowy.
+* Hash SHA-256 lokalnej kopii zapobiega ponownemu wysłaniu identycznej treści.
+
+### Konflikty
+
+Przy pobraniu zapamiętywany jest rozmiar i czas modyfikacji wpisu zdalnego.
+Przed wysłaniem menedżer ponownie listuje katalog nadrzędny:
+
+* zmieniony rozmiar lub czas modyfikacji oznacza konflikt; użytkownik dostaje
+  pytanie, czy nadpisać zdalny plik,
+* brak wpisu oznacza, że plik usunięto na serwerze; użytkownik może zdecydować,
+  czy odtworzyć go swoją wersją,
+* odmowa zostawia lokalną kopię i pozwala spróbować ponownie przy następnym
+  zapisie; nic nie jest wysyłane po cichu.
+
+Porównanie opiera się na metadanych z providera. Jeżeli serwer nie zwraca czasu
+modyfikacji, wykrywany jest tylko konflikt rozmiaru.
+
+### Błędy i anulowanie
+
+* Anulowanie pytania o hasło nie tworzy kopii tymczasowej.
+* Błąd pobrania, brak wtyczki podglądu/edytora i błąd otwarcia okna usuwają
+  właśnie utworzony katalog tymczasowy.
+* Błąd wysłania pokazuje komunikat i zostawia lokalną kopię; kolejny zapis
+  ponawia próbę.
+* `RemoteAuthenticationError` zamyka sesję, więc następna operacja znów
+  poprosi o hasło.
+
+### Ograniczenia
+
+* Pobieranie do otwarcia nie ma jeszcze okna postępu ani przycisku anulowania;
+  przy bardzo dużych plikach okno aplikacji czeka na zakończenie transferu.
+* `Save As...` w edytorze zapisuje lokalny plik pod nową ścieżką; zdalny
+  oryginał nie jest wtedy aktualizowany.
+* Remote→remote nadal nie jest obsługiwany.
+* Podgląd otwarty równocześnie z edytorem pokazuje treść z chwili otwarcia i
+  nie odświeża się automatycznie po wysłaniu zmian.
 
 ## Kontrakt wtyczki
 

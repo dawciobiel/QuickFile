@@ -584,3 +584,33 @@ def test_manage_saved_passwords_delegates_to_the_dialog_handler(
 
     app_logic_handler.dialog_handler.manage_saved_passwords.assert_called_once_with()
     mock_show_info.assert_not_called()
+
+
+def test_f3_on_a_remote_file_uses_the_remote_viewer(app_logic_handler):
+    app_logic_handler.ui_state_provider.get_current_selected_path.return_value = (
+        "ftp://Work/pub/readme.txt"
+    )
+
+    app_logic_handler._handle_f3_key()
+
+    app_logic_handler.dialog_handler.show_file_viewer_dialog.assert_called_once()
+
+
+def test_f4_on_a_remote_file_uses_the_remote_editor(app_logic_handler):
+    app_logic_handler.ui_state_provider.get_current_selected_path.return_value = (
+        "ftp://Work/pub/readme.txt"
+    )
+
+    app_logic_handler._handle_f4_key()
+
+    app_logic_handler.dialog_handler.show_file_editor_dialog.assert_called_once()
+
+
+def test_system_default_open_sends_a_remote_file_to_the_viewer(app_logic_handler):
+    app_logic_handler.open_file_with_system_default(
+        "ftp://Work/pub/readme.txt"
+    )
+
+    app_logic_handler.dialog_handler.open_remote_file.assert_called_once_with(
+        "ftp://Work/pub/readme.txt", edit=False
+    )
