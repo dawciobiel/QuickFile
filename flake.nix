@@ -23,6 +23,7 @@
           send2trash
           packaging
           pillow # used by scripts/slice_spritesheet.py
+          cryptography # encrypted remote password vault
 
           # Tests
           pytest

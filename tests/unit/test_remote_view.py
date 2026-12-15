@@ -13,6 +13,7 @@ from PyQt6.QtCore import Qt
 from app.plugin_system.api import RemoteEntry, RemoteFileSystem
 from app.remote.profiles import RemoteProfile, RemoteProfileStore
 from app.remote.session import RemoteSessionManager
+from app.remote.vault import RemotePasswordVault
 from browser import remote_view
 
 
@@ -187,3 +188,79 @@ def test_ensure_session_stops_when_the_password_prompt_is_cancelled(
 
     assert view.ensure_session() is False
     assert manager.has_session("ftp", "Work") is False
+
+
+def _vault_view(qtbot, remote_setup, tmp_path):
+    settings, store, profile, _manager, plugins = remote_setup
+    vault = RemotePasswordVault(str(tmp_path / "secrets.vault"))
+    manager = RemoteSessionManager(plugins, store, vault)
+    widget = remote_view.RemoteFileView(settings, manager)
+    qtbot.addWidget(widget)
+    return widget, manager, profile, plugins, vault
+
+
+def test_a_saved_password_is_used_without_asking(
+    qtbot, monkeypatch, remote_setup, tmp_path
+):
+    widget, manager, profile, plugins, _vault = _vault_view(
+        qtbot, remote_setup, tmp_path
+    )
+    manager.remember_password(profile, "saved-secret", "master-secret")
+    monkeypatch.setattr(
+        remote_view.QInputDialog,
+        "getText",
+        staticmethod(lambda *args, **kwargs: pytest.fail("prompted")),
+    )
+
+    with qtbot.waitSignal(widget.load_finished, timeout=3000):
+        widget.set_path("ftp://Work/pub")
+
+    assert plugins.plugin.passwords == ["saved-secret"]
+
+
+def test_a_locked_vault_asks_for_the_master_password(
+    qtbot, monkeypatch, remote_setup, tmp_path
+):
+    widget, manager, profile, plugins, vault = _vault_view(
+        qtbot, remote_setup, tmp_path
+    )
+    manager.remember_password(profile, "saved-secret", "master-secret")
+    vault.lock()
+    prompts = []
+
+    def ask(parent, creating=False):
+        prompts.append(creating)
+        return "master-secret"
+
+    monkeypatch.setattr(remote_view, "ask_master_password", ask)
+    monkeypatch.setattr(
+        remote_view.QInputDialog,
+        "getText",
+        staticmethod(lambda *args, **kwargs: pytest.fail("prompted")),
+    )
+
+    with qtbot.waitSignal(widget.load_finished, timeout=3000):
+        widget.set_path("ftp://Work/pub")
+
+    assert prompts == [False]
+    assert plugins.plugin.passwords == ["saved-secret"]
+
+
+def test_a_rejected_saved_password_falls_back_to_asking(
+    qtbot, monkeypatch, remote_setup, tmp_path
+):
+    widget, manager, profile, plugins, _vault = _vault_view(
+        qtbot, remote_setup, tmp_path
+    )
+    manager.remember_password(profile, "stale-secret", "master-secret")
+    widget._rejected_profiles.add(("ftp", "work"))
+    monkeypatch.setattr(
+        remote_view.QInputDialog,
+        "getText",
+        staticmethod(lambda *args, **kwargs: ("fresh-secret", True)),
+    )
+
+    with qtbot.waitSignal(widget.load_finished, timeout=3000):
+        widget.set_path("ftp://Work/pub")
+
+    assert plugins.plugin.passwords == ["fresh-secret"]

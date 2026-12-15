@@ -96,3 +96,19 @@ def test_dialog_loads_a_saved_profile_without_its_password(qtbot):
     assert dialog.username_edit.text() == "alice"
     assert dialog.start_path_edit.text() == "/pub"
     assert dialog.password_edit.text() == ""
+
+
+def test_remembering_the_password_is_opt_in_and_resets_for_saved_profiles(qtbot):
+    settings = FakeSettingsManager()
+    store = RemoteProfileStore(settings)
+    store.save(RemoteProfile("Work", "ftp", "ftp.example.com", 21))
+    dialog = RemoteConnectionDialog(None, store, available_schemes=["ftp"])
+    qtbot.addWidget(dialog)
+
+    assert dialog.remembers_password() is False
+
+    dialog.remember_checkbox.setChecked(True)
+    assert dialog.remembers_password() is True
+
+    dialog.profile_combo.setCurrentIndex(dialog.profile_combo.findData("Work"))
+    assert dialog.remembers_password() is False

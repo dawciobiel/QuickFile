@@ -456,3 +456,115 @@ def test_move_rejects_two_remote_locations(dialog_handler, mocker):
     info.assert_called_once()
     dialog_class.assert_not_called()
     dialog_handler.task_queue_manager.add_task.assert_not_called()
+
+
+def _remote_browser():
+    browser = MagicMock()
+    return browser
+
+
+def test_remembering_a_password_creates_the_vault_with_a_master_password(
+    dialog_handler, mocker
+):
+    browser = _remote_browser()
+    browser.remote_sessions.vault_exists.return_value = False
+    ask = mocker.patch(
+        "ui.vault_password_dialog.ask_master_password", return_value="master-secret"
+    )
+    profile = MagicMock(protocol="ftp", name="Work")
+
+    dialog_handler._remember_remote_password(browser, profile, "secret")
+
+    ask.assert_called_once_with(dialog_handler.main_window, creating=True)
+    browser.remote_sessions.remember_password.assert_called_once_with(
+        profile, "secret", "master-secret"
+    )
+
+
+def test_remembering_a_password_unlocks_an_existing_vault(
+    dialog_handler, mocker
+):
+    browser = _remote_browser()
+    browser.remote_sessions.vault_exists.return_value = True
+    browser.remote_sessions.vault_unlocked.return_value = False
+    ask = mocker.patch(
+        "ui.vault_password_dialog.ask_master_password", return_value="master-secret"
+    )
+    profile = MagicMock(protocol="ftp", name="Work")
+
+    dialog_handler._remember_remote_password(browser, profile, "secret")
+
+    ask.assert_called_once_with(dialog_handler.main_window, creating=False)
+    browser.remote_sessions.remember_password.assert_called_once_with(
+        profile, "secret", "master-secret"
+    )
+
+
+def test_cancelling_the_master_password_prompt_stores_nothing(
+    dialog_handler, mocker
+):
+    browser = _remote_browser()
+    browser.remote_sessions.vault_exists.return_value = False
+    mocker.patch(
+        "ui.vault_password_dialog.ask_master_password", return_value=None
+    )
+
+    dialog_handler._remember_remote_password(
+        browser, MagicMock(protocol="ftp", name="Work"), "secret"
+    )
+
+    browser.remote_sessions.remember_password.assert_not_called()
+
+
+def test_vault_errors_are_shown_as_a_warning(dialog_handler, mocker):
+    from app.remote.vault import RemoteVaultError
+
+    browser = _remote_browser()
+    browser.remote_sessions.vault_exists.return_value = True
+    browser.remote_sessions.vault_unlocked.return_value = True
+    browser.remote_sessions.remember_password.side_effect = RemoteVaultError(
+        "could not write"
+    )
+    warning = mocker.patch("app.dialog_handler.QMessageBox.warning")
+
+    dialog_handler._remember_remote_password(
+        browser, MagicMock(protocol="ftp", name="Work"), "secret"
+    )
+
+    warning.assert_called_once()
+
+
+def test_remote_connection_dialog_remembers_the_password_when_checked(
+    dialog_handler, mocker
+):
+    from app.remote.profiles import RemoteProfile
+
+    browser = _remote_browser()
+    dialog_handler.main_window.folder_browser = browser
+    dialog_handler.task_queue_manager.plugin_manager.get_remote_schemes.return_value = [
+        "ftp"
+    ]
+    profile = RemoteProfile("Work", "ftp", "ftp.example.com", 21)
+    dialog = MagicMock()
+    dialog.exec.return_value = QDialog.DialogCode.Accepted
+    dialog.get_connection.return_value = (profile, "secret")
+    dialog.remembers_password.return_value = True
+    mocker.patch(
+        "ui.remote_connection_dialog.RemoteConnectionDialog",
+        return_value=dialog,
+    )
+    remember = mocker.patch.object(dialog_handler, "_remember_remote_password")
+
+    dialog_handler.open_remote_connection_dialog()
+
+    remember.assert_called_once_with(browser, profile, "secret")
+    browser.open_remote_path.assert_called_once_with("ftp://Work/")
+
+
+def test_locking_saved_passwords_locks_the_vault(dialog_handler):
+    browser = MagicMock()
+    dialog_handler.main_window.folder_browser = browser
+
+    dialog_handler.lock_saved_passwords()
+
+    browser.remote_sessions.lock_vault.assert_called_once_with()

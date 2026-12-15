@@ -16,6 +16,11 @@ from app.plugin_system.api import (
 )
 from app.remote.profiles import RemoteProfile, RemoteProfileStore
 from app.remote.session import RemoteSessionError, RemoteSessionManager
+from app.remote.vault import (
+    RemotePasswordVault,
+    RemoteVaultError,
+    RemoteVaultLocked,
+)
 
 
 class FakeSettingsManager:
@@ -63,14 +68,14 @@ class FakePluginManager:
         return self.plugin if scheme == "ftp" else None
 
 
-def make_manager(fail=False):
+def make_manager(fail=False, vault=None):
     settings = FakeSettingsManager()
     store = RemoteProfileStore(settings)
     profile = store.save(
         RemoteProfile("Work", "ftp", "ftp.example.com", 21, "alice", "/pub")
     )
     plugin = FakePlugin(fail=fail)
-    manager = RemoteSessionManager(FakePluginManager(plugin), store)
+    manager = RemoteSessionManager(FakePluginManager(plugin), store, vault)
     return manager, profile, plugin
 
 
@@ -126,3 +131,76 @@ def test_close_all_closes_every_provider():
 
     assert filesystem.closed is True
     assert manager.has_session("ftp", profile.name) is False
+
+
+def make_vault_manager(tmp_path, fail=False):
+    vault = RemotePasswordVault(str(tmp_path / "secrets.vault"))
+    manager, profile, plugin = make_manager(fail=fail, vault=vault)
+    return manager, profile, plugin, vault
+
+
+def test_saved_password_is_none_without_a_vault(tmp_path):
+    manager, profile, _plugin, _vault = make_vault_manager(tmp_path)
+
+    assert manager.vault_exists() is False
+    assert manager.saved_password(profile) is None
+
+
+def test_remember_password_creates_the_vault_and_survives_a_lock(tmp_path):
+    manager, profile, _plugin, vault = make_vault_manager(tmp_path)
+
+    manager.remember_password(profile, "secret", "master-secret")
+    assert vault.is_unlocked is True
+    manager.lock_vault()
+
+    with pytest.raises(RemoteVaultLocked):
+        manager.saved_password(profile)
+
+    assert manager.saved_password(profile, "master-secret") == "secret"
+
+
+def test_remember_password_unlocks_an_existing_vault(tmp_path):
+    manager, profile, _plugin, _vault = make_vault_manager(tmp_path)
+    manager.remember_password(profile, "secret", "master-secret")
+    manager.lock_vault()
+
+    manager.remember_password(profile, "new-secret", "master-secret")
+
+    assert manager.saved_password(profile) == "new-secret"
+
+
+def test_creating_a_vault_requires_a_master_password(tmp_path):
+    manager, profile, _plugin, _vault = make_vault_manager(tmp_path)
+
+    with pytest.raises(RemoteVaultError, match="master password"):
+        manager.remember_password(profile, "secret")
+
+
+def test_wrong_master_password_keeps_the_vault_locked(tmp_path):
+    manager, profile, _plugin, vault = make_vault_manager(tmp_path)
+    manager.remember_password(profile, "secret", "master-secret")
+    manager.lock_vault()
+
+    with pytest.raises(RemoteVaultError):
+        manager.saved_password(profile, "wrong")
+
+    assert vault.is_unlocked is False
+
+
+def test_forget_password_removes_the_stored_secret(tmp_path):
+    manager, profile, _plugin, _vault = make_vault_manager(tmp_path)
+    manager.remember_password(profile, "secret", "master-secret")
+
+    assert manager.forget_password(profile) is True
+    assert manager.saved_password(profile) is None
+    assert manager.forget_password(profile) is False
+
+
+def test_closing_every_session_locks_the_vault(tmp_path):
+    manager, profile, _plugin, vault = make_vault_manager(tmp_path)
+    manager.remember_password(profile, "secret", "master-secret")
+    manager.open(profile, "secret")
+
+    manager.close_all()
+
+    assert vault.is_unlocked is False

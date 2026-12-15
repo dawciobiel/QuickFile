@@ -5,9 +5,9 @@
 """Live remote connections shared by the browser panels.
 
 The session manager keeps one provider per profile for the lifetime of the
-process. It is the only place that knows a password can be missing: profiles
-on disk never contain one, so the first panel that opens a profile asks for it
-and stores it inside the provider object.
+process. Profiles on disk never contain a password. A password either comes
+from the encrypted :class:`RemotePasswordVault`, when the user opted in, or is
+asked for interactively and lives only inside the provider object.
 """
 
 from __future__ import annotations
@@ -16,6 +16,11 @@ import logging
 
 from app.plugin_system.api import RemoteAuthenticationError
 from app.remote.profiles import RemoteProfile, RemoteProfileStore
+from app.remote.vault import (
+    RemotePasswordVault,
+    RemoteVaultError,
+    RemoteVaultLocked,
+)
 from app.translation_manager import translation_manager
 
 
@@ -24,10 +29,95 @@ class RemoteSessionError(RuntimeError):
 
 
 class RemoteSessionManager:
-    def __init__(self, plugin_manager, profile_store: RemoteProfileStore):
+    def __init__(
+        self,
+        plugin_manager,
+        profile_store: RemoteProfileStore,
+        vault: RemotePasswordVault | None = None,
+    ):
         self._plugin_manager = plugin_manager
         self._profile_store = profile_store
+        self._vault = vault
         self._sessions = {}
+
+    @property
+    def vault(self) -> RemotePasswordVault | None:
+        return self._vault
+
+    def vault_exists(self) -> bool:
+        return self._vault is not None and self._vault.exists()
+
+    def vault_unlocked(self) -> bool:
+        return self._vault is not None and self._vault.is_unlocked
+
+    def unlock_vault(self, master_password: str) -> None:
+        if self._vault is None:
+            raise RemoteVaultError(
+                translation_manager.translate(
+                    "RemoteVault", "The password vault is not available."
+                )
+            )
+        self._vault.unlock(master_password)
+
+    def lock_vault(self) -> None:
+        if self._vault is not None:
+            self._vault.lock()
+
+    def saved_password(
+        self, profile: RemoteProfile, master_password: str | None = None
+    ) -> str | None:
+        """Returns a stored password, unlocking the vault when needed."""
+        if self._vault is None or not self._vault.exists():
+            return None
+        if not self._vault.is_unlocked:
+            if master_password is None:
+                raise RemoteVaultLocked(
+                    translation_manager.translate(
+                        "RemoteVault", "The password vault is locked."
+                    )
+                )
+            self._vault.unlock(master_password)
+        return self._vault.get(profile.protocol, profile.name)
+
+    def remember_password(
+        self,
+        profile: RemoteProfile,
+        password: str,
+        master_password: str | None = None,
+    ) -> None:
+        """Stores a password, creating or unlocking the vault when needed."""
+        if self._vault is None:
+            raise RemoteVaultError(
+                translation_manager.translate(
+                    "RemoteVault", "The password vault is not available."
+                )
+            )
+        if not self._vault.exists():
+            if master_password is None:
+                raise RemoteVaultError(
+                    translation_manager.translate(
+                        "RemoteVault",
+                        "A master password is required to create the vault.",
+                    )
+                )
+            self._vault.create(master_password)
+        elif not self._vault.is_unlocked:
+            if master_password is None:
+                raise RemoteVaultLocked(
+                    translation_manager.translate(
+                        "RemoteVault", "The password vault is locked."
+                    )
+                )
+            self._vault.unlock(master_password)
+        self._vault.set(profile.protocol, profile.name, password)
+
+    def forget_password(self, profile: RemoteProfile) -> bool:
+        """Removes a stored password; returns whether one was stored."""
+        if self._vault is None or not self._vault.exists():
+            return False
+        if not self._vault.is_unlocked:
+            return False
+        return self._vault.delete(profile.protocol, profile.name)
 
     def has_session(self, scheme: str, profile_name: str) -> bool:
         return (scheme, profile_name.casefold()) in self._sessions
@@ -110,3 +200,4 @@ class RemoteSessionManager:
     def close_all(self) -> None:
         for scheme, profile_name in list(self._sessions):
             self.close(scheme, profile_name)
+        self.lock_vault()
