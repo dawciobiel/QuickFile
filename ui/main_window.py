@@ -14,6 +14,7 @@ from app.action_logger import action_logger
 from app.application_logic_handler import ApplicationLogicHandler
 from app.enums import TaskType, TaskStatus
 from app.keyboard_event_handler import KeyboardEventManager
+from app.remote.auto_lock import RemoteVaultAutoLock
 from app.settings_manager import SettingsManager
 from app.shortcuts_manager import ShortcutsManager
 from app.task_queue_manager import TaskQueueManager
@@ -110,8 +111,19 @@ class MainWindow(QMainWindow):
 
         # Now that app_handler is created, set it in keyboard_event_manager
         self.keyboard_event_manager.application_logic_handler = self.app_handler
-        
+
+        self.vault_auto_lock = RemoteVaultAutoLock(
+            self.folder_browser.remote_sessions,
+            self.settings_manager,
+            self,
+            status_callback=self._show_vault_auto_lock_status,
+        )
+        self.vault_auto_lock.start()
+
         logging.info("MainWindow _post_init_ui finished.")
+
+    def _show_vault_auto_lock_status(self, message):
+        self.statusBar().showMessage(message, 5000)
 
     def create_dialog_handler(self):
         from app.dialog_handler import DialogHandler
@@ -220,6 +232,8 @@ class MainWindow(QMainWindow):
 
     def closeEvent(self, event):
         action_logger.log_action("close_app")
+        if getattr(self, "vault_auto_lock", None) is not None:
+            self.vault_auto_lock.stop()
         self.persist_session_state()
         if self.dialog_handler is not None:
             self.dialog_handler.shutdown_remote_documents()

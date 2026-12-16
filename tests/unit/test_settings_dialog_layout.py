@@ -328,3 +328,33 @@ def test_restoring_without_installed_resources_only_informs(
         information.assert_called_once()
     finally:
         dialog.deleteLater()
+
+
+def test_settings_dialog_exposes_the_vault_auto_lock(
+    qapp, tmp_path, monkeypatch
+):
+    monkeypatch.setenv("HOME", str(tmp_path))
+    from app.settings_manager import SettingsManager
+    from app.theme_manager import ThemeManager
+    from utils.settings_dialog import SettingsDialog
+
+    settings = SettingsManager()
+    assert settings.get_setting("remote_vault_auto_lock_minutes") == 15
+
+    dialog = SettingsDialog(None, settings, ThemeManager(settings))
+    try:
+        assert dialog.remote_auto_lock_checkbox.isChecked() is True
+        assert dialog.remote_auto_lock_minutes_spinbox.value() == 15
+
+        dialog.remote_auto_lock_minutes_spinbox.setValue(30)
+        assert (
+            dialog.get_settings()["remote_vault_auto_lock_minutes"] == 30
+        )
+
+        dialog.remote_auto_lock_checkbox.setChecked(False)
+        assert (
+            dialog.get_settings()["remote_vault_auto_lock_minutes"] == 0
+        )
+        assert dialog.remote_auto_lock_minutes_spinbox.isEnabled() is False
+    finally:
+        dialog.deleteLater()

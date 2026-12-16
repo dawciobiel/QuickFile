@@ -78,6 +78,11 @@ class SettingsHandler:
         if "theme" in new_settings:
             self.theme_manager.apply_theme(new_settings["theme"])
 
+        if "remote_vault_auto_lock_minutes" in new_settings:
+            auto_lock = getattr(self.main_window, "vault_auto_lock", None)
+            if auto_lock is not None:
+                auto_lock.reload()
+
         logging.info("General settings applied successfully.")
 
     def apply_shortcuts_settings(self, new_shortcuts: dict):

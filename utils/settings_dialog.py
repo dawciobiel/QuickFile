@@ -5,8 +5,12 @@
 from PyQt6 import uic
 from PyQt6.QtCore import Qt, QSize
 from PyQt6.QtGui import QColor, QPixmap, QIcon, QStandardItemModel, QStandardItem
-from PyQt6.QtWidgets import QDialog, QPushButton, QColorDialog, QDialogButtonBox, QCheckBox, QComboBox, QFrame, QGroupBox, QLabel, QMessageBox, QSystemTrayIcon, QVBoxLayout, QWidget
+from PyQt6.QtWidgets import QDialog, QPushButton, QColorDialog, QDialogButtonBox, QCheckBox, QComboBox, QFrame, QGroupBox, QHBoxLayout, QLabel, QMessageBox, QSpinBox, QSystemTrayIcon, QVBoxLayout, QWidget
 
+from app.remote.auto_lock import (
+    MAX_AUTO_LOCK_MINUTES,
+    MIN_AUTO_LOCK_MINUTES,
+)
 from app.resource_installer import (
     bundled_resource_versions,
     default_resources_dir,
@@ -72,6 +76,56 @@ class SettingsDialog(QDialog):
         self.pages[editors_viewers_item.text()] = self.editors_viewers_page
         self.tree_model.appendRow(editors_viewers_item)
         
+        remote_page = QWidget()
+        remote_layout = QVBoxLayout(remote_page)
+        remote_group = QGroupBox(
+            translation_manager.translate("SettingsDialog", "Saved Passwords")
+        )
+        remote_group_layout = QVBoxLayout(remote_group)
+        self.remote_auto_lock_checkbox = QCheckBox(
+            translation_manager.translate(
+                "SettingsDialog", "Lock saved passwords after inactivity"
+            )
+        )
+        remote_group_layout.addWidget(self.remote_auto_lock_checkbox)
+        timeout_row = QHBoxLayout()
+        self.remote_auto_lock_timeout_label = QLabel(
+            translation_manager.translate(
+                "SettingsDialog", "Inactivity timeout:"
+            )
+        )
+        timeout_row.addWidget(self.remote_auto_lock_timeout_label)
+        self.remote_auto_lock_minutes_spinbox = QSpinBox()
+        self.remote_auto_lock_minutes_spinbox.setRange(
+            MIN_AUTO_LOCK_MINUTES, MAX_AUTO_LOCK_MINUTES
+        )
+        self.remote_auto_lock_minutes_spinbox.setSuffix(
+            " " + translation_manager.translate("SettingsDialog", "min")
+        )
+        timeout_row.addWidget(self.remote_auto_lock_minutes_spinbox)
+        timeout_row.addStretch()
+        remote_group_layout.addLayout(timeout_row)
+        remote_note = QLabel(
+            translation_manager.translate(
+                "SettingsDialog",
+                "Already open remote connections keep their password in "
+                "memory until they are closed.",
+            )
+        )
+        remote_note.setWordWrap(True)
+        remote_group_layout.addWidget(remote_note)
+        remote_layout.addWidget(remote_group)
+        remote_layout.addStretch()
+        self.stackedWidget.addWidget(remote_page)
+        remote_item = QStandardItem(
+            translation_manager.translate(
+                "SettingsDialog", "Remote Connections"
+            )
+        )
+        self.items[remote_item.text()] = remote_item
+        self.pages[remote_item.text()] = remote_page
+        self.tree_model.appendRow(remote_item)
+
         terminal_item = QStandardItem(translation_manager.translate("SettingsDialog", "Terminal"))
         self.items[terminal_item.text()] = terminal_item
         self.pages[terminal_item.text()] = self.terminal_page
@@ -277,7 +331,15 @@ class SettingsDialog(QDialog):
         self.current_sound_notifications = self.settings_manager.get_setting("sound_notifications_enabled", True)
         self.current_system_notifications = self.settings_manager.get_setting("system_notifications_enabled", False)
         self.current_update_channel = self.settings_manager.get_setting("update_channel", "stable")
-        
+        try:
+            self.current_remote_vault_auto_lock_minutes = int(
+                self.settings_manager.get_setting(
+                    "remote_vault_auto_lock_minutes", 15
+                )
+            )
+        except (TypeError, ValueError):
+            self.current_remote_vault_auto_lock_minutes = 15
+
         self.selected_insert_selection_text_color = self.current_insert_selection_text_color
         
         # Load settings into UI elements
@@ -332,6 +394,16 @@ class SettingsDialog(QDialog):
         )
         if update_channel_index != -1:
             self.update_channel_combo.setCurrentIndex(update_channel_index)
+
+        self.remote_auto_lock_checkbox.setChecked(
+            self.current_remote_vault_auto_lock_minutes > 0
+        )
+        self.remote_auto_lock_minutes_spinbox.setValue(
+            max(1, self.current_remote_vault_auto_lock_minutes)
+        )
+        self.remote_auto_lock_minutes_spinbox.setEnabled(
+            self.current_remote_vault_auto_lock_minutes > 0
+        )
         for task_type, checkbox in self.notification_checkboxes.items():
             setting_key = f"notify_on_{task_type.name.lower()}"
             checkbox.setChecked(self.settings_manager.get_setting(setting_key, True))
@@ -503,6 +575,9 @@ class SettingsDialog(QDialog):
         self.use_default_admin_terminal_checkbox.stateChanged.connect(
             lambda state: self.custom_admin_terminal_command_edit.setEnabled(state == Qt.CheckState.Unchecked.value))
         self.insert_text_color_button.clicked.connect(self._pick_insert_text_color)
+        self.remote_auto_lock_checkbox.toggled.connect(
+            self.remote_auto_lock_minutes_spinbox.setEnabled
+        )
         self.test_notification_button.clicked.connect(
             self._send_test_notification
         )
@@ -573,6 +648,11 @@ class SettingsDialog(QDialog):
             "sound_notifications_enabled": self.sound_notifications_checkbox.isChecked(),
             "system_notifications_enabled": self.system_notifications_checkbox.isChecked(),
             "update_channel": self.update_channel_combo.currentData(),
+            "remote_vault_auto_lock_minutes": (
+                self.remote_auto_lock_minutes_spinbox.value()
+                if self.remote_auto_lock_checkbox.isChecked()
+                else 0
+            ),
         }
         
         # Add dynamic notification settings
