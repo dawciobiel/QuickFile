@@ -6,6 +6,7 @@ import logging
 
 from PyQt6.QtWidgets import QMessageBox
 
+from app.application_icon import apply_app_icon
 from app.translation_manager import translation_manager
 
 
@@ -80,6 +81,9 @@ class SettingsHandler:
 
         if "theme" in new_settings:
             self.theme_manager.apply_theme(new_settings["theme"])
+
+        if "app_icon" in new_settings:
+            apply_app_icon(new_settings["app_icon"], self.main_window)
 
         if "remote_vault_auto_lock_minutes" in new_settings:
             auto_lock = getattr(self.main_window, "vault_auto_lock", None)

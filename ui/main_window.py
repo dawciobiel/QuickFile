@@ -6,11 +6,12 @@ import logging
 
 from PyQt6 import uic
 from PyQt6.QtCore import QEvent
-from PyQt6.QtGui import QAction, QIcon
+from PyQt6.QtGui import QAction
 from PyQt6.QtWidgets import QMainWindow, QMenu
 
 from __version__ import __version__
 from app.action_logger import action_logger
+from app.application_icon import DEFAULT_APP_ICON, apply_app_icon
 from app.application_logic_handler import ApplicationLogicHandler
 from app.enums import TaskType, TaskStatus
 from app.keyboard_event_handler import KeyboardEventManager
@@ -67,7 +68,10 @@ class MainWindow(QMainWindow):
         uic.loadUi(get_resource_path("ui/main_window.ui"), self)
         translate_widgets(self)
         self.setWindowTitle(f"QuickFile v{__version__}")
-        self.setWindowIcon(QIcon(get_resource_path("resources/icons/app_icon.ico")))
+        apply_app_icon(
+            self.settings_manager.get_setting("app_icon", DEFAULT_APP_ICON),
+            self,
+        )
 
         # Initialize KeyboardEventManager early, as FolderBrowser needs it.
         # The dependent objects (app_handler, folder_browser) will be set later.

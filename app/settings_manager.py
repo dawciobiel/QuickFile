@@ -9,6 +9,7 @@ import platform
 
 from PyQt6.QtCore import QSettings
 from PyQt6.QtWidgets import QMainWindow
+from app.application_icon import DEFAULT_APP_ICON
 from app.task_queue_manager import TaskType
 
 
@@ -45,6 +46,7 @@ class SettingsManager:
             "custom_admin_terminal_command": self.get_default_admin_terminal_command(),
             "bringToFrontOnStartup": True,
             "theme": "dark",
+            "app_icon": DEFAULT_APP_ICON,
             "sound_notifications_enabled": True,
             "system_notifications_enabled": False,
             "update_channel": "stable",

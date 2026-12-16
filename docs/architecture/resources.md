@@ -106,6 +106,30 @@ contain just the changed files; resources that only exist in the application
 keep working. This also means an update cannot shadow a theme, a translation, a
 `.ui` file or a configuration file.
 
+## Application icon
+
+**Settings → Appearance → Application Icon** chooses the icon used for the
+main window and the application. The combo lists the bundled variants from
+`resources/icons/app_icon*.ico` and the 3D icons `app_icon_3d_*.png`/`.jpg`;
+**Choose Custom Icon...** accepts a local image file that Qt can load and
+rejects files that are not valid images.
+
+The selection is stored in `settings.json` under `app_icon`:
+
+- the default is `resources/icons/app_icon.ico`,
+- bundled choices keep their `resources/icons/...` path and are resolved with
+  `get_resource_path()`, so an installed icon package can override them,
+- a custom choice stores the chosen absolute file path.
+
+`app/application_icon.py` applies the icon with `QApplication.setWindowIcon()`
+and `MainWindow.setWindowIcon()`. `MainWindow` loads the configured icon at
+startup, and saving Settings applies a changed icon immediately. A missing,
+relative-unknown or unreadable selection falls back to `app_icon.ico` so a
+broken setting never prevents startup.
+
+Tests: `tests/unit/test_application_icon.py` and
+`tests/unit/test_main_window_icon.py`.
+
 ## Resource feed
 
 Each release publishes `resource-index.json`:

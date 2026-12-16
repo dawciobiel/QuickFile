@@ -1244,5 +1244,13 @@
     "SystemKeychain.Could not save the master password in the system keychain: {error}": "Could not save the master password in the system keychain: {error}",
     "SettingsDialog.System keychain: {backend}": "System keychain: {backend}",
     "SettingsDialog.The system keychain is unavailable; QuickFile asks for the master password.": "The system keychain is unavailable; QuickFile asks for the master password.",
-    "MenuPanel.Manage Saved Passwords...": "Manage Saved Passwords..."
+    "MenuPanel.Manage Saved Passwords...": "Manage Saved Passwords...",
+    "SettingsDialog.Application Icon": "Application Icon",
+    "SettingsDialog.Choose the icon used for the QuickFile window and application.": "Choose the icon used for the QuickFile window and application.",
+    "SettingsDialog.Default (app_icon.ico)": "Default (app_icon.ico)",
+    "SettingsDialog.Choose Custom Icon...": "Choose Custom Icon...",
+    "SettingsDialog.Choose Application Icon": "Choose Application Icon",
+    "SettingsDialog.Image files (*.png *.jpg *.jpeg *.ico *.bmp *.gif *.svg *.webp *.icns);;All files (*)": "Image files (*.png *.jpg *.jpeg *.ico *.bmp *.gif *.svg *.webp *.icns);;All files (*)",
+    "SettingsDialog.The selected file is not a valid icon image.": "The selected file is not a valid icon image.",
+    "SettingsDialog.Custom: {filename}": "Custom: {filename}"
 }
