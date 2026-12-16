@@ -104,6 +104,16 @@ Magazyn (`RemotePasswordVault` w `app/remote/vault.py`) jest osobnym plikiem
   `Options → Lock Saved Passwords` zeruje je i blokuje magazyn; dzieje się to
   również przy zamykaniu wszystkich sesji zdalnych. Kolejne otwarcie profilu z
   zapisanym hasłem pyta o hasło główne (`VaultPasswordDialog`).
+* **Automatyczna blokada.** `Settings → Remote Connections` ustawia
+  `remote_vault_auto_lock_minutes` (domyślnie 15 minut; `0` wyłącza).
+  `RemoteVaultAutoLock` (`app/remote/auto_lock.py`) instaluje filtr zdarzeń na
+  `QApplication` i restartuje jednorazowy licznik przy każdym naciśnięciu
+  klawisza, kliknięciu myszą, obrocie kółka, przeciągnięciu/upuszczeniu,
+  dotknięciu ekranu lub aktywacji okna. Po upływie czasu blokuje magazyn,
+  pokazuje komunikat w pasku stanu i dalej pilnuje kolejnego odblokowania.
+  Blokada zeruje tylko DEK; sesje już otwarte zachowują hasło w pamięci
+  providera do zamknięcia — tak samo jak przy ręcznej blokadzie. Zamknięcie
+  aplikacji zatrzymuje licznik i usuwa filtr zdarzeń.
 * **Klucz profilu.** Wpisy są indeksowane jako `<protokół>:<nazwa małymi
   literami>`, więc hasło jest związane z protokołem i profilem.
 * **Odrzucone hasło.** Jeżeli serwer odrzuci zapisane hasło, widok nadal
@@ -469,6 +479,10 @@ a mieszane zaznaczenie lokalno-zdalne jest odrzucane z komunikatem.
 * `tests/unit/test_vault_management_dialog.py` — tworzenie i odblokowywanie
   magazynu, lista profili bez haseł, usuwanie wpisu i całego magazynu oraz
   zmiana hasła głównego.
+* `tests/unit/test_remote_auto_lock.py` — domyślny limit bezczynności,
+  wyłączanie zerem, przycinanie zakresu, ponowne ładowanie ustawienia,
+  restart licznika po wejściu użytkownika, obsługa zdarzeń niebędących
+  aktywnością, zatrzymanie filtra i podłączenie kontrolera w głównym oknie.
 * `tests/unit/test_ftp_filesystem_plugin.py` — prawdziwy serwer FTP z
   `pyftpdlib` na pętli zwrotnej, `MLSD`, fallback `LIST`, UTF-8, złe hasło,
   pobieranie, wysyłanie, `MKD`/`RNFR`/`RMD`, anulowanie i odrzucenie zerwanego

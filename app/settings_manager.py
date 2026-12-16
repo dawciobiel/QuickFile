@@ -48,6 +48,7 @@ class SettingsManager:
             "sound_notifications_enabled": True,
             "system_notifications_enabled": False,
             "update_channel": "stable",
+            "remote_vault_auto_lock_minutes": 15,
             "plugin_settings": {},
         }
         

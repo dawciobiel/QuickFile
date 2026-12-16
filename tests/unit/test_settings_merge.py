@@ -36,6 +36,7 @@ def test_new_default_keys_appear_in_an_old_settings_file(
     assert settings.get_setting("sound_notifications_enabled") is True
     assert settings.get_setting("system_notifications_enabled") is False
     assert settings.get_setting("update_channel") == "stable"
+    assert settings.get_setting("remote_vault_auto_lock_minutes") == 15
     assert settings.get_setting("notify_on_copy") is True
 
 
