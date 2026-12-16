@@ -487,6 +487,7 @@ def test_remembering_a_password_unlocks_an_existing_vault(
     browser = _remote_browser()
     browser.remote_sessions.vault_exists.return_value = True
     browser.remote_sessions.vault_unlocked.return_value = False
+    browser.remote_sessions.try_unlock_from_keychain.return_value = False
     ask = mocker.patch(
         "ui.vault_password_dialog.ask_master_password", return_value="master-secret"
     )
@@ -497,6 +498,24 @@ def test_remembering_a_password_unlocks_an_existing_vault(
     ask.assert_called_once_with(dialog_handler.main_window, creating=False)
     browser.remote_sessions.remember_password.assert_called_once_with(
         profile, "secret", "master-secret"
+    )
+
+
+def test_remembering_a_password_uses_the_keychain_without_a_prompt(
+    dialog_handler, mocker
+):
+    browser = _remote_browser()
+    browser.remote_sessions.vault_exists.return_value = True
+    browser.remote_sessions.vault_unlocked.return_value = False
+    browser.remote_sessions.try_unlock_from_keychain.return_value = True
+    ask = mocker.patch("ui.vault_password_dialog.ask_master_password")
+    profile = MagicMock(protocol="ftp", name="Work")
+
+    dialog_handler._remember_remote_password(browser, profile, "secret")
+
+    ask.assert_not_called()
+    browser.remote_sessions.remember_password.assert_called_once_with(
+        profile, "secret", None
     )
 
 

@@ -1236,5 +1236,13 @@
     "VaultManagementDialog.Remove the saved password for '{profile}'?": "Remove the saved password for '{profile}'?",
     "VaultManagementDialog.Delete Encrypted Vault": "Delete Encrypted Vault",
     "VaultManagementDialog.Delete the encrypted vault and all saved passwords? This cannot be undone.": "Delete the encrypted vault and all saved passwords? This cannot be undone.",
+    "SettingsDialog.Store the master password in the system keychain": "Store the master password in the system keychain",
+    "SettingsDialog.The master password is saved when the vault is unlocked. Locking the vault, including the inactivity lock, removes it. Without a keychain QuickFile asks for the master password.": "The master password is saved when the vault is unlocked. Locking the vault, including the inactivity lock, removes it. Without a keychain QuickFile asks for the master password.",
+    "SystemKeychain.The system keychain is not available.": "The system keychain is not available.",
+    "SystemKeychain.The system keychain is not available: {error}": "The system keychain is not available: {error}",
+    "SystemKeychain.Could not read the master password from the system keychain: {error}": "Could not read the master password from the system keychain: {error}",
+    "SystemKeychain.Could not save the master password in the system keychain: {error}": "Could not save the master password in the system keychain: {error}",
+    "SettingsDialog.System keychain: {backend}": "System keychain: {backend}",
+    "SettingsDialog.The system keychain is unavailable; QuickFile asks for the master password.": "The system keychain is unavailable; QuickFile asks for the master password.",
     "MenuPanel.Manage Saved Passwords...": "Manage Saved Passwords..."
 }

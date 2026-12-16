@@ -103,7 +103,8 @@ Magazyn (`RemotePasswordVault` w `app/remote/vault.py`) jest osobnym plikiem
 * **Blokada.** Po odblokowaniu DEK i odszyfrowane wpisy żyją tylko w pamięci.
   `Options → Lock Saved Passwords` zeruje je i blokuje magazyn; dzieje się to
   również przy zamykaniu wszystkich sesji zdalnych. Kolejne otwarcie profilu z
-  zapisanym hasłem pyta o hasło główne (`VaultPasswordDialog`).
+  zapisanym hasłem pyta o hasło główne (`VaultPasswordDialog`), chyba że
+  keychain systemowy je zapamiętał.
 * **Automatyczna blokada.** `Settings → Remote Connections` ustawia
   `remote_vault_auto_lock_minutes` (domyślnie 15 minut; `0` wyłącza).
   `RemoteVaultAutoLock` (`app/remote/auto_lock.py`) instaluje filtr zdarzeń na
@@ -114,6 +115,17 @@ Magazyn (`RemotePasswordVault` w `app/remote/vault.py`) jest osobnym plikiem
   Blokada zeruje tylko DEK; sesje już otwarte zachowują hasło w pamięci
   providera do zamknięcia — tak samo jak przy ręcznej blokadzie. Zamknięcie
   aplikacji zatrzymuje licznik i usuwa filtr zdarzeń.
+* **Systemowy keychain.** `Settings → Remote Connections` ma opcję
+  `remote_vault_use_system_keychain` (domyślnie wyłączoną). Po jej włączeniu
+  hasło główne jest zapisywane w keychainie przy tworzeniu, odblokowaniu
+  i zmianie hasła, a `VaultKeychain` (`app/remote/keychain.py`) używa go, żeby
+  odblokować magazyn bez pytania. Backend jest wybierany jawnie: Windows
+  Credential Locker, macOS Keychain albo Freedesktop Secret Service (GNOME
+  Keyring, KWallet, ...). Ręczna i automatyczna blokada usuwają wpis, więc po
+  bezczynności nadal trzeba podać hasło główne; zamknięcie aplikacji wpisu nie
+  usuwa, dzięki czemu kolejne uruchomienie może odblokować magazyn bez
+  pytania. Niedostępny lub uszkodzony keychain kończy się zwykłym pytaniem
+  o hasło i nigdy nie blokuje dostępu do danych.
 * **Klucz profilu.** Wpisy są indeksowane jako `<protokół>:<nazwa małymi
   literami>`, więc hasło jest związane z protokołem i profilem.
 * **Odrzucone hasło.** Jeżeli serwer odrzuci zapisane hasło, widok nadal
@@ -129,8 +141,10 @@ Magazyn (`RemotePasswordVault` w `app/remote/vault.py`) jest osobnym plikiem
 Magazyn chroni przed odczytem plików konfiguracji przez inne konto, wyciekiem
 przez backup lub synchronizację dysku oraz kradzieżą nośnika. Nie chroni przed
 malware działającym z uprawnieniami użytkownika, keyloggerem ani administratorem
-systemu. Integracja z systemowym keychainem (Windows Credential Manager, macOS
-Keychain, Linux Secret Service) pozostaje osobnym, przyszłym etapem.
+systemu. Opcjonalny keychain przenosi ochronę hasła głównego na konto systemowe:
+plik magazynu nadal jest szyfrowany, ale osoba z dostępem do odblokowanego konta
+użytkownika może odczytać hasło główne z keychaina. Dlatego opcja jest domyślnie
+wyłączona, a każda blokada magazynu usuwa zapisany wpis.
 
 ## Otwieranie plików zdalnych
 
@@ -470,15 +484,19 @@ a mieszane zaznaczenie lokalno-zdalne jest odrzucane z komunikatem.
   danych uwierzytelniających.
 * `tests/unit/test_remote_profiles.py` — walidacja i zapis profili bez hasła.
 * `tests/unit/test_remote_session.py` — współdzielenie sesji, zamykanie po
-  błędzie logowania oraz integracja z magazynem haseł.
+  błędzie logowania, integracja z magazynem haseł oraz odblokowywanie
+  i czyszczenie wpisu keychaina przy blokadzie.
+* `tests/unit/test_remote_keychain.py` — zapis, odczyt i usuwanie hasła
+  głównego przez wstrzyknięty backend, wybór backendu dla systemu, opakowanie
+  błędów, opt-in z ustawień i czyszczenie wpisu po wyłączeniu opcji.
 * `tests/unit/test_remote_vault.py` — szyfrowanie kopertowe, złe hasło główne,
   wykrywanie podmiany nagłówka i ciphertextu, świeże nonce, atomowy zapis,
   uprawnienia `0600`, zmiana hasła głównego, usuwanie i czyszczenie.
 * `tests/unit/test_vault_password_dialog.py` — walidacja nowego hasła głównego,
   tryb zmiany hasła i pojedyncze pole przy odblokowywaniu.
 * `tests/unit/test_vault_management_dialog.py` — tworzenie i odblokowywanie
-  magazynu, lista profili bez haseł, usuwanie wpisu i całego magazynu oraz
-  zmiana hasła głównego.
+  magazynu (także z keychaina bez pytania), lista profili bez haseł, usuwanie
+  wpisu i całego magazynu oraz zmiana hasła głównego.
 * `tests/unit/test_remote_auto_lock.py` — domyślny limit bezczynności,
   wyłączanie zerem, przycinanie zakresu, ponowne ładowanie ustawienia,
   restart licznika po wejściu użytkownika, obsługa zdarzeń niebędących

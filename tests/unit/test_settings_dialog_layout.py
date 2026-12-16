@@ -358,3 +358,96 @@ def test_settings_dialog_exposes_the_vault_auto_lock(
         assert dialog.remote_auto_lock_minutes_spinbox.isEnabled() is False
     finally:
         dialog.deleteLater()
+
+
+def test_settings_dialog_exposes_the_system_keychain_opt_in(
+    qapp, tmp_path, monkeypatch
+):
+    monkeypatch.setenv("HOME", str(tmp_path))
+    from app.settings_manager import SettingsManager
+    from app.theme_manager import ThemeManager
+    from utils.settings_dialog import SettingsDialog
+
+    settings = SettingsManager()
+    dialog = SettingsDialog(None, settings, ThemeManager(settings))
+    try:
+        assert dialog.remote_keychain_checkbox.isChecked() is False
+
+        dialog.remote_keychain_checkbox.setChecked(True)
+        assert (
+            dialog.get_settings()["remote_vault_use_system_keychain"] is True
+        )
+    finally:
+        dialog.deleteLater()
+
+    settings.set_setting("remote_vault_use_system_keychain", True)
+    dialog = SettingsDialog(None, settings, ThemeManager(settings))
+    try:
+        assert dialog.remote_keychain_checkbox.isChecked() is True
+    finally:
+        dialog.deleteLater()
+
+
+class FakeKeychain:
+    def __init__(self, available, label="Fake Keychain"):
+        self._available = available
+        self._label = label
+
+    def available(self):
+        return self._available
+
+    def backend_label(self):
+        return self._label
+
+
+def test_settings_dialog_reports_the_system_keychain_backend(
+    qapp, tmp_path, monkeypatch
+):
+    monkeypatch.setenv("HOME", str(tmp_path))
+    from app.settings_manager import SettingsManager
+    from app.theme_manager import ThemeManager
+    from app.translation_manager import translation_manager
+    from utils.settings_dialog import SettingsDialog
+
+    settings = SettingsManager()
+    dialog = SettingsDialog(
+        None,
+        settings,
+        ThemeManager(settings),
+        keychain=FakeKeychain(True, "SecretService Keyring"),
+    )
+    try:
+        expected = translation_manager.translate(
+            "SettingsDialog", "System keychain: {backend}"
+        ).format(backend="SecretService Keyring")
+        assert dialog.remote_keychain_status_label.text() == expected
+        assert dialog.remote_keychain_status_label.isHidden() is False
+    finally:
+        dialog.deleteLater()
+
+
+def test_settings_dialog_reports_an_unavailable_system_keychain(
+    qapp, tmp_path, monkeypatch
+):
+    monkeypatch.setenv("HOME", str(tmp_path))
+    from app.settings_manager import SettingsManager
+    from app.theme_manager import ThemeManager
+    from app.translation_manager import translation_manager
+    from utils.settings_dialog import SettingsDialog
+
+    settings = SettingsManager()
+    dialog = SettingsDialog(
+        None,
+        settings,
+        ThemeManager(settings),
+        keychain=FakeKeychain(False),
+    )
+    try:
+        expected = translation_manager.translate(
+            "SettingsDialog",
+            "The system keychain is unavailable; QuickFile asks for the "
+            "master password.",
+        )
+        assert dialog.remote_keychain_status_label.text() == expected
+    finally:
+        dialog.deleteLater()

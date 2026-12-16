@@ -11,6 +11,7 @@ from PyQt6.QtWidgets import QWidget, QVBoxLayout, QHBoxLayout, QLineEdit, QCombo
     QToolButton
 
 from app.plugin_manager import PluginManager
+from app.remote.keychain import VaultKeychain
 from app.remote.operations import RemoteOperationManager
 from app.remote.paths import build_remote_path, is_remote_path, parse_remote_path
 from app.remote.profiles import RemoteProfileStore
@@ -580,8 +581,12 @@ class FolderBrowser(QWidget):
         self.keyboard_event_manager = keyboard_event_manager
         self.remote_profiles = RemoteProfileStore(settings_manager)
         self.remote_vault = RemotePasswordVault()
+        self.remote_keychain = VaultKeychain(settings_manager)
         self.remote_sessions = RemoteSessionManager(
-            plugin_manager, self.remote_profiles, self.remote_vault
+            plugin_manager,
+            self.remote_profiles,
+            self.remote_vault,
+            keychain=self.remote_keychain,
         )
         self.remote_transfers = RemoteTransferManager(self.remote_sessions)
         self.remote_operations = RemoteOperationManager(self.remote_sessions)

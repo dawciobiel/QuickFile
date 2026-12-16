@@ -13,6 +13,7 @@ rarfile==4.2               # RAR archive support
 py7zr==0.22.0              # 7z archive support
 Send2Trash==1.8.3          # Cross-platform safe delete
 cryptography==44.0.2       # Encrypted remote password vault
+keyring==25.4.1            # System keychain for the vault master password
 paramiko==3.5.0            # SFTP remote file system
 
 # GUI stack (Qt6) - must match the PyQt6 used by flake.nix

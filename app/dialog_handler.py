@@ -301,11 +301,12 @@ class DialogHandler:
             if master_password is None:
                 return
         elif not sessions.vault_unlocked():
-            master_password = ask_master_password(
-                self.main_window, creating=False
-            )
-            if master_password is None:
-                return
+            if not sessions.try_unlock_from_keychain():
+                master_password = ask_master_password(
+                    self.main_window, creating=False
+                )
+                if master_password is None:
+                    return
         try:
             sessions.remember_password(
                 profile, password, master_password
@@ -339,7 +340,17 @@ class DialogHandler:
 
     def open_general_settings_dialog(self, checked=False):
         action_logger.log_action("open_settings")
-        dialog = SettingsDialog(self.main_window, self.settings_manager, self.main_window.theme_manager, self.main_window.notification_manager)
+        dialog = SettingsDialog(
+            self.main_window,
+            self.settings_manager,
+            self.main_window.theme_manager,
+            self.main_window.notification_manager,
+            keychain=getattr(
+                getattr(self.main_window, "folder_browser", None),
+                "remote_keychain",
+                None,
+            ),
+        )
         if dialog.exec() == QDialog.DialogCode.Accepted:
             new_settings = dialog.get_settings()
             action_logger.log_action("save_settings", settings=new_settings)

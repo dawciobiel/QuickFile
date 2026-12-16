@@ -34,21 +34,61 @@ class RemoteSessionManager:
         plugin_manager,
         profile_store: RemoteProfileStore,
         vault: RemotePasswordVault | None = None,
+        keychain=None,
     ):
         self._plugin_manager = plugin_manager
         self._profile_store = profile_store
         self._vault = vault
+        self._keychain = keychain
         self._sessions = {}
 
     @property
     def vault(self) -> RemotePasswordVault | None:
         return self._vault
 
+    @property
+    def keychain(self):
+        return self._keychain
+
     def vault_exists(self) -> bool:
         return self._vault is not None and self._vault.exists()
 
     def vault_unlocked(self) -> bool:
         return self._vault is not None and self._vault.is_unlocked
+
+    def _remember_master_password(self, master_password: str | None) -> None:
+        if master_password and self._keychain is not None:
+            self._keychain.remember(master_password)
+
+    def try_unlock_from_keychain(self) -> bool:
+        """Unlocks the vault with the password stored in the OS keychain.
+
+        Returns ``False`` when the keychain is disabled, empty or holds a
+        password that no longer opens the vault. A stale entry is removed so
+        the caller can ask the user for the master password.
+        """
+        vault = self._vault
+        if vault is None:
+            return False
+        if vault.is_unlocked:
+            return True
+        if not vault.exists() or self._keychain is None:
+            return False
+        master_password = self._keychain.recall()
+        if not master_password:
+            return False
+        try:
+            vault.unlock(master_password)
+        except RemoteVaultError as error:
+            logging.info(
+                "The master password in the system keychain cannot open "
+                "the vault: %s",
+                error,
+            )
+            self._keychain.forget()
+            return False
+        logging.info("Unlocked the password vault with the system keychain.")
+        return True
 
     def _require_vault(self) -> RemotePasswordVault:
         if self._vault is None:
@@ -61,19 +101,34 @@ class RemoteSessionManager:
 
     def create_vault(self, master_password: str) -> None:
         self._require_vault().create(master_password)
+        self._remember_master_password(master_password)
 
     def unlock_vault(self, master_password: str) -> None:
         self._require_vault().unlock(master_password)
+        self._remember_master_password(master_password)
 
-    def lock_vault(self) -> None:
-        if self._vault is not None:
-            self._vault.lock()
+    def lock_vault(self, forget_keychain: bool = True) -> None:
+        """Locks the vault and, when it was open, removes its keychain entry.
+
+        ``close_all`` passes ``forget_keychain=False``: quitting the
+        application must not discard the cached master password, otherwise
+        the keychain could never unlock the vault on the next launch.
+        """
+        if self._vault is None:
+            return
+        was_unlocked = self._vault.is_unlocked
+        self._vault.lock()
+        if was_unlocked and forget_keychain and self._keychain is not None:
+            self._keychain.forget()
 
     def destroy_vault(self) -> None:
         self._require_vault().destroy()
+        if self._keychain is not None:
+            self._keychain.forget()
 
     def change_vault_master_password(self, new_master_password: str) -> None:
         self._require_vault().change_master_password(new_master_password)
+        self._remember_master_password(new_master_password)
 
     def saved_password_entries(self) -> list[tuple[str, str]]:
         """Lists stored profiles; requires an existing, unlocked vault."""
@@ -95,13 +150,15 @@ class RemoteSessionManager:
         if self._vault is None or not self._vault.exists():
             return None
         if not self._vault.is_unlocked:
-            if master_password is None:
+            if master_password is not None:
+                self._vault.unlock(master_password)
+                self._remember_master_password(master_password)
+            elif not self.try_unlock_from_keychain():
                 raise RemoteVaultLocked(
                     translation_manager.translate(
                         "RemoteVault", "The password vault is locked."
                     )
                 )
-            self._vault.unlock(master_password)
         return self._vault.get(profile.protocol, profile.name)
 
     def remember_password(
@@ -126,14 +183,17 @@ class RemoteSessionManager:
                     )
                 )
             self._vault.create(master_password)
+            self._remember_master_password(master_password)
         elif not self._vault.is_unlocked:
-            if master_password is None:
+            if master_password is not None:
+                self._vault.unlock(master_password)
+                self._remember_master_password(master_password)
+            elif not self.try_unlock_from_keychain():
                 raise RemoteVaultLocked(
                     translation_manager.translate(
                         "RemoteVault", "The password vault is locked."
                     )
                 )
-            self._vault.unlock(master_password)
         self._vault.set(profile.protocol, profile.name, password)
 
     def forget_password(self, profile: RemoteProfile) -> bool:
@@ -225,4 +285,6 @@ class RemoteSessionManager:
     def close_all(self) -> None:
         for scheme, profile_name in list(self._sessions):
             self.close(scheme, profile_name)
-        self.lock_vault()
+        # Keep the keychain entry: the next launch may unlock the vault without
+        # asking for the master password again.
+        self.lock_vault(forget_keychain=False)

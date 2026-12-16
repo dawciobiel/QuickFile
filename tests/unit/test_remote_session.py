@@ -68,14 +68,40 @@ class FakePluginManager:
         return self.plugin if scheme == "ftp" else None
 
 
-def make_manager(fail=False, vault=None):
+class MemoryKeychain:
+    """Records every interaction instead of touching the OS keychain."""
+
+    def __init__(self, master_password=None):
+        self.master_password = master_password
+        self.remembered = []
+        self.recall_calls = 0
+        self.forget_calls = 0
+
+    def remember(self, master_password):
+        self.remembered.append(master_password)
+        self.master_password = master_password
+        return True
+
+    def recall(self):
+        self.recall_calls += 1
+        return self.master_password
+
+    def forget(self):
+        self.forget_calls += 1
+        self.master_password = None
+        return True
+
+
+def make_manager(fail=False, vault=None, keychain=None):
     settings = FakeSettingsManager()
     store = RemoteProfileStore(settings)
     profile = store.save(
         RemoteProfile("Work", "ftp", "ftp.example.com", 21, "alice", "/pub")
     )
     plugin = FakePlugin(fail=fail)
-    manager = RemoteSessionManager(FakePluginManager(plugin), store, vault)
+    manager = RemoteSessionManager(
+        FakePluginManager(plugin), store, vault, keychain=keychain
+    )
     return manager, profile, plugin
 
 
@@ -133,9 +159,11 @@ def test_close_all_closes_every_provider():
     assert manager.has_session("ftp", profile.name) is False
 
 
-def make_vault_manager(tmp_path, fail=False):
+def make_vault_manager(tmp_path, fail=False, keychain=None):
     vault = RemotePasswordVault(str(tmp_path / "secrets.vault"))
-    manager, profile, plugin = make_manager(fail=fail, vault=vault)
+    manager, profile, plugin = make_manager(
+        fail=fail, vault=vault, keychain=keychain
+    )
     return manager, profile, plugin, vault
 
 
@@ -223,3 +251,138 @@ def test_managing_the_vault_lists_changes_and_deletes_entries(tmp_path):
 
     manager.destroy_vault()
     assert vault.exists() is False
+
+
+def test_creating_or_unlocking_the_vault_caches_the_master_password(tmp_path):
+    keychain = MemoryKeychain()
+    manager, _profile, _plugin, _vault = make_vault_manager(
+        tmp_path, keychain=keychain
+    )
+
+    manager.create_vault("master-secret")
+    assert keychain.master_password == "master-secret"
+
+    manager.lock_vault()
+    assert keychain.master_password is None
+
+    manager.unlock_vault("master-secret")
+    assert keychain.master_password == "master-secret"
+
+
+def test_a_locked_vault_unlocks_from_the_keychain(tmp_path):
+    keychain = MemoryKeychain("master-secret")
+    manager, profile, _plugin, vault = make_vault_manager(
+        tmp_path, keychain=keychain
+    )
+    manager.create_vault("master-secret")
+    manager.remember_password(profile, "server-secret")
+    vault.lock()
+
+    assert manager.saved_password(profile) == "server-secret"
+    assert keychain.recall_calls == 1
+    assert vault.is_unlocked is True
+
+
+def test_locking_the_vault_forgets_the_keychain_entry(tmp_path):
+    keychain = MemoryKeychain()
+    manager, profile, _plugin, _vault = make_vault_manager(
+        tmp_path, keychain=keychain
+    )
+    manager.create_vault("master-secret")
+    manager.remember_password(profile, "server-secret")
+
+    manager.lock_vault()
+
+    assert keychain.master_password is None
+    with pytest.raises(RemoteVaultLocked):
+        manager.saved_password(profile)
+
+
+def test_locking_an_already_locked_vault_keeps_the_keychain_entry(
+    tmp_path,
+):
+    keychain = MemoryKeychain("master-secret")
+    manager, _profile, _plugin, vault = make_vault_manager(
+        tmp_path, keychain=keychain
+    )
+    manager.create_vault("master-secret")
+    vault.lock()
+
+    manager.lock_vault()
+
+    assert keychain.master_password == "master-secret"
+
+
+def test_closing_every_session_keeps_the_keychain_for_the_next_launch(
+    tmp_path,
+):
+    keychain = MemoryKeychain()
+    manager, profile, _plugin, vault = make_vault_manager(
+        tmp_path, keychain=keychain
+    )
+    manager.create_vault("master-secret")
+    manager.remember_password(profile, "server-secret")
+    manager.open(profile, "server-secret")
+
+    manager.close_all()
+
+    assert vault.is_unlocked is False
+    assert keychain.master_password == "master-secret"
+
+
+def test_a_stale_keychain_entry_is_removed_and_the_user_is_asked(
+    tmp_path,
+):
+    keychain = MemoryKeychain()
+    manager, profile, _plugin, vault = make_vault_manager(
+        tmp_path, keychain=keychain
+    )
+    manager.create_vault("master-secret")
+    manager.remember_password(profile, "server-secret")
+    keychain.master_password = "wrong-master"
+    vault.lock()
+
+    with pytest.raises(RemoteVaultLocked):
+        manager.saved_password(profile)
+
+    assert keychain.master_password is None
+    assert vault.is_unlocked is False
+
+
+def test_an_explicit_master_password_is_cached_too(tmp_path):
+    keychain = MemoryKeychain()
+    manager, profile, _plugin, vault = make_vault_manager(
+        tmp_path, keychain=keychain
+    )
+    manager.create_vault("master-secret")
+    manager.remember_password(profile, "server-secret")
+    keychain.master_password = None
+    vault.lock()
+
+    assert manager.saved_password(profile, "master-secret") == "server-secret"
+    assert keychain.master_password == "master-secret"
+
+
+def test_destroying_the_vault_forgets_the_keychain_entry(tmp_path):
+    keychain = MemoryKeychain()
+    manager, _profile, _plugin, _vault = make_vault_manager(
+        tmp_path, keychain=keychain
+    )
+    manager.create_vault("master-secret")
+
+    manager.destroy_vault()
+
+    assert keychain.master_password is None
+    assert keychain.forget_calls == 1
+
+
+def test_changing_the_master_password_updates_the_keychain(tmp_path):
+    keychain = MemoryKeychain()
+    manager, _profile, _plugin, _vault = make_vault_manager(
+        tmp_path, keychain=keychain
+    )
+    manager.create_vault("master-secret")
+
+    manager.change_vault_master_password("new-master")
+
+    assert keychain.master_password == "new-master"
