@@ -49,6 +49,7 @@ class SettingsManager:
             "system_notifications_enabled": False,
             "update_channel": "stable",
             "remote_vault_auto_lock_minutes": 15,
+            "remote_vault_use_system_keychain": False,
             "plugin_settings": {},
         }
         

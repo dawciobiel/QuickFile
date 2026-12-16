@@ -42,6 +42,9 @@ class SettingsHandler:
 
     def apply_general_settings(self, new_settings: dict):
         """Applies the general settings received from the settings dialog."""
+        previous_keychain = self.settings_manager.get_setting(
+            "remote_vault_use_system_keychain", False
+        )
         # Update settings in SettingsManager
         for key, value in new_settings.items():
             self.settings_manager.set_setting(key, value)
@@ -82,6 +85,16 @@ class SettingsHandler:
             auto_lock = getattr(self.main_window, "vault_auto_lock", None)
             if auto_lock is not None:
                 auto_lock.reload()
+
+        if (
+            "remote_vault_use_system_keychain" in new_settings
+            and previous_keychain
+            and not new_settings["remote_vault_use_system_keychain"]
+        ):
+            browser = getattr(self.main_window, "folder_browser", None)
+            keychain = getattr(browser, "remote_keychain", None)
+            if keychain is not None:
+                keychain.forget()
 
         logging.info("General settings applied successfully.")
 

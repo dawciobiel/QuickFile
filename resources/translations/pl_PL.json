@@ -1236,5 +1236,13 @@
     "VaultManagementDialog.Remove the saved password for '{profile}'?": "Usunąć zapisane hasło dla '{profile}'?",
     "VaultManagementDialog.Delete Encrypted Vault": "Usuń zaszyfrowany magazyn",
     "VaultManagementDialog.Delete the encrypted vault and all saved passwords? This cannot be undone.": "Usunąć zaszyfrowany magazyn i wszystkie zapisane hasła? Tej operacji nie można cofnąć.",
+    "SettingsDialog.Store the master password in the system keychain": "Zapisuj hasło główne w systemowym keychainie",
+    "SettingsDialog.The master password is saved when the vault is unlocked. Locking the vault, including the inactivity lock, removes it. Without a keychain QuickFile asks for the master password.": "Hasło główne jest zapisywane przy odblokowaniu magazynu. Zablokowanie magazynu, także automatyczne po bezczynności, usuwa je. Bez keychaina QuickFile pyta o hasło główne.",
+    "SystemKeychain.The system keychain is not available.": "Systemowy keychain jest niedostępny.",
+    "SystemKeychain.The system keychain is not available: {error}": "Systemowy keychain jest niedostępny: {error}",
+    "SystemKeychain.Could not read the master password from the system keychain: {error}": "Nie udało się odczytać hasła głównego z systemowego keychaina: {error}",
+    "SystemKeychain.Could not save the master password in the system keychain: {error}": "Nie udało się zapisać hasła głównego w systemowym keychainie: {error}",
+    "SettingsDialog.System keychain: {backend}": "Systemowy keychain: {backend}",
+    "SettingsDialog.The system keychain is unavailable; QuickFile asks for the master password.": "Systemowy keychain jest niedostępny; QuickFile pyta o hasło główne.",
     "MenuPanel.Manage Saved Passwords...": "Zarządzaj zapisanymi hasłami..."
 }

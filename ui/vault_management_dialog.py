@@ -185,6 +185,9 @@ class VaultManagementDialog(QDialog):
         self._refresh()
 
     def unlock_vault(self):
+        if self._sessions.try_unlock_from_keychain():
+            self._refresh()
+            return
         master_password = ask_master_password(self, creating=False)
         if master_password is None:
             return

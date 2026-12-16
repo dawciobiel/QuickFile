@@ -28,7 +28,7 @@ from utils.resource_path import RESOURCE_FAMILIES, get_resource_path
 
 
 class SettingsDialog(QDialog):
-    def __init__(self, parent, settings_manager: SettingsManager, theme_manager: ThemeManager, notification_manager=None):
+    def __init__(self, parent, settings_manager: SettingsManager, theme_manager: ThemeManager, notification_manager=None, keychain=None):
         super().__init__(parent)
         uic.loadUi(get_resource_path("ui/settings_dialog.ui"), self)
         translate_widgets(self)
@@ -36,6 +36,7 @@ class SettingsDialog(QDialog):
         self.settings_manager = settings_manager
         self.theme_manager = theme_manager
         self.notification_manager = notification_manager
+        self.keychain = keychain
         if self.notification_manager is None and parent is not None:
             self.notification_manager = getattr(
                 parent, "notification_manager", None
@@ -114,6 +115,26 @@ class SettingsDialog(QDialog):
         )
         remote_note.setWordWrap(True)
         remote_group_layout.addWidget(remote_note)
+        self.remote_keychain_checkbox = QCheckBox(
+            translation_manager.translate(
+                "SettingsDialog",
+                "Store the master password in the system keychain",
+            )
+        )
+        remote_group_layout.addWidget(self.remote_keychain_checkbox)
+        self.remote_keychain_status_label = QLabel()
+        self.remote_keychain_status_label.setWordWrap(True)
+        remote_group_layout.addWidget(self.remote_keychain_status_label)
+        keychain_note = QLabel(
+            translation_manager.translate(
+                "SettingsDialog",
+                "The master password is saved when the vault is unlocked. "
+                "Locking the vault, including the inactivity lock, removes it. "
+                "Without a keychain QuickFile asks for the master password.",
+            )
+        )
+        keychain_note.setWordWrap(True)
+        remote_group_layout.addWidget(keychain_note)
         remote_layout.addWidget(remote_group)
         remote_layout.addStretch()
         self.stackedWidget.addWidget(remote_page)
@@ -339,6 +360,11 @@ class SettingsDialog(QDialog):
             )
         except (TypeError, ValueError):
             self.current_remote_vault_auto_lock_minutes = 15
+        self.current_remote_vault_use_system_keychain = bool(
+            self.settings_manager.get_setting(
+                "remote_vault_use_system_keychain", False
+            )
+        )
 
         self.selected_insert_selection_text_color = self.current_insert_selection_text_color
         
@@ -403,6 +429,9 @@ class SettingsDialog(QDialog):
         )
         self.remote_auto_lock_minutes_spinbox.setEnabled(
             self.current_remote_vault_auto_lock_minutes > 0
+        )
+        self.remote_keychain_checkbox.setChecked(
+            self.current_remote_vault_use_system_keychain
         )
         for task_type, checkbox in self.notification_checkboxes.items():
             setting_key = f"notify_on_{task_type.name.lower()}"
@@ -563,6 +592,25 @@ class SettingsDialog(QDialog):
         self.buttonBox.button(QDialogButtonBox.StandardButton.Cancel).setText(translation_manager.translate("SettingsDialog", "Cancel"))
 
         self.category_tree.setCurrentIndex(self.tree_model.index(0, 0))
+        self._refresh_keychain_status()
+
+    def _refresh_keychain_status(self):
+        """Shows whether the opt-in keychain can actually be used here."""
+        if self.keychain is None:
+            self.remote_keychain_status_label.hide()
+            return
+        if self.keychain.available():
+            text = translation_manager.translate(
+                "SettingsDialog", "System keychain: {backend}"
+            ).format(backend=self.keychain.backend_label())
+        else:
+            text = translation_manager.translate(
+                "SettingsDialog",
+                "The system keychain is unavailable; QuickFile asks for the "
+                "master password.",
+            )
+        self.remote_keychain_status_label.setText(text)
+        self.remote_keychain_status_label.show()
 
     def _connect_signals(self):
         self.category_tree.selectionModel().currentRowChanged.connect(self.change_page)
@@ -652,6 +700,9 @@ class SettingsDialog(QDialog):
                 self.remote_auto_lock_minutes_spinbox.value()
                 if self.remote_auto_lock_checkbox.isChecked()
                 else 0
+            ),
+            "remote_vault_use_system_keychain": (
+                self.remote_keychain_checkbox.isChecked()
             ),
         }
         
