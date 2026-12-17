@@ -586,6 +586,16 @@ def test_manage_saved_passwords_delegates_to_the_dialog_handler(
     mock_show_info.assert_not_called()
 
 
+@patch('app.application_logic_handler.show_info_message')
+def test_manage_ssh_host_keys_delegates_to_the_dialog_handler(
+    mock_show_info, app_logic_handler
+):
+    app_logic_handler.manage_ssh_host_keys()
+
+    app_logic_handler.dialog_handler.manage_ssh_host_keys.assert_called_once_with()
+    mock_show_info.assert_not_called()
+
+
 def test_f3_on_a_remote_file_uses_the_remote_viewer(app_logic_handler):
     app_logic_handler.ui_state_provider.get_current_selected_path.return_value = (
         "ftp://Work/pub/readme.txt"

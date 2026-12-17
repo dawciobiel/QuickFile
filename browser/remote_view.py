@@ -45,6 +45,7 @@ from app.remote.paths import (
     remote_parent,
 )
 from app.remote.session import RemoteSessionError
+from app.remote.ssh_keys import private_key_needs_passphrase
 from app.remote.vault import RemoteVaultError, RemoteVaultLocked
 from app.translation_manager import translation_manager
 from plugins.base import AbstractFileSystemModel, AbstractFileView
@@ -427,15 +428,24 @@ class RemoteFileView(AbstractFileView):
         return stored
 
     def _ask_password(self, profile):
+        private_key = getattr(profile, "private_key", "") or ""
+        if private_key and not private_key_needs_passphrase(private_key):
+            return ""
         stored = self._stored_password(profile)
         if stored is not None:
             return stored
+        if private_key:
+            prompt = translation_manager.translate(
+                "RemoteFileView", "Passphrase for '{profile}':"
+            ).format(profile=profile.name)
+        else:
+            prompt = translation_manager.translate(
+                "RemoteFileView", "Password for '{profile}':"
+            ).format(profile=profile.name)
         password, accepted = QInputDialog.getText(
             self,
             translation_manager.translate("RemoteFileView", "Remote Connection"),
-            translation_manager.translate("RemoteFileView", "Password for '{profile}':").format(
-                profile=profile.name
-            ),
+            prompt,
             QLineEdit.EchoMode.Password,
         )
         if not accepted:
@@ -446,8 +456,9 @@ class RemoteFileView(AbstractFileView):
         """Makes sure this panel has an authenticated session.
 
         The connection dialog and transfers run before a background listing
-        starts, so they need a synchronous way to ask for a missing password.
-        Returns ``False`` when the user cancels or the profile is gone.
+        starts, so they need a synchronous way to ask for a missing password
+        or key passphrase. Returns ``False`` when the user cancels or the
+        profile is gone.
         """
         parsed = parse_remote_path(self._current_path)
         if parsed is None:
