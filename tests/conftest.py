@@ -2,13 +2,14 @@
 # This file is part of QuickFile and is licensed under the GPLv3.
 # See LICENSE file for details.
 
+import gc
 import logging
 import os
 import shutil
 import time
 
 import pytest
-from PyQt6.QtCore import QTimer, QEventLoop, QObject
+from PyQt6.QtCore import QTimer, QEventLoop, QObject, QEvent
 from PyQt6.QtWidgets import QApplication, QMainWindow
 
 from app.background_task_manager import BackgroundTaskManager
@@ -114,6 +115,24 @@ def qapp():
         app = QApplication([])
     yield app
     app.quit()
+
+
+@pytest.fixture(autouse=True)
+def _destroy_leftover_qt_objects_on_the_main_thread():
+    """Collects Qt objects while tests still run on the GUI thread.
+
+    Qt widgets and watchers owned by Python cycles are otherwise collected by
+    the next thread that triggers garbage collection (for example an FTP
+    server thread), which can leave socket notifiers registered on the wrong
+    thread and make pytest-qt's processEvents() loop forever.
+    """
+    yield
+    app = QApplication.instance()
+    if app is None:
+        return
+    gc.collect()
+    app.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+    app.processEvents()
 
 
 def _install_external_plugin_sources(external_dir, install_dir):
