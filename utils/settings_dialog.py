@@ -2,11 +2,19 @@
 # This file is part of QuickFile and is licensed under the GPLv3.
 # See LICENSE file for details.
 
+import os
+
 from PyQt6 import uic
 from PyQt6.QtCore import Qt, QSize
 from PyQt6.QtGui import QColor, QPixmap, QIcon, QStandardItemModel, QStandardItem
-from PyQt6.QtWidgets import QDialog, QPushButton, QColorDialog, QDialogButtonBox, QCheckBox, QComboBox, QFrame, QGroupBox, QHBoxLayout, QLabel, QMessageBox, QSpinBox, QSystemTrayIcon, QVBoxLayout, QWidget
+from PyQt6.QtWidgets import QDialog, QPushButton, QColorDialog, QDialogButtonBox, QCheckBox, QComboBox, QFileDialog, QFrame, QGroupBox, QHBoxLayout, QLabel, QMessageBox, QSpinBox, QSystemTrayIcon, QVBoxLayout, QWidget
 
+from app.application_icon import (
+    DEFAULT_APP_ICON,
+    bundled_app_icons,
+    is_bundled_app_icon,
+    is_valid_app_icon_file,
+)
 from app.remote.auto_lock import (
     MAX_AUTO_LOCK_MINUTES,
     MIN_AUTO_LOCK_MINUTES,
@@ -336,6 +344,9 @@ class SettingsDialog(QDialog):
         self.current_language_mode = self.settings_manager.get_setting("language_mode")
         self.current_manual_language = self.settings_manager.get_setting("manual_language")
         self.current_theme = self.settings_manager.get_setting("theme", "dark")
+        self.current_app_icon = self.settings_manager.get_setting(
+            "app_icon", DEFAULT_APP_ICON
+        )
         self.current_use_internal_viewer = self.settings_manager.get_setting("use_internal_viewer", True)
         self.current_use_internal_editor = self.settings_manager.get_setting("use_internal_editor", True)
         self.current_viewer_command = self.settings_manager.get_setting("viewer_command")
@@ -388,6 +399,8 @@ class SettingsDialog(QDialog):
         index = self.theme_combo.findData(self.current_theme)
         if index != -1:
             self.theme_combo.setCurrentIndex(index)
+
+        self._select_app_icon(self.current_app_icon)
             
         self.use_internal_viewer_checkbox.setChecked(self.current_use_internal_viewer)
         self.use_internal_editor_checkbox.setChecked(self.current_use_internal_editor)
@@ -501,6 +514,44 @@ class SettingsDialog(QDialog):
             self.restore_bundled_resources
         )
         self.appearance_page.layout().insertWidget(1, self.resource_group)
+
+        self.app_icon_group = QGroupBox(
+            translation_manager.translate("SettingsDialog", "Application Icon")
+        )
+        self.app_icon_group.setLayout(QVBoxLayout(self.app_icon_group))
+        app_icon_note = QLabel(
+            translation_manager.translate(
+                "SettingsDialog",
+                "Choose the icon used for the QuickFile window and application.",
+            )
+        )
+        app_icon_note.setWordWrap(True)
+        self.app_icon_group.layout().addWidget(app_icon_note)
+        app_icon_row = QHBoxLayout()
+        self.app_icon_combo = QComboBox()
+        self.app_icon_combo.setIconSize(QSize(32, 32))
+        for path in bundled_app_icons():
+            if path == DEFAULT_APP_ICON:
+                label = translation_manager.translate(
+                    "SettingsDialog", "Default (app_icon.ico)"
+                )
+            else:
+                label = os.path.basename(path)
+            self.app_icon_combo.addItem(
+                QIcon(get_resource_path(path)), label, path
+            )
+        app_icon_row.addWidget(self.app_icon_combo, 1)
+        self.choose_custom_app_icon_button = QPushButton(
+            translation_manager.translate(
+                "SettingsDialog", "Choose Custom Icon..."
+            )
+        )
+        self.choose_custom_app_icon_button.clicked.connect(
+            self._choose_custom_app_icon
+        )
+        app_icon_row.addWidget(self.choose_custom_app_icon_button)
+        self.app_icon_group.layout().addLayout(app_icon_row)
+        self.appearance_page.layout().insertWidget(1, self.app_icon_group)
 
         self.external_editors_group.setTitle(translation_manager.translate("SettingsDialog", "External Editors"))
         self.use_internal_viewer_checkbox.setText(translation_manager.translate("SettingsDialog", "Use built-in viewer (F3)"))
@@ -671,6 +722,64 @@ class SettingsDialog(QDialog):
             self.selected_insert_selection_text_color = color.name()
             self._update_color_button_icon(self.insert_text_color_button, self.selected_insert_selection_text_color)
 
+    def _remove_custom_app_icon_choices(self):
+        for index in range(self.app_icon_combo.count() - 1, -1, -1):
+            if not is_bundled_app_icon(self.app_icon_combo.itemData(index)):
+                self.app_icon_combo.removeItem(index)
+
+    def _add_custom_app_icon_choice(self, path):
+        self._remove_custom_app_icon_choices()
+        label = translation_manager.translate(
+            "SettingsDialog", "Custom: {filename}"
+        ).format(filename=os.path.basename(path))
+        self.app_icon_combo.addItem(QIcon(path), label, path)
+        return self.app_icon_combo.count() - 1
+
+    def _select_app_icon(self, value):
+        index = self.app_icon_combo.findData(value)
+        if index < 0 and isinstance(value, str) and value:
+            candidate = os.path.expanduser(value)
+            if os.path.isabs(candidate) and is_valid_app_icon_file(candidate):
+                index = self._add_custom_app_icon_choice(candidate)
+        if index < 0:
+            index = self.app_icon_combo.findData(DEFAULT_APP_ICON)
+        if index >= 0:
+            self.app_icon_combo.setCurrentIndex(index)
+
+    def _choose_custom_app_icon(self):
+        current = self.app_icon_combo.currentData()
+        start_dir = ""
+        if isinstance(current, str) and os.path.isabs(current):
+            start_dir = os.path.dirname(current)
+        path, _ = QFileDialog.getOpenFileName(
+            self,
+            translation_manager.translate(
+                "SettingsDialog", "Choose Application Icon"
+            ),
+            start_dir,
+            translation_manager.translate(
+                "SettingsDialog",
+                "Image files (*.png *.jpg *.jpeg *.ico *.bmp *.gif *.svg "
+                "*.webp *.icns);;All files (*)",
+            ),
+        )
+        if not path:
+            return
+        if not is_valid_app_icon_file(path):
+            QMessageBox.warning(
+                self,
+                translation_manager.translate(
+                    "SettingsDialog", "Choose Application Icon"
+                ),
+                translation_manager.translate(
+                    "SettingsDialog",
+                    "The selected file is not a valid icon image.",
+                ),
+            )
+            return
+        index = self._add_custom_app_icon_choice(path)
+        self.app_icon_combo.setCurrentIndex(index)
+
     def get_settings(self):
         settings = {
             "showDotFiles": self.show_dot_files_checkbox.isChecked(),
@@ -680,6 +789,9 @@ class SettingsDialog(QDialog):
             "language_mode": "auto" if self.auto_language_radio.isChecked() else "manual",
             "manual_language": self.language_combo.currentData(),
             "theme": self.theme_combo.currentData(),
+            "app_icon": (
+                self.app_icon_combo.currentData() or DEFAULT_APP_ICON
+            ),
             "use_internal_viewer": self.use_internal_viewer_checkbox.isChecked(),
             "use_internal_editor": self.use_internal_editor_checkbox.isChecked(),
             "viewer_command": self.viewer_command_edit.text(),
