@@ -645,6 +645,10 @@ class ApplicationLogicHandler(QObject):
         self.dialog_handler.lock_saved_passwords()
 
     @handle_error
+    def manage_ssh_host_keys(self, checked=False):
+        self.dialog_handler.manage_ssh_host_keys()
+
+    @handle_error
     def open_general_settings_dialog(self, checked=False):
         new_settings = self.dialog_handler.open_general_settings_dialog()
         if new_settings:

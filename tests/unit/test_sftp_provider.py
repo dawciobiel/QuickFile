@@ -79,18 +79,36 @@ def other_host_key():
 
 
 class _TestSshServer(paramiko.ServerInterface):
-    def __init__(self, username, password, record_auth):
+    def __init__(self, username, password, record_auth, authorized_key=None, record_method=None):
         self.username = username
         self.password = password
         self.record_auth = record_auth
+        self.authorized_key = authorized_key
+        self.record_method = record_method
 
     def check_auth_password(self, username, password):
         self.record_auth()
+        if self.record_method is not None:
+            self.record_method("password")
         if username == self.username and password == self.password:
             return paramiko.AUTH_SUCCESSFUL
         return paramiko.AUTH_FAILED
 
+    def check_auth_publickey(self, username, key):
+        self.record_auth()
+        if self.record_method is not None:
+            self.record_method("publickey")
+        if (
+            username == self.username
+            and self.authorized_key is not None
+            and key.get_base64() == self.authorized_key.get_base64()
+        ):
+            return paramiko.AUTH_SUCCESSFUL
+        return paramiko.AUTH_FAILED
+
     def get_allowed_auths(self, username):
+        if self.authorized_key is not None:
+            return "publickey,password"
         return "password"
 
     def check_channel_request(self, kind, chanid):
@@ -217,15 +235,17 @@ class _TestSftpServerInterface(paramiko.SFTPServerInterface):
 
 
 class _SftpTestServer:
-    def __init__(self, root, host_key, username="user", password="pass"):
+    def __init__(self, root, host_key, username="user", password="pass", authorized_key=None):
         self.root = root
         self.host_key = host_key
         self.username = username
         self.password = password
+        self.authorized_key = authorized_key
         self._stop = threading.Event()
         self._transports = []
         self._threads = []
         self.auth_attempts = 0
+        self.auth_methods = []
         self.socket = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
         self.socket.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
         self.socket.bind(("127.0.0.1", 0))
@@ -254,9 +274,16 @@ class _SftpTestServer:
     def _record_auth(self):
         self.auth_attempts += 1
 
+    def _record_method(self, method):
+        self.auth_methods.append(method)
+
     def _handle(self, connection):
         interface = _TestSshServer(
-            self.username, self.password, self._record_auth
+            self.username,
+            self.password,
+            self._record_auth,
+            authorized_key=self.authorized_key,
+            record_method=self._record_method,
         )
         transport = paramiko.Transport(connection)
         self._transports.append(transport)
@@ -295,8 +322,13 @@ class _SftpTestServer:
             thread.join(timeout=2)
 
 
+@pytest.fixture(scope="module")
+def user_key():
+    return paramiko.RSAKey.generate(2048)
+
+
 @pytest.fixture
-def sftp_server(tmp_path, host_key, monkeypatch):
+def sftp_server(tmp_path, host_key, user_key, monkeypatch):
     root = tmp_path / "server_root"
     root.mkdir()
     (root / "hello.txt").write_text("hello", encoding="utf-8")
@@ -308,7 +340,7 @@ def sftp_server(tmp_path, host_key, monkeypatch):
     home.mkdir()
     monkeypatch.setenv("HOME", str(home))
 
-    server = _SftpTestServer(str(root), host_key)
+    server = _SftpTestServer(str(root), host_key, authorized_key=user_key)
     try:
         yield {
             "host": "127.0.0.1",
@@ -316,6 +348,7 @@ def sftp_server(tmp_path, host_key, monkeypatch):
             "root": root,
             "home": home,
             "server": server,
+            "user_key": user_key,
         }
     finally:
         server.close()
@@ -653,3 +686,138 @@ def test_a_listing_waits_for_a_running_mutation(provider_module):
         operation.join(timeout=2)
 
     assert operation.is_alive() is False
+
+
+def _write_private_key(tmp_path, key, name="id_rsa", passphrase=None):
+    path = tmp_path / name
+    key.write_private_key_file(str(path), password=passphrase)
+    return path
+
+
+def test_private_key_authentication_uses_the_key_not_a_password(
+    provider_module, sftp_server, tmp_path
+):
+    key_path = _write_private_key(tmp_path, sftp_server["user_key"])
+
+    filesystem = provider_module.SftpFileSystem(
+        _profile(sftp_server, private_key=str(key_path)), "ignored-password"
+    )
+    try:
+        names = {entry.name for entry in filesystem.listdir("/")}
+    finally:
+        filesystem.close()
+
+    assert {"hello.txt", "subdir", "zażółć.txt"} <= names
+    assert "publickey" in sftp_server["server"].auth_methods
+    assert "password" not in sftp_server["server"].auth_methods
+
+
+def test_encrypted_private_key_uses_the_passphrase(
+    provider_module, sftp_server, tmp_path
+):
+    key_path = _write_private_key(
+        tmp_path, sftp_server["user_key"], passphrase="key-secret"
+    )
+
+    filesystem = provider_module.SftpFileSystem(
+        _profile(sftp_server, private_key=str(key_path)), "key-secret"
+    )
+    try:
+        names = {entry.name for entry in filesystem.listdir("/")}
+    finally:
+        filesystem.close()
+
+    assert "hello.txt" in names
+    assert "publickey" in sftp_server["server"].auth_methods
+    assert "password" not in sftp_server["server"].auth_methods
+
+
+@pytest.mark.parametrize("credential", ["", "wrong-passphrase"])
+def test_encrypted_private_key_without_the_passphrase_is_an_authentication_error(
+    provider_module, sftp_server, tmp_path, credential
+):
+    key_path = _write_private_key(
+        tmp_path, sftp_server["user_key"], passphrase="key-secret"
+    )
+    attempts_before = sftp_server["server"].auth_attempts
+
+    filesystem = provider_module.SftpFileSystem(
+        _profile(sftp_server, private_key=str(key_path)), credential
+    )
+    try:
+        with pytest.raises(RemoteAuthenticationError):
+            filesystem.listdir("/")
+    finally:
+        filesystem.close()
+
+    assert sftp_server["server"].auth_attempts == attempts_before
+    assert not _known_hosts(sftp_server).exists()
+
+
+def test_missing_private_key_is_a_file_system_error(
+    provider_module, sftp_server, tmp_path
+):
+    attempts_before = sftp_server["server"].auth_attempts
+
+    filesystem = provider_module.SftpFileSystem(
+        _profile(sftp_server, private_key=str(tmp_path / "missing-key")), ""
+    )
+    try:
+        with pytest.raises(RemoteFileSystemError):
+            filesystem.listdir("/")
+    finally:
+        filesystem.close()
+
+    assert sftp_server["server"].auth_attempts == attempts_before
+
+
+def test_invalid_private_key_is_a_file_system_error(
+    provider_module, sftp_server, tmp_path
+):
+    key_path = tmp_path / "not-a-key"
+    key_path.write_text("not a private key", encoding="utf-8")
+    attempts_before = sftp_server["server"].auth_attempts
+
+    filesystem = provider_module.SftpFileSystem(
+        _profile(sftp_server, private_key=str(key_path)), ""
+    )
+    try:
+        with pytest.raises(RemoteFileSystemError):
+            filesystem.listdir("/")
+    finally:
+        filesystem.close()
+
+    assert sftp_server["server"].auth_attempts == attempts_before
+
+
+def test_changed_host_key_rejects_key_auth_before_connecting(
+    provider_module, sftp_server, tmp_path, other_host_key
+):
+    key_path = _write_private_key(tmp_path, sftp_server["user_key"])
+    filesystem = provider_module.SftpFileSystem(
+        _profile(sftp_server, private_key=str(key_path)), ""
+    )
+    try:
+        filesystem.listdir("/")
+    finally:
+        filesystem.close()
+
+    known_hosts = _known_hosts(sftp_server)
+    expected = (
+        f"[{sftp_server['host']}]:{sftp_server['port']} "
+        f"{other_host_key.get_name()} {other_host_key.get_base64()}\n"
+    )
+    known_hosts.write_text(expected, encoding="utf-8")
+    attempts_before = sftp_server["server"].auth_attempts
+
+    filesystem = provider_module.SftpFileSystem(
+        _profile(sftp_server, private_key=str(key_path)), ""
+    )
+    try:
+        with pytest.raises(RemoteAuthenticationError):
+            filesystem.listdir("/")
+    finally:
+        filesystem.close()
+
+    assert known_hosts.read_text(encoding="utf-8") == expected
+    assert sftp_server["server"].auth_attempts == attempts_before

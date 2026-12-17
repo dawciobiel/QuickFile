@@ -8,10 +8,13 @@ The provider keeps one SSH connection with one SFTP session. Browsing,
 transfers and mutations share the provider lock, so panel refreshes cannot
 interleave requests with a transfer on the same session.
 
-Host keys are checked against the user's OpenSSH ``known_hosts`` and a
-QuickFile-owned ``~/.config/QuickFile/known_hosts``. A previously unknown host
-is trusted on first use and recorded in the QuickFile file; a changed key is
-rejected as an authentication error before any credentials are sent.
+Authentication uses a password, or a private key when the profile contains
+``private_key``. The second constructor argument is the password or key
+passphrase; it is never stored in the profile. Host keys are checked against
+the user's OpenSSH ``known_hosts`` and a QuickFile-owned
+``~/.config/QuickFile/known_hosts``. A previously unknown host is trusted on
+first use and recorded in the QuickFile file; a changed key is rejected as an
+authentication error before any credentials are sent.
 """
 
 import datetime
@@ -20,7 +23,6 @@ import logging
 import os
 import posixpath
 import stat
-import tempfile
 
 import paramiko
 
@@ -30,6 +32,17 @@ from app.plugin_system.api import (
     RemoteFileSystem,
     RemoteFileSystemError,
     RemoteTransferCancelled,
+)
+from app.remote.known_hosts import (
+    KnownHostsError,
+    quickfile_known_hosts_path,
+    save_host_keys,
+)
+from app.remote.ssh_keys import (
+    PrivateKeyError,
+    PrivateKeyPassphraseError,
+    PrivateKeyPassphraseRequired,
+    load_private_key,
 )
 
 DEFAULT_TIMEOUT = 20
@@ -54,37 +67,6 @@ class _TrustOnFirstUsePolicy(paramiko.MissingHostKeyPolicy):
             key.get_name(),
             hostname,
         )
-
-
-def _known_hosts_path():
-    """Location of the writable QuickFile host-key file."""
-    return os.path.join(
-        os.path.expanduser("~"), ".config", "QuickFile", "known_hosts"
-    )
-
-
-def _save_host_keys(host_keys, path):
-    """Writes host keys atomically with owner-only permissions."""
-    directory = os.path.dirname(path)
-    os.makedirs(directory, mode=0o700, exist_ok=True)
-    handle, temporary = tempfile.mkstemp(prefix=".known_hosts.", dir=directory)
-    os.close(handle)
-    try:
-        host_keys.save(temporary)
-        os.chmod(temporary, 0o600)
-        with open(temporary, "rb+") as stream:
-            os.fsync(stream.fileno())
-        os.replace(temporary, path)
-        try:
-            os.chmod(path, 0o600)
-        except OSError:
-            pass
-    except Exception:
-        try:
-            os.unlink(temporary)
-        except OSError:
-            pass
-        raise
 
 
 def _join(path, name):
@@ -126,8 +108,21 @@ class SftpFileSystem(RemoteFileSystem):
         host = self.profile.get("host", "")
         port = int(self.profile.get("port") or 22)
         username = self.profile.get("username") or getpass.getuser()
-        password = self._password
-        known_hosts = _known_hosts_path()
+        credential = self._password
+        known_hosts = quickfile_known_hosts_path()
+        key_path = str(self.profile.get("private_key") or "").strip()
+
+        pkey = None
+        if key_path:
+            try:
+                pkey = load_private_key(key_path, credential)
+            except (
+                PrivateKeyPassphraseRequired,
+                PrivateKeyPassphraseError,
+            ) as error:
+                raise RemoteAuthenticationError(str(error)) from error
+            except PrivateKeyError as error:
+                raise RemoteFileSystemError(str(error)) from error
 
         ssh = paramiko.SSHClient()
         policy = _TrustOnFirstUsePolicy()
@@ -140,7 +135,8 @@ class SftpFileSystem(RemoteFileSystem):
                 hostname=host,
                 port=port,
                 username=username,
-                password=password,
+                password=None if pkey is not None else credential,
+                pkey=pkey,
                 timeout=DEFAULT_TIMEOUT,
                 banner_timeout=DEFAULT_TIMEOUT,
                 auth_timeout=DEFAULT_TIMEOUT,
@@ -166,8 +162,8 @@ class SftpFileSystem(RemoteFileSystem):
 
         if policy.new_keys:
             try:
-                _save_host_keys(ssh.get_host_keys(), known_hosts)
-            except OSError as error:
+                save_host_keys(ssh.get_host_keys(), known_hosts)
+            except KnownHostsError as error:
                 logging.warning(
                     "Could not save the SSH host key to %s: %s",
                     known_hosts,

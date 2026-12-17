@@ -48,6 +48,7 @@ class RemoteProfile:
     port: int
     username: str = ""
     start_path: str = "/"
+    private_key: str = ""
 
     def to_dict(self) -> dict:
         return {
@@ -57,6 +58,7 @@ class RemoteProfile:
             "port": self.port,
             "username": self.username,
             "start_path": self.start_path,
+            "private_key": self.private_key,
         }
 
     @classmethod
@@ -71,6 +73,7 @@ class RemoteProfile:
                 port=data.get("port", 0),
                 username=data.get("username", ""),
                 start_path=data.get("start_path", "/"),
+                private_key=data.get("private_key", ""),
             )
         )
 
@@ -81,6 +84,7 @@ def normalize_profile(profile: RemoteProfile) -> RemoteProfile:
     protocol = str(profile.protocol or "").strip().lower()
     host = str(profile.host or "").strip()
     username = str(profile.username or "").strip()
+    private_key = str(profile.private_key or "").strip()
 
     if not name:
         raise RemoteProfileError(translation_manager.translate("RemoteProfiles", "Connection name is required."))
@@ -116,6 +120,21 @@ def normalize_profile(profile: RemoteProfile) -> RemoteProfile:
     if "\n" in username or "\r" in username:
         raise RemoteProfileError(translation_manager.translate("RemoteProfiles", "User name must not contain line breaks."))
 
+    if "\n" in private_key or "\r" in private_key:
+        raise RemoteProfileError(
+            translation_manager.translate(
+                "RemoteProfiles",
+                "Private key path must not contain line breaks.",
+            )
+        )
+    if private_key and protocol != SFTP:
+        raise RemoteProfileError(
+            translation_manager.translate(
+                "RemoteProfiles",
+                "Private key is only supported for SFTP profiles.",
+            )
+        )
+
     start_path = normalize_remote_path(str(profile.start_path or "/"))
 
     return replace(
@@ -126,6 +145,7 @@ def normalize_profile(profile: RemoteProfile) -> RemoteProfile:
         port=port,
         username=username,
         start_path=start_path,
+        private_key=private_key,
     )
 
 

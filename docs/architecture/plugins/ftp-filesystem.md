@@ -12,10 +12,13 @@ wyświetla katalogi i pliki, a F5/kopiowanie wykrywa kierunek: z panelu
 zdalnego do lokalnego (pobieranie) albo z lokalnego do zdalnego (wysyłanie).
 F6/przenoszenie korzysta z tej samej ścieżki i usuwa źródło dopiero po
 skopiowaniu wszystkich plików. Na zdalnym panelu działają też tworzenie
-katalogu, zmiana nazwy i trwałe usuwanie z potwierdzeniem. Hasła można
-opcjonalnie zapisywać w zaszyfrowanym magazynie z hasłem głównym. Pliki zdalne
-można otwierać w edytorze i podglądzie; zapis w edytorze wraca na serwer
-(patrz „Otwieranie plików zdalnych”).
+katalogu, zmiana nazwy i trwałe usuwanie z potwierdzeniem. SFTP obsługuje
+logowanie hasłem albo jawnie wskazanym kluczem prywatnym (opcjonalnie
+z frazą hasła). Hasła i frazy haseł można opcjonalnie zapisywać
+w zaszyfrowanym magazynie z hasłem głównym, a zaufanymi kluczami hostów
+zarządza okno `Options → Manage SSH Host Keys...`. Pliki zdalne można otwierać
+w edytorze i podglądzie; zapis w edytorze wraca na serwer (patrz „Otwieranie
+plików zdalnych”).
 
 ## Adres zdalny
 
@@ -51,12 +54,15 @@ Profil zawiera:
 | `port` | port; domyślnie 21 dla FTP/FTPS i 22 dla SFTP |
 | `username` | nazwa użytkownika; dla FTP pusta oznacza logowanie anonimowe, dla SFTP pusta używa nazwy zalogowanego użytkownika systemu |
 | `start_path` | katalog otwierany po połączeniu |
+| `private_key` | opcjonalna ścieżka do klucza prywatnego SSH (tylko SFTP); pusta oznacza logowanie hasłem |
 
 Profile są zapisywane w `settings.json` pod kluczem `remote_profiles`
-(`RemoteProfileStore`). **Hasło nigdy nie trafia do `settings.json`.** Domyślnie
-żyje ono wyłącznie w pamięci procesu, w obiekcie połączenia. Użytkownik może
-jednak włączyć per profil zapis w osobnym, zaszyfrowanym magazynie (patrz
-niżej).
+(`RemoteProfileStore`). **Hasło ani fraza hasła klucza nigdy nie trafiają do
+`settings.json`.** W profilu SFTP zapisywana jest wyłącznie ścieżka klucza
+(`private_key`, bez sekretu); stare profile bez tego pola ładowane są jako
+profile hasłowe. Domyślnie hasło lub fraza hasła żyją wyłącznie w pamięci
+procesu, w obiekcie połączenia. Użytkownik może jednak włączyć per profil
+zapis w osobnym, zaszyfrowanym magazynie (patrz niżej).
 
 Przy starcie aplikacji przywrócone karty zdalne nie pytają od razu o hasło.
 Pokazują wpis `..` i czekają na odświeżenie (F5), które wywołuje pytanie o
@@ -68,15 +74,27 @@ hasło. Zapobiega to blokowaniu startu serią modalnych okien.
 
 * wybór zapisanego profilu lub nowego połączenia,
 * nazwa, protokół, serwer, port, użytkownik, ścieżka startowa i hasło,
+* dla SFTP dodatkowe pole `Private key file` z przyciskiem `Browse...`.
+  Wskazanie istniejącego pliku przełącza pole hasła na `Key passphrase:`
+  (puste dla klucza bez frazy hasła) i pozwala zapisać frazę w magazynie;
+  bez ścieżki klucza profil loguje się hasłem. Brakujący plik klucza jest
+  odrzucany komunikatem jeszcze przed zapisaniem profilu,
 * lista protokołów pochodzi z załadowanych wtyczek `remote_filesystem`, więc
   nie proponuje protokołu, którego nie ma czym obsłużyć,
-* zapis profilu można wyłączyć; hasło nadal nie trafia do `settings.json`,
-* checkbox `Remember password in the encrypted vault` jest domyślnie
-  wyłączony i włącza zapis hasła dopiero po poprawnym otwarciu sesji.
+* zapis profilu można wyłączyć; hasło i fraza hasła nadal nie trafiają do
+  `settings.json`,
+* checkbox `Remember password in the encrypted vault` (dla profilu z kluczem
+  `Remember passphrase in the encrypted vault`) jest domyślnie wyłączony
+  i włącza zapis sekretu dopiero po poprawnym otwarciu sesji.
 
-Po zaakceptowaniu host tworzy sesję i — gdy zapis hasła jest włączony —
-zapisuje je w magazynie (tworząc go najpierw, jeśli nie istnieje), a następnie
-otwiera adres w aktywnym panelu.
+Po zaakceptowaniu host tworzy sesję i — gdy zapis sekretu jest włączony —
+zapisuje hasło lub frazę hasła w magazynie (tworząc go najpierw, jeśli nie
+istnieje), a następnie otwiera adres w aktywnym panelu. Przy pierwszym
+otwarciu panelu profil z niezaszyfrowanym kluczem łączy się bez pytania;
+profil z zaszyfrowanym kluczem pyta o frazę hasła (`Passphrase for '<profil>':`),
+chyba że fraza jest już w magazynie. Wpis magazynu jest wspólny dla profilu:
+przechowuje hasło albo frazę hasła zależnie od tego, czy profil ma
+`private_key`.
 
 ## Zaszyfrowany magazyn haseł
 
@@ -127,7 +145,8 @@ Magazyn (`RemotePasswordVault` w `app/remote/vault.py`) jest osobnym plikiem
   pytania. Niedostępny lub uszkodzony keychain kończy się zwykłym pytaniem
   o hasło i nigdy nie blokuje dostępu do danych.
 * **Klucz profilu.** Wpisy są indeksowane jako `<protokół>:<nazwa małymi
-  literami>`, więc hasło jest związane z protokołem i profilem.
+  literami>`, więc hasło (lub fraza hasła klucza SSH) jest związane
+  z protokołem i profilem.
 * **Odrzucone hasło.** Jeżeli serwer odrzuci zapisane hasło, widok nadal
   przechodzi do zwykłego pytania o hasło zamiast w pętli ponawiać zapisane.
 * **Zarządzanie.** `Options → Manage Saved Passwords...` otwiera
@@ -302,19 +321,36 @@ wybiera ten provider, gdy profil ma protokół `sftp`; dla `ftp` i `ftps`
 pozostaje `FtpFileSystem`.
 
 * Połączenie jest nawiązywane leniwie przy pierwszym `listdir()`, z limitem
-  czasu 20 s (`timeout`, `banner_timeout` i `auth_timeout`). Provider używa
-  wyłącznie hasła z profilu/sesji: `look_for_keys=False` i
-  `allow_agent=False` wyłączają klucze z `~/.ssh` oraz agenta SSH.
+  czasu 20 s (`timeout`, `banner_timeout` i `auth_timeout`).
+  `look_for_keys=False` i `allow_agent=False` nadal wyłączają automatyczne
+  wyszukiwanie kluczy w `~/.ssh` oraz agenta SSH — używane jest wyłącznie
+  hasło z sesji albo jawnie wskazany w profilu klucz.
+* **Logowanie kluczem SSH.** Gdy profil ma `private_key`, provider ładuje
+  klucz przez `paramiko.PKey.from_path` (RSA, ECDSA, Ed25519, DSS) i łączy się
+  metodą `publickey` (`pkey=`, bez hasła). Klucz niezaszyfrowany działa bez
+  sekretu (`""`); klucz zaszyfrowany wymaga frazy hasła z sesji lub magazynu.
+  Brak frazy albo błędna fraza kończą się `RemoteAuthenticationError` jeszcze
+  przed wysłaniem czegokolwiek do serwera, więc panel może ponownie o nią
+  zapytać. Brakujący, nieczytelny lub uszkodzony plik klucza to
+  `RemoteFileSystemError`, bez próby połączenia. Ścieżka klucza jest
+  rozwinięta względem katalogu domowego (`~`).
 * **Weryfikacja klucza hosta (TOFU).** Klucze są sprawdzane wobec systemowego
   `~/.ssh/known_hosts` (tylko do odczytu) oraz wobec pliku
   `~/.config/QuickFile/known_hosts`. Nieznany klucz hosta jest zaufany przy
   pierwszym użyciu dopiero po udanym uwierzytelnieniu i zapisany atomowo w
   pliku QuickFile z uprawnieniami `0600` (katalog `0700`, gdy trzeba go
   utworzyć). Zmieniony klucz jest odrzucany jako `RemoteAuthenticationError`
-  jeszcze przed wysłaniem hasła, a plik `known_hosts` nie jest nadpisywany.
-  Nieudane logowanie nie zapisuje nowego klucza. Nie ma jeszcze okna
-  potwierdzania klucza ani zarządzania `known_hosts` w UI — aby zaufać nowemu
-  kluczowi po jego zmianie, trzeba usunąć odpowiedni wpis z pliku.
+  jeszcze przed uwierzytelnieniem (hasłem lub kluczem), a plik `known_hosts`
+  nie jest nadpisywany. Nieudane logowanie nie zapisuje nowego klucza.
+* **Zarządzanie zaufanymi kluczami hostów.** `Options → Manage SSH Host Keys...`
+  otwiera `KnownHostsDialog`, który czyta plik QuickFile (`app/remote/known_hosts.py`)
+  i pokazuje host, typ klucza, odcisk `SHA256:...` oraz komentarz. Offset
+  `@revoked`/`@cert-authority` i hosty zahaszowane są wyświetlane bez zmian.
+  Zaznaczony wpis można usunąć po potwierdzeniu; plik jest przepisywany
+  atomowo z `0600`, a pozostałe wpisy i komentarze zostają nietknięte.
+  Systemowy `~/.ssh/known_hosts` pozostaje tylko do odczytu i trzeba go
+  edytować ręcznie. Po usunięciu wpisu następne połączenie znów zaufa
+  kluczowi hosta przy pierwszym użyciu.
 * `listdir()` korzysta z `listdir_attr()`: zwraca rozmiar, katalogi z bitów
   `st_mode`, czas modyfikacji w formacie `YYYY-MM-DD HH:MM:SS` oraz
   symboliczne uprawnienia (9 znaków). Nazwy `.`/`..` oraz zawierające `/` lub
@@ -461,25 +497,33 @@ a mieszane zaznaczenie lokalno-zdalne jest odrzucane z komunikatem.
 * Brak przenoszenia między dwiema lokalizacjami zdalnymi (wymaga kopiowania i
   usunięcia źródła po obu stronach).
 * Brak wznawiania przerwanego transferu i przenoszenia znaczników czasu.
-* SFTP obsługuje wyłącznie uwierzytelnianie hasłem (bez kluczy SSH i agenta)
-  oraz ma politykę zaufania nowego klucza hosta przy pierwszym użyciu (TOFU)
-  zapisywanego w `~/.config/QuickFile/known_hosts`; brak okna potwierdzania
-  klucza i zarządzania wpisami w UI.
+* SFTP obsługuje hasło albo jawnie wskazany klucz prywatny z profilu
+  (z opcjonalną frazą hasła), ale nie korzysta z agenta SSH ani automatycznego
+  wyszukiwania kluczy w `~/.ssh`. Nowy klucz hosta jest zaufany od razu po
+  udanym logowaniu (TOFU) bez okna potwierdzania; zaufanymi wpisami QuickFile
+  można zarządzać w `Options → Manage SSH Host Keys...`, natomiast systemowy
+  `~/.ssh/known_hosts` pozostaje tylko do odczytu.
 * Brak wsparcia dla dowiązań symbolicznych w liście SFTP poza tym, co wynika
   z bitów `st_mode` zwróconych przez serwer.
-* Magazyn haseł nie blokuje się automatycznie po bezczynności i nie ma
-  integracji z systemowym keychainem (Windows Credential Manager, macOS
-  Keychain, Linux Secret Service).
-* Brak otwierania zdalnych plików w edytorze/podglądarce.
 * Brak kosza, uprawnień i metadanych systemowych poza tym, co zwróci serwer.
 
 ## Testy
 
 * `tests/unit/test_sftp_provider.py` — w procesie testowym działa prawdziwy
-  serwer SSH/SFTP z Paramiko: logowanie hasłem, zapis i ochrona klucza hosta
-  (TOFU), odrzucenie zmienionego klucza bez wysłania hasła, listowanie z
-  metadanymi i UTF-8, pobieranie, wysyłanie, `mkdir`/`rename`/`remove`,
-  anulowanie i ponowne łączenie po błędzie.
+  serwer SSH/SFTP z Paramiko: logowanie hasłem i kluczem publicznym (klucz
+  jawny i zaszyfrowany frazą), brak/błędna fraza i uszkodzony plik klucza,
+  zapis i ochrona klucza hosta (TOFU), odrzucenie zmienionego klucza bez
+  uwierzytelnienia, listowanie z metadanymi i UTF-8, pobieranie, wysyłanie,
+  `mkdir`/`rename`/`remove`, anulowanie i ponowne łączenie po błędzie.
+* `tests/unit/test_remote_ssh_keys.py` — wczytywanie kluczy RSA jawnych
+  i zaszyfrowanych, rozróżnianie braku/błędnej frazy od uszkodzonego pliku
+  oraz rozwinięcie `~`.
+* `tests/unit/test_remote_known_hosts.py` — parsowanie wpisów (w tym
+  zahaszowanych i `@revoked`), pomijanie komentarzy/uszkodzonych linii,
+  usuwanie pojedynczego wpisu z zachowaniem reszty, atomowy zapis `0600`
+  i sprzątanie plików tymczasowych po błędzie.
+* `tests/unit/test_known_hosts_dialog.py` — lista wpisów z odciskiem,
+  usuwanie po potwierdzeniu, rezygnacja i komunikaty błędów.
 * `tests/unit/test_remote_paths.py` — składnia adresów, normalizacja, brak
   danych uwierzytelniających.
 * `tests/unit/test_remote_profiles.py` — walidacja i zapis profili bez hasła.
@@ -515,12 +559,14 @@ a mieszane zaznaczenie lokalno-zdalne jest odrzucane z komunikatem.
   i całego drzewa, kolizje nazw, korzeń, anulowanie i utrata sesji przy błędzie
   logowania.
 * `tests/unit/test_remote_view.py` — model, tło, brak pytania o hasło przy
-  przywracaniu karty, synchroniczne `ensure_session()` przed transferem oraz
-  użycie zapisanego hasła, pytanie o hasło głównego i fallback po odrzuceniu.
+  przywracaniu karty, synchroniczne `ensure_session()` przed transferem,
+  użycie zapisanego hasła lub frazy hasła klucza, brak pytania dla klucza bez
+  frazy, pytanie o hasło głównego i fallback po odrzuceniu.
 * `tests/unit/test_remote_panel_integration.py` — przełączanie panelu między
   widokiem lokalnym i zdalnym.
-* `tests/unit/test_remote_connection_dialog.py` — profile, porty, brak sekretu
-  w ustawieniach i opt-in zapisu hasła w magazynie.
+* `tests/unit/test_remote_connection_dialog.py` — profile, porty, pole klucza
+  tylko dla SFTP, wybór pliku klucza, brak sekretu w ustawieniach, walidacja
+  brakującego klucza i opt-in zapisu hasła lub frazy hasła w magazynie.
 
 `pyftpdlib` jest zależnością wyłącznie testową: jest w `flake.nix` i
 `requirements-dev.txt`, ale nie w pakiecie aplikacji.

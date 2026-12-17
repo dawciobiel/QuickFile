@@ -7,6 +7,7 @@
 Specification: ``docs/architecture/plugins/ftp-filesystem.md``.
 """
 
+import paramiko
 import pytest
 from PyQt6.QtCore import QEvent, Qt
 from PyQt6.QtGui import QKeyEvent
@@ -15,6 +16,7 @@ from app.plugin_system.api import RemoteEntry, RemoteFileSystem
 from app.remote.profiles import RemoteProfile, RemoteProfileStore
 from app.remote.session import RemoteSessionManager
 from app.remote.vault import RemotePasswordVault
+from app.translation_manager import translation_manager
 from browser import remote_view
 
 
@@ -55,7 +57,7 @@ class FakePluginManager:
         self.plugin = FakePlugin()
 
     def get_remote_filesystem_plugin(self, scheme):
-        return self.plugin if scheme == "ftp" else None
+        return self.plugin if scheme in ("ftp", "sftp") else None
 
 
 @pytest.fixture
@@ -307,3 +309,117 @@ def test_enter_on_a_remote_file_requests_opening(qtbot, view):
 
     assert handled is True
     assert blocker.args == ["ftp://Work/pub/readme.txt"]
+
+
+def _write_key(path, encrypted=False):
+    key = paramiko.RSAKey.generate(2048)
+    if encrypted:
+        key.write_private_key_file(str(path), password="key-secret")
+    else:
+        key.write_private_key_file(str(path))
+    return key
+
+
+def test_unencrypted_key_profile_connects_without_prompting(
+    qtbot, monkeypatch, remote_setup, tmp_path
+):
+    settings, store, _profile, manager, plugins = remote_setup
+    key_path = tmp_path / "id_rsa"
+    _write_key(key_path)
+    store.save(
+        RemoteProfile(
+            "Secure",
+            "sftp",
+            "example.com",
+            22,
+            "user",
+            "/",
+            str(key_path),
+        )
+    )
+    widget = remote_view.RemoteFileView(settings, manager)
+    qtbot.addWidget(widget)
+    monkeypatch.setattr(
+        remote_view.QInputDialog,
+        "getText",
+        staticmethod(lambda *args, **kwargs: pytest.fail("prompted")),
+    )
+
+    with qtbot.waitSignal(widget.load_finished, timeout=3000):
+        widget.set_path("sftp://Secure/pub")
+
+    assert plugins.plugin.passwords == [""]
+
+
+def test_encrypted_key_profile_prompts_for_the_passphrase(
+    qtbot, monkeypatch, remote_setup, tmp_path
+):
+    settings, store, _profile, manager, plugins = remote_setup
+    key_path = tmp_path / "id_rsa"
+    _write_key(key_path, encrypted=True)
+    store.save(
+        RemoteProfile(
+            "Secure",
+            "sftp",
+            "example.com",
+            22,
+            "user",
+            "/",
+            str(key_path),
+        )
+    )
+    widget = remote_view.RemoteFileView(settings, manager)
+    qtbot.addWidget(widget)
+    prompts = []
+
+    def get_text(parent, title, label, mode):
+        prompts.append(label)
+        return ("key-secret", True)
+
+    monkeypatch.setattr(
+        remote_view.QInputDialog, "getText", staticmethod(get_text)
+    )
+
+    with qtbot.waitSignal(widget.load_finished, timeout=3000):
+        widget.set_path("sftp://Secure/pub")
+
+    assert prompts == [
+        translation_manager.translate(
+            "RemoteFileView", "Passphrase for '{profile}':"
+        ).format(profile="Secure")
+    ]
+    assert plugins.plugin.passwords == ["key-secret"]
+
+
+def test_saved_key_passphrase_is_used_without_prompting(
+    qtbot, monkeypatch, remote_setup, tmp_path
+):
+    settings, store, _profile, _manager, plugins = remote_setup
+    key_path = tmp_path / "id_rsa"
+    _write_key(key_path, encrypted=True)
+    vault = RemotePasswordVault(str(tmp_path / "secrets.vault"))
+    manager = RemoteSessionManager(plugins, store, vault)
+    profile = store.save(
+        RemoteProfile(
+            "Secure",
+            "sftp",
+            "example.com",
+            22,
+            "user",
+            "/",
+            str(key_path),
+        )
+    )
+    manager.remember_password(profile, "key-secret", "master-secret")
+    widget = remote_view.RemoteFileView(settings, manager)
+    qtbot.addWidget(widget)
+    monkeypatch.setattr(
+        remote_view.QInputDialog,
+        "getText",
+        staticmethod(lambda *args, **kwargs: pytest.fail("prompted")),
+    )
+
+    with qtbot.waitSignal(widget.load_finished, timeout=3000):
+        widget.set_path("sftp://Secure/pub")
+
+    assert plugins.plugin.passwords == ["key-secret"]

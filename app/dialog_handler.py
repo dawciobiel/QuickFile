@@ -338,6 +338,13 @@ class DialogHandler:
             return
         browser.remote_sessions.lock_vault()
 
+    def manage_ssh_host_keys(self):
+        """Opens the dialog that lists and removes QuickFile trusted host keys."""
+        from ui.known_hosts_dialog import KnownHostsDialog
+
+        dialog = KnownHostsDialog(self.main_window)
+        dialog.exec()
+
     def open_general_settings_dialog(self, checked=False):
         action_logger.log_action("open_settings")
         dialog = SettingsDialog(

@@ -5,28 +5,35 @@
 """Dialog that creates a remote connection profile and opens it.
 
 The dialog is built in code, like the settings pages, so the protocol list can
-follow the remote file system plugins that are actually loaded. Passwords are
-only returned to the caller; they are never written to ``settings.json``.
+follow the remote file system plugins that are actually loaded. Passwords and
+key passphrases are only returned to the caller; they are never written to
+``settings.json``. An SFTP profile may reference a private key file; only the
+path is saved with the profile.
 
 Specification: ``docs/architecture/plugins/ftp-filesystem.md``.
 """
 
 from __future__ import annotations
 
+import os
+
 from PyQt6.QtWidgets import (
     QCheckBox,
     QComboBox,
     QDialog,
     QDialogButtonBox,
+    QFileDialog,
     QFormLayout,
+    QHBoxLayout,
     QLabel,
     QLineEdit,
     QMessageBox,
+    QPushButton,
     QSpinBox,
     QVBoxLayout,
 )
 
-from app.remote.paths import FTP, FTPS, REMOTE_SCHEMES
+from app.remote.paths import FTP, FTPS, REMOTE_SCHEMES, SFTP
 from app.remote.profiles import (
     DEFAULT_PORTS,
     RemoteProfile,
@@ -61,6 +68,7 @@ class RemoteConnectionDialog(QDialog):
 
         layout = QVBoxLayout(self)
         form = QFormLayout()
+        self._form = form
 
         self.profile_combo = QComboBox()
         self.profile_combo.addItem(translation_manager.translate("RemoteConnectionDialog", "New connection"), "")
@@ -93,27 +101,37 @@ class RemoteConnectionDialog(QDialog):
         self.start_path_edit = QLineEdit("/")
         form.addRow(translation_manager.translate("RemoteConnectionDialog", "Start path:"), self.start_path_edit)
 
+        self._private_key_row = form.rowCount()
+        self.private_key_edit = QLineEdit()
+        self.private_key_edit.setPlaceholderText("~/.ssh/id_ed25519")
+        self.browse_key_button = QPushButton(
+            translation_manager.translate("RemoteConnectionDialog", "Browse...")
+        )
+        key_layout = QHBoxLayout()
+        key_layout.setContentsMargins(0, 0, 0, 0)
+        key_layout.addWidget(self.private_key_edit, 1)
+        key_layout.addWidget(self.browse_key_button)
+        form.addRow(
+            translation_manager.translate(
+                "RemoteConnectionDialog", "Private key file:"
+            ),
+            key_layout,
+        )
+
+        self.password_label = QLabel(
+            translation_manager.translate("RemoteConnectionDialog", "Password:")
+        )
         self.password_edit = QLineEdit()
         self.password_edit.setEchoMode(QLineEdit.EchoMode.Password)
-        form.addRow(translation_manager.translate("RemoteConnectionDialog", "Password:"), self.password_edit)
+        form.addRow(self.password_label, self.password_edit)
 
         layout.addLayout(form)
 
-        hint = QLabel(
-            translation_manager.translate(
-                "RemoteConnectionDialog",
-                "Without the option below the password is kept in memory for this session only.",
-            )
-        )
-        hint.setWordWrap(True)
-        layout.addWidget(hint)
+        self.hint_label = QLabel()
+        self.hint_label.setWordWrap(True)
+        layout.addWidget(self.hint_label)
 
-        self.remember_checkbox = QCheckBox(
-            translation_manager.translate(
-                "RemoteConnectionDialog",
-                "Remember password in the encrypted vault",
-            )
-        )
+        self.remember_checkbox = QCheckBox()
         self.remember_checkbox.setChecked(False)
         layout.addWidget(self.remember_checkbox)
 
@@ -133,6 +151,10 @@ class RemoteConnectionDialog(QDialog):
 
         self._last_default_port = DEFAULT_PORTS[FTP]
         self.protocol_combo.currentIndexChanged.connect(self._on_protocol_changed)
+        self.private_key_edit.textChanged.connect(
+            self._update_credential_fields
+        )
+        self.browse_key_button.clicked.connect(self._browse_private_key)
         self._on_protocol_changed()
         if profile is not None:
             self._fill_from_profile(profile)
@@ -141,10 +163,76 @@ class RemoteConnectionDialog(QDialog):
         return self.protocol_combo.currentData() or self._schemes[0]
 
     def _on_protocol_changed(self):
-        new_default = DEFAULT_PORTS.get(self._current_scheme(), 21)
+        scheme = self._current_scheme()
+        new_default = DEFAULT_PORTS.get(scheme, 21)
         if self.port_spin.value() in (self._last_default_port, 0):
             self.port_spin.setValue(new_default)
         self._last_default_port = new_default
+        self._update_credential_fields()
+
+    def _uses_private_key(self) -> bool:
+        return (
+            self._current_scheme() == SFTP
+            and bool(self.private_key_edit.text().strip())
+        )
+
+    def _update_credential_fields(self):
+        is_sftp = self._current_scheme() == SFTP
+        self._form.setRowVisible(self._private_key_row, is_sftp)
+        if self._uses_private_key():
+            self.password_label.setText(
+                translation_manager.translate(
+                    "RemoteConnectionDialog", "Key passphrase:"
+                )
+            )
+            self.hint_label.setText(
+                translation_manager.translate(
+                    "RemoteConnectionDialog",
+                    "Without the option below the password or passphrase is "
+                    "kept in memory for this session only.",
+                )
+            )
+            self.remember_checkbox.setText(
+                translation_manager.translate(
+                    "RemoteConnectionDialog",
+                    "Remember passphrase in the encrypted vault",
+                )
+            )
+        else:
+            self.password_label.setText(
+                translation_manager.translate(
+                    "RemoteConnectionDialog", "Password:"
+                )
+            )
+            self.hint_label.setText(
+                translation_manager.translate(
+                    "RemoteConnectionDialog",
+                    "Without the option below the password is kept in memory "
+                    "for this session only.",
+                )
+            )
+            self.remember_checkbox.setText(
+                translation_manager.translate(
+                    "RemoteConnectionDialog",
+                    "Remember password in the encrypted vault",
+                )
+            )
+
+    def _browse_private_key(self):
+        current = self.private_key_edit.text().strip()
+        if current:
+            start = os.path.dirname(os.path.expanduser(current)) or os.path.expanduser("~")
+        else:
+            start = os.path.expanduser("~")
+        path, _selected_filter = QFileDialog.getOpenFileName(
+            self,
+            translation_manager.translate(
+                "RemoteConnectionDialog", "Select Private Key"
+            ),
+            start,
+        )
+        if path:
+            self.private_key_edit.setText(path)
 
     def _on_profile_selected(self, index):
         if index <= 0 or self._profile_store is None:
@@ -163,18 +251,27 @@ class RemoteConnectionDialog(QDialog):
         self.port_spin.setValue(profile.port)
         self.username_edit.setText(profile.username)
         self.start_path_edit.setText(profile.start_path)
+        self.private_key_edit.setText(
+            getattr(profile, "private_key", "") or ""
+        )
         self.password_edit.clear()
         self.remember_checkbox.setChecked(False)
         self.save_checkbox.setChecked(True)
+        self._update_credential_fields()
 
     def build_profile(self) -> RemoteProfile:
+        scheme = self._current_scheme()
+        private_key = (
+            self.private_key_edit.text().strip() if scheme == SFTP else ""
+        )
         profile = RemoteProfile(
             name=self.name_edit.text(),
-            protocol=self._current_scheme(),
+            protocol=scheme,
             host=self.host_edit.text(),
             port=self.port_spin.value(),
             username=self.username_edit.text(),
             start_path=self.start_path_edit.text() or "/",
+            private_key=private_key,
         )
         return normalize_profile(profile)
 
@@ -183,6 +280,21 @@ class RemoteConnectionDialog(QDialog):
             profile = self.build_profile()
         except RemoteProfileError as error:
             QMessageBox.warning(self, translation_manager.translate("RemoteConnectionDialog", "Remote Connection"), str(error))
+            return
+
+        if profile.private_key and not os.path.isfile(
+            os.path.expanduser(profile.private_key)
+        ):
+            QMessageBox.warning(
+                self,
+                translation_manager.translate(
+                    "RemoteConnectionDialog", "Remote Connection"
+                ),
+                translation_manager.translate(
+                    "RemoteConnectionDialog",
+                    "Private key file not found: {path}",
+                ).format(path=profile.private_key),
+            )
             return
 
         if self.save_checkbox.isChecked() and self._profile_store is not None:
@@ -200,5 +312,5 @@ class RemoteConnectionDialog(QDialog):
         return self._result
 
     def remembers_password(self) -> bool:
-        """Whether the caller should store the password in the encrypted vault."""
+        """Whether the caller should store the credential in the encrypted vault."""
         return self.remember_checkbox.isChecked()

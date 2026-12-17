@@ -129,3 +129,56 @@ def test_corrupted_settings_do_not_break_the_profile_list():
     store = RemoteProfileStore(settings)
 
     assert store.list_profiles() == []
+
+
+def test_sftp_profiles_store_a_private_key_path_without_a_passphrase():
+    import json
+
+    settings = FakeSettingsManager()
+    store = RemoteProfileStore(settings)
+
+    saved = store.save(
+        make_profile(
+            protocol="sftp",
+            port=22,
+            private_key="  ~/.ssh/id_ed25519  ",
+        )
+    )
+
+    assert saved.private_key == "~/.ssh/id_ed25519"
+    stored = settings.settings[SETTINGS_KEY]
+    assert stored[0]["private_key"] == "~/.ssh/id_ed25519"
+    assert "passphrase" not in json.dumps(stored).lower()
+    assert store.get("Work").private_key == "~/.ssh/id_ed25519"
+
+
+def test_old_profiles_without_a_private_key_still_load():
+    settings = FakeSettingsManager()
+    settings.settings[SETTINGS_KEY] = [
+        {
+            "name": "Legacy",
+            "protocol": "sftp",
+            "host": "sftp.example.com",
+            "port": 22,
+            "username": "alice",
+            "start_path": "/",
+        }
+    ]
+
+    profile = RemoteProfileStore(settings).get("Legacy")
+
+    assert profile is not None
+    assert profile.private_key == ""
+
+
+@pytest.mark.parametrize(
+    "overrides",
+    [
+        {"protocol": "ftp", "private_key": "/home/alice/.ssh/id_rsa"},
+        {"protocol": "sftp", "port": 22, "private_key": "id_rsa\nother"},
+        {"protocol": "sftp", "port": 22, "private_key": "id_rsa\rother"},
+    ],
+)
+def test_invalid_private_key_settings_are_rejected(overrides):
+    with pytest.raises(RemoteProfileError):
+        normalize_profile(make_profile(**overrides))
