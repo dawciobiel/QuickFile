@@ -107,7 +107,7 @@ def test_plugin_metadata_declares_the_schemes_it_handles(plugin_dir):
     with open(os.path.join(plugin_dir, "metadata.json"), encoding="utf-8") as handle:
         metadata = json.load(handle)
 
-    assert metadata["version"] == "1.4.0"
+    assert metadata["version"] == "1.5.0"
     assert metadata["type"] == "remote_filesystem"
     assert metadata["schemes"] == ["ftp", "ftps", "sftp"]
     assert metadata["sandboxed"] is False
@@ -378,3 +378,81 @@ def test_cancelling_an_upload_drops_the_connection(
         assert filesystem._client is None
     finally:
         filesystem.close()
+
+
+def test_download_with_offset_resumes_an_interrupted_download(
+    provider_module, ftp_server, tmp_path
+):
+    target_dir = tmp_path / "downloads"
+    target_dir.mkdir()
+    target = target_dir / "hello.txt"
+    target.write_text("he", encoding="utf-8")
+    filesystem = provider_module.FtpFileSystem(_profile(ftp_server), "pass")
+    chunks = []
+    try:
+        written = filesystem.download_file(
+            "/hello.txt", str(target), progress=chunks.append, offset=2
+        )
+    finally:
+        filesystem.close()
+
+    assert target.read_text(encoding="utf-8") == "hello"
+    assert written == 3
+    assert sum(chunks) == 3
+
+
+def test_upload_with_offset_resumes_an_interrupted_upload(
+    provider_module, ftp_server, tmp_path
+):
+    root = ftp_server["root"]
+    with open(os.path.join(root, "resume.txt"), "w", encoding="utf-8") as handle:
+        handle.write("he")
+    source_dir = tmp_path / "uploads"
+    source_dir.mkdir()
+    source = source_dir / "resume.txt"
+    source.write_text("hello", encoding="utf-8")
+    filesystem = provider_module.FtpFileSystem(_profile(ftp_server), "pass")
+    chunks = []
+    try:
+        written = filesystem.upload_file(
+            str(source), "/resume.txt", progress=chunks.append, offset=2
+        )
+    finally:
+        filesystem.close()
+
+    assert written == 3
+    assert sum(chunks) == 3
+    with open(os.path.join(root, "resume.txt"), encoding="utf-8") as handle:
+        assert handle.read() == "hello"
+
+
+def test_set_modified_time_updates_the_remote_file(
+    provider_module, ftp_server
+):
+    fixed = 1_700_000_000.0
+    filesystem = provider_module.FtpFileSystem(_profile(ftp_server), "pass")
+    try:
+        filesystem.set_modified_time("/hello.txt", fixed)
+    finally:
+        filesystem.close()
+
+    modified = os.stat(
+        os.path.join(ftp_server["root"], "hello.txt")
+    ).st_mtime
+    assert abs(modified - fixed) < 1
+
+
+def test_listing_exposes_the_modification_time_as_an_epoch(
+    provider_module, ftp_server
+):
+    fixed = 1_700_000_000.0
+    os.utime(
+        os.path.join(ftp_server["root"], "hello.txt"), (fixed, fixed)
+    )
+    filesystem = provider_module.FtpFileSystem(_profile(ftp_server), "pass")
+    try:
+        entries = {entry.name: entry for entry in filesystem.listdir("/")}
+    finally:
+        filesystem.close()
+
+    assert abs(entries["hello.txt"].modified_epoch - fixed) < 1

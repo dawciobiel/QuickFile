@@ -821,3 +821,68 @@ def test_changed_host_key_rejects_key_auth_before_connecting(
 
     assert known_hosts.read_text(encoding="utf-8") == expected
     assert sftp_server["server"].auth_attempts == attempts_before
+
+
+def test_download_with_offset_resumes_an_interrupted_download(
+    provider_module, sftp_server, tmp_path
+):
+    target = tmp_path / "hello.txt"
+    target.write_text("he", encoding="utf-8")
+    filesystem = provider_module.SftpFileSystem(_profile(sftp_server), "pass")
+    try:
+        written = filesystem.download_file(
+            "/hello.txt", str(target), offset=2
+        )
+    finally:
+        filesystem.close()
+
+    assert written == 3
+    assert target.read_text(encoding="utf-8") == "hello"
+
+
+def test_upload_with_offset_resumes_an_interrupted_upload(
+    provider_module, sftp_server, tmp_path
+):
+    (sftp_server["root"] / "resume.txt").write_text("he", encoding="utf-8")
+    source = tmp_path / "resume.txt"
+    source.write_text("hello", encoding="utf-8")
+    filesystem = provider_module.SftpFileSystem(_profile(sftp_server), "pass")
+    try:
+        written = filesystem.upload_file(
+            str(source), "/resume.txt", offset=2
+        )
+    finally:
+        filesystem.close()
+
+    assert written == 3
+    assert (sftp_server["root"] / "resume.txt").read_text(
+        encoding="utf-8"
+    ) == "hello"
+
+
+def test_set_modified_time_updates_the_remote_file(
+    provider_module, sftp_server
+):
+    fixed = 1_700_000_000.0
+    filesystem = provider_module.SftpFileSystem(_profile(sftp_server), "pass")
+    try:
+        filesystem.set_modified_time("/hello.txt", fixed)
+    finally:
+        filesystem.close()
+
+    modified = (sftp_server["root"] / "hello.txt").stat().st_mtime
+    assert abs(modified - fixed) < 1
+
+
+def test_listing_exposes_the_modification_time_as_an_epoch(
+    provider_module, sftp_server
+):
+    fixed = 1_700_000_000.0
+    os.utime(sftp_server["root"] / "hello.txt", (fixed, fixed))
+    filesystem = provider_module.SftpFileSystem(_profile(sftp_server), "pass")
+    try:
+        entries = {entry.name: entry for entry in filesystem.listdir("/")}
+    finally:
+        filesystem.close()
+
+    assert abs(entries["hello.txt"].modified_epoch - fixed) < 1

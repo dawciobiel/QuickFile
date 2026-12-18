@@ -169,9 +169,20 @@ class RemoteEntry:
     Fields are plain JSON-friendly values so a future sandboxed provider can
     send them across the process boundary unchanged. ``modified`` is already
     formatted for display (``YYYY-MM-DD HH:MM:SS``) or empty when unknown.
+    ``modified_epoch`` is the same modification time as an epoch timestamp
+    (``0`` when unknown), so timestamps can be preserved without re-parsing
+    the display string.
     """
 
-    __slots__ = ("name", "path", "is_dir", "size", "modified", "permissions")
+    __slots__ = (
+        "name",
+        "path",
+        "is_dir",
+        "size",
+        "modified",
+        "modified_epoch",
+        "permissions",
+    )
 
     def __init__(
         self,
@@ -181,6 +192,7 @@ class RemoteEntry:
         size: int = 0,
         modified: str = "",
         permissions: str = "",
+        modified_epoch: float = 0.0,
     ):
         self.name = name
         self.path = path
@@ -188,6 +200,10 @@ class RemoteEntry:
         self.size = int(size or 0)
         self.modified = modified or ""
         self.permissions = permissions or ""
+        try:
+            self.modified_epoch = max(0.0, float(modified_epoch or 0.0))
+        except (TypeError, ValueError):
+            self.modified_epoch = 0.0
 
     def to_dict(self) -> Dict[str, Any]:
         return {
@@ -196,6 +212,7 @@ class RemoteEntry:
             "is_dir": self.is_dir,
             "size": self.size,
             "modified": self.modified,
+            "modified_epoch": self.modified_epoch,
             "permissions": self.permissions,
         }
 
@@ -233,12 +250,16 @@ class RemoteFileSystem(ABC):
         local_path: str,
         progress: Optional[Callable[[int], None]] = None,
         checkpoint: Optional[Callable[[], None]] = None,
+        offset: int = 0,
     ) -> int:
         """Downloads one file, reporting each written chunk.
 
         ``checkpoint`` is called before every chunk so the host can pause or
-        cancel the transfer. The default implementation reports that transfers
-        are not supported, which keeps older providers loadable.
+        cancel the transfer. When ``offset`` is greater than zero, the
+        existing ``local_path`` is appended to starting at that byte offset,
+        which resumes an interrupted download. The default implementation
+        reports that transfers are not supported, which keeps older providers
+        loadable.
         """
         raise RemoteFileSystemError(
             "This remote file system does not support downloads."
@@ -250,11 +271,25 @@ class RemoteFileSystem(ABC):
         remote_path: str,
         progress: Optional[Callable[[int], None]] = None,
         checkpoint: Optional[Callable[[], None]] = None,
+        offset: int = 0,
     ) -> int:
-        """Uploads one file, reporting each sent chunk."""
+        """Uploads one file, reporting each sent chunk.
+
+        When ``offset`` is greater than zero, the existing ``remote_path`` is
+        written to starting at that byte offset instead of being truncated,
+        which resumes an interrupted upload.
+        """
         raise RemoteFileSystemError(
             "This remote file system does not support uploads."
         )
+
+    def set_modified_time(self, path: str, timestamp: float) -> None:
+        """Best-effort update of a remote entry's modification time.
+
+        ``timestamp`` is an epoch value (seconds since 1970-01-01 UTC). The
+        default does nothing, so providers that cannot set timestamps remain
+        compatible and transfers still complete.
+        """
 
     def mkdir(self, path: str) -> None:
         """Creates a remote directory."""

@@ -247,7 +247,7 @@ def test_upload_skips_or_replaces_an_existing_file(
 
     assert second["files"] == 1
     assert (ftp_server["root"] / "hello.txt").read_text(encoding="utf-8") == "new"
-    assert not list(ftp_server["root"].glob("*.qfpart-*"))
+    assert not list(ftp_server["root"].glob("*.qfpart"))
 
 
 def test_cancellation_stops_before_the_first_file(
@@ -478,3 +478,258 @@ def test_download_move_removes_an_empty_source_directory(
     assert (local_dir / "empty").is_dir()
     assert not (ftp_server["root"] / "empty").exists()
     assert result == {"files": 0, "bytes": 0, "removed": 0}
+
+
+class _ToggleContext:
+    is_cancelled = False
+
+    def wait_if_paused(self):
+        return None
+
+
+def test_download_resumes_from_the_partial_file(
+    provider_module, ftp_server, tmp_path
+):
+    payload = os.urandom(20000)
+    (ftp_server["root"] / "large.bin").write_bytes(payload)
+    local_dir = tmp_path / "local"
+    local_dir.mkdir()
+    partial = local_dir / ".large.bin.qfpart"
+    partial.write_bytes(payload[:5000])
+    provider = _provider(provider_module, ftp_server)
+    manager = RemoteTransferManager(_SessionManager(provider))
+    task = _Task(
+        ["ftp://Test/large.bin"], str(local_dir), {"direction": "download"}
+    )
+    progress = []
+    try:
+        result = manager.transfer(task, progress_callback=progress.append)
+    finally:
+        provider.close()
+
+    assert (local_dir / "large.bin").read_bytes() == payload
+    assert not partial.exists()
+    assert result == {"files": 1, "bytes": 20000}
+    assert progress[-1][0] == 100
+
+
+def test_download_restarts_when_the_partial_is_not_smaller_than_the_source(
+    provider_module, ftp_server, tmp_path
+):
+    payload = b"fresh content"
+    (ftp_server["root"] / "fresh.txt").write_bytes(payload)
+    local_dir = tmp_path / "local"
+    local_dir.mkdir()
+    partial = local_dir / ".fresh.txt.qfpart"
+    partial.write_bytes(b"x" * len(payload))
+    provider = _provider(provider_module, ftp_server)
+    manager = RemoteTransferManager(_SessionManager(provider))
+    task = _Task(
+        ["ftp://Test/fresh.txt"], str(local_dir), {"direction": "download"}
+    )
+    try:
+        manager.transfer(task)
+    finally:
+        provider.close()
+
+    assert (local_dir / "fresh.txt").read_bytes() == payload
+    assert not partial.exists()
+
+
+def test_cancelled_download_keeps_the_partial_and_the_next_run_resumes(
+    provider_module, ftp_server, tmp_path
+):
+    payload = os.urandom(20000)
+    (ftp_server["root"] / "large.bin").write_bytes(payload)
+    local_dir = tmp_path / "local"
+    local_dir.mkdir()
+    partial = local_dir / ".large.bin.qfpart"
+    provider = _provider(provider_module, ftp_server)
+    manager = RemoteTransferManager(_SessionManager(provider))
+    task = _Task(
+        ["ftp://Test/large.bin"], str(local_dir), {"direction": "download"}
+    )
+    context = _ToggleContext()
+
+    def cancel_after_first_chunk(_update):
+        context.is_cancelled = True
+
+    try:
+        with pytest.raises(RemoteTransferCancelled):
+            manager.transfer(
+                task,
+                progress_callback=cancel_after_first_chunk,
+                task_context=context,
+            )
+    finally:
+        provider.close()
+
+    assert partial.exists()
+    assert 0 < partial.stat().st_size < len(payload)
+    assert not (local_dir / "large.bin").exists()
+
+    provider = _provider(provider_module, ftp_server)
+    manager = RemoteTransferManager(_SessionManager(provider))
+    try:
+        manager.transfer(task)
+    finally:
+        provider.close()
+
+    assert (local_dir / "large.bin").read_bytes() == payload
+    assert not partial.exists()
+
+
+def test_upload_resumes_from_the_remote_partial_file(
+    provider_module, ftp_server, tmp_path
+):
+    payload = os.urandom(20000)
+    source = tmp_path / "large.bin"
+    source.write_bytes(payload)
+    (ftp_server["root"] / "large.bin.qfpart").write_bytes(payload[:7000])
+    provider = _provider(provider_module, ftp_server)
+    manager = RemoteTransferManager(_SessionManager(provider))
+    task = _Task([str(source)], "ftp://Test/", {"direction": "upload"})
+    progress = []
+    try:
+        result = manager.transfer(task, progress_callback=progress.append)
+    finally:
+        provider.close()
+
+    assert (ftp_server["root"] / "large.bin").read_bytes() == payload
+    assert not (ftp_server["root"] / "large.bin.qfpart").exists()
+    assert result == {"files": 1, "bytes": 20000}
+    assert progress[-1][0] == 100
+
+
+def test_upload_restarts_when_the_partial_is_not_smaller_than_the_source(
+    provider_module, ftp_server, tmp_path
+):
+    payload = b"fresh content"
+    source = tmp_path / "fresh.txt"
+    source.write_bytes(payload)
+    (ftp_server["root"] / "fresh.txt.qfpart").write_bytes(b"x" * 100)
+    provider = _provider(provider_module, ftp_server)
+    manager = RemoteTransferManager(_SessionManager(provider))
+    task = _Task([str(source)], "ftp://Test/", {"direction": "upload"})
+    try:
+        manager.transfer(task)
+    finally:
+        provider.close()
+
+    assert (ftp_server["root"] / "fresh.txt").read_bytes() == payload
+    assert not (ftp_server["root"] / "fresh.txt.qfpart").exists()
+
+
+def test_upload_refuses_a_directory_that_uses_the_partial_name(
+    provider_module, ftp_server, tmp_path
+):
+    (ftp_server["root"] / "fresh.txt.qfpart").mkdir()
+    source = tmp_path / "fresh.txt"
+    source.write_text("data", encoding="utf-8")
+    provider = _provider(provider_module, ftp_server)
+    manager = RemoteTransferManager(_SessionManager(provider))
+    task = _Task([str(source)], "ftp://Test/", {"direction": "upload"})
+    try:
+        with pytest.raises(RemoteTransferError, match="remote folder"):
+            manager.transfer(task)
+    finally:
+        provider.close()
+
+    assert not (ftp_server["root"] / "fresh.txt").exists()
+
+
+def test_cancelled_upload_keeps_the_partial_and_the_next_run_resumes(
+    provider_module, ftp_server, tmp_path
+):
+    payload = os.urandom(20000)
+    source = tmp_path / "large.bin"
+    source.write_bytes(payload)
+    provider = _provider(provider_module, ftp_server)
+    manager = RemoteTransferManager(_SessionManager(provider))
+    task = _Task([str(source)], "ftp://Test/", {"direction": "upload"})
+    context = _ToggleContext()
+
+    def cancel_after_first_chunk(_update):
+        context.is_cancelled = True
+
+    try:
+        with pytest.raises(RemoteTransferCancelled):
+            manager.transfer(
+                task,
+                progress_callback=cancel_after_first_chunk,
+                task_context=context,
+            )
+    finally:
+        provider.close()
+
+    partial = ftp_server["root"] / "large.bin.qfpart"
+    assert partial.exists()
+    assert not (ftp_server["root"] / "large.bin").exists()
+
+    provider = _provider(provider_module, ftp_server)
+    manager = RemoteTransferManager(_SessionManager(provider))
+    try:
+        manager.transfer(task)
+    finally:
+        provider.close()
+
+    assert (ftp_server["root"] / "large.bin").read_bytes() == payload
+    assert not partial.exists()
+
+
+def test_upload_and_download_preserve_the_modification_time(
+    provider_module, ftp_server, tmp_path
+):
+    fixed = 1_700_000_000.0
+    source = tmp_path / "dated.txt"
+    source.write_text("dated", encoding="utf-8")
+    os.utime(source, (fixed, fixed))
+    provider = _provider(provider_module, ftp_server)
+    manager = RemoteTransferManager(_SessionManager(provider))
+    upload = _Task([str(source)], "ftp://Test/", {"direction": "upload"})
+    try:
+        manager.transfer(upload)
+    finally:
+        provider.close()
+
+    remote = ftp_server["root"] / "dated.txt"
+    assert abs(remote.stat().st_mtime - fixed) < 1
+
+    local_dir = tmp_path / "downloads"
+    local_dir.mkdir()
+    provider = _provider(provider_module, ftp_server)
+    manager = RemoteTransferManager(_SessionManager(provider))
+    download = _Task(
+        ["ftp://Test/dated.txt"], str(local_dir), {"direction": "download"}
+    )
+    try:
+        manager.transfer(download)
+    finally:
+        provider.close()
+
+    downloaded = local_dir / "dated.txt"
+    assert downloaded.read_text(encoding="utf-8") == "dated"
+    assert abs(downloaded.stat().st_mtime - fixed) < 1
+
+
+def test_transfer_can_leave_the_original_modification_time_alone(
+    provider_module, ftp_server, tmp_path
+):
+    fixed = 1_700_000_000.0
+    source = tmp_path / "undated.txt"
+    source.write_text("undated", encoding="utf-8")
+    os.utime(source, (fixed, fixed))
+    provider = _provider(provider_module, ftp_server)
+    manager = RemoteTransferManager(_SessionManager(provider))
+    task = _Task(
+        [str(source)],
+        "ftp://Test/",
+        {"direction": "upload", "preserve_timestamp": False},
+    )
+    try:
+        manager.transfer(task)
+    finally:
+        provider.close()
+
+    remote = ftp_server["root"] / "undated.txt"
+    assert remote.stat().st_mtime > fixed + 100000

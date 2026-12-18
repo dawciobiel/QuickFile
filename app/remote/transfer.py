@@ -19,7 +19,6 @@ import os
 import posixpath
 import threading
 import time
-import uuid
 from dataclasses import dataclass
 
 from app.plugin_system.api import (
@@ -44,6 +43,27 @@ class _FilePlan:
     download: bool
     remote_url: str
     remote_path: str
+    modified_epoch: float = 0.0
+
+
+def _local_mtime(path):
+    try:
+        return max(0.0, float(os.path.getmtime(path)))
+    except OSError:
+        return 0.0
+
+
+def _local_partial_path(destination):
+    """Stable hidden partial name next to the local destination."""
+    return os.path.join(
+        os.path.dirname(destination),
+        f".{os.path.basename(destination)}.qfpart",
+    )
+
+
+def _remote_partial_path(destination):
+    """Stable partial name next to the remote destination."""
+    return f"{destination}.qfpart"
 
 
 class _ProgressTracker:
@@ -55,11 +75,18 @@ class _ProgressTracker:
         self._checkpoint = checkpoint
         self._speed_limit = max(0, int(speed_limit or 0))
         self._done = 0
+        self._resumed = 0
         self._started = time.monotonic()
         self._last_emit = 0.0
 
     def check(self):
         self._checkpoint()
+
+    def resume(self, offset):
+        """Counts bytes already present in a resumed partial file."""
+        offset = max(0, int(offset or 0))
+        self._done += offset
+        self._resumed += offset
 
     def advance(self, chunk_size):
         self._done += max(0, int(chunk_size))
@@ -79,13 +106,16 @@ class _ProgressTracker:
         percentage = 100 if self.total <= 0 else int(
             self._done * 100 / self.total
         )
-        speed = self._done / max(0.001, now - self._started)
+        transferred = max(0, self._done - self._resumed)
+        speed = transferred / max(0.001, now - self._started)
         self._progress_callback((percentage, percentage, speed))
         self._last_emit = now
 
     def _throttle(self):
         while True:
-            target = self._started + self._done / self._speed_limit
+            target = self._started + (
+                max(0, self._done - self._resumed) / self._speed_limit
+            )
             remaining = target - time.monotonic()
             if remaining <= 0:
                 return
@@ -112,6 +142,9 @@ class RemoteTransferManager:
         direction = task.options.get("direction")
         overwrite = bool(task.options.get("overwrite", False))
         move = bool(task.options.get("move", False))
+        preserve_timestamp = bool(
+            task.options.get("preserve_timestamp", True)
+        )
         speed_limit = task.options.get("speed_limit_bytes_per_second", 0)
 
         try:
@@ -158,7 +191,9 @@ class RemoteTransferManager:
                         else os.path.basename(item.source)
                     )
                     task.set_details(f"{index}/{len(files)} {name}")
-                self._transfer_file(task_context, tracker, item)
+                self._transfer_file(
+                    task_context, tracker, item, preserve_timestamp
+                )
             tracker.finish()
 
             removed = 0
@@ -184,47 +219,107 @@ class RemoteTransferManager:
             result["removed"] = removed
         return result
 
-    def _transfer_file(self, task_context, tracker, item: _FilePlan):
+    def _transfer_file(
+        self, task_context, tracker, item: _FilePlan, preserve_timestamp=True
+    ):
         provider = self._provider_for(item.remote_url)
 
         def checkpoint():
             self._checkpoint(task_context)
 
-        progress = tracker.advance
+        written = [0]
+
+        def progress(count):
+            written[0] += int(count)
+            tracker.advance(count)
 
         if item.download:
-            directory = os.path.dirname(item.destination)
-            temp_path = os.path.join(
-                directory, f".{os.path.basename(item.destination)}.qfpart-{uuid.uuid4().hex}"
-            )
+            partial_path = _local_partial_path(item.destination)
+            offset = 0
+            try:
+                if os.path.isfile(partial_path):
+                    existing = os.path.getsize(partial_path)
+                    if 0 < existing < item.size:
+                        offset = existing
+            except OSError:
+                offset = 0
+            if offset:
+                tracker.resume(offset)
+            else:
+                self._remove_local(partial_path)
+            options = {"progress": progress, "checkpoint": checkpoint}
+            if offset:
+                options["offset"] = offset
             try:
                 provider.download_file(
-                    item.remote_path,
-                    temp_path,
-                    progress=progress,
-                    checkpoint=checkpoint,
+                    item.remote_path, partial_path, **options
                 )
-                os.replace(temp_path, item.destination)
+                self._restore_local_timestamp(
+                    partial_path, item.modified_epoch, preserve_timestamp
+                )
+                os.replace(partial_path, item.destination)
             except Exception:
-                self._remove_local(temp_path)
+                if offset == 0 and written[0] == 0:
+                    self._remove_local(partial_path)
                 raise
             return
 
-        temp_path = f"{item.destination}.qfpart-{uuid.uuid4().hex}"
+        partial_path = _remote_partial_path(item.destination)
+        offset = 0
+        existing = self._remote_entry(provider, partial_path)
+        if existing is not None:
+            if existing.is_dir:
+                raise RemoteTransferError(
+                    translation_manager.translate(
+                        "RemoteTransfer",
+                        "A remote folder already uses the name '{name}'.",
+                    ).format(name=posixpath.basename(partial_path))
+                )
+            if 0 < existing.size < item.size:
+                offset = existing.size
+        if offset:
+            tracker.resume(offset)
+        options = {"progress": progress, "checkpoint": checkpoint}
+        if offset:
+            options["offset"] = offset
         try:
-            provider.upload_file(
-                item.source,
-                temp_path,
-                progress=progress,
-                checkpoint=checkpoint,
-            )
+            provider.upload_file(item.source, partial_path, **options)
             if self._remote_entry(provider, item.destination) is not None:
                 provider.remove(item.destination)
-            provider.rename(temp_path, item.destination)
+            provider.rename(partial_path, item.destination)
             self._forget_listing(provider, posixpath.dirname(item.destination))
+            self._apply_remote_timestamp(
+                provider, item.destination, item.modified_epoch,
+                preserve_timestamp,
+            )
         except Exception:
-            self._remove_remote(provider, temp_path)
+            if offset == 0 and written[0] == 0:
+                self._remove_remote(provider, partial_path)
             raise
+
+    @staticmethod
+    def _restore_local_timestamp(path, epoch, enabled):
+        if not enabled or not epoch:
+            return
+        try:
+            os.utime(path, (epoch, epoch))
+        except OSError as error:
+            logging.warning(
+                "Could not set the modification date of %s: %s", path, error
+            )
+
+    @staticmethod
+    def _apply_remote_timestamp(provider, path, epoch, enabled):
+        if not enabled or not epoch:
+            return
+        try:
+            provider.set_modified_time(path, epoch)
+        except RemoteAuthenticationError:
+            raise
+        except RemoteFileSystemError as error:
+            logging.warning(
+                "Could not set the modification date of %s: %s", path, error
+            )
 
     def _plan_download(self, remote_urls, local_dir, overwrite, move=False):
         if not local_dir or not os.path.isdir(local_dir):
@@ -297,7 +392,15 @@ class RemoteTransferManager:
                 if not overwrite and os.path.lexists(target):
                     continue
                 files.append(
-                    _FilePlan(url, target, entry.size, True, url, parsed.path)
+                    _FilePlan(
+                        url,
+                        target,
+                        entry.size,
+                        True,
+                        url,
+                        parsed.path,
+                        entry.modified_epoch,
+                    )
                 )
 
         return files, list(dict.fromkeys(directories)), source_dirs
@@ -349,6 +452,7 @@ class RemoteTransferManager:
                     True,
                     remote_url,
                     entry.path,
+                    entry.modified_epoch,
                 )
             )
 
@@ -472,6 +576,7 @@ class RemoteTransferManager:
                 False,
                 remote_url,
                 remote_path,
+                _local_mtime(local_path),
             )
         )
 

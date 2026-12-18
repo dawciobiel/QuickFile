@@ -10,11 +10,13 @@ control connection. Cancelling a transfer drops the connection, because the
 server may still be sending the final reply to the interrupted command.
 """
 
+import calendar
 import datetime
 import ftplib
 import logging
 import posixpath
 import re
+import time
 
 from app.plugin_system.api import (
     RemoteAuthenticationError,
@@ -76,21 +78,20 @@ def _join(path, name):
     return posixpath.join(path or "/", name)
 
 
-def _format_mlsd_time(value):
-    if not value:
-        return ""
-    value = str(value)
+def _parse_mlsd_time(value):
+    value = str(value or "")
     for pattern in ("%Y%m%d%H%M%S", "%Y%m%d%H%M%S.%f"):
         try:
-            return datetime.datetime.strptime(value, pattern).strftime(
-                "%Y-%m-%d %H:%M:%S"
-            )
+            parsed = datetime.datetime.strptime(value, pattern)
         except ValueError:
             continue
-    return ""
+        # RFC 3659 defines the MLSD ``modify`` fact in UTC.
+        epoch = calendar.timegm(parsed.timetuple()) + parsed.microsecond / 1e6
+        return parsed.strftime("%Y-%m-%d %H:%M:%S"), float(epoch)
+    return "", 0.0
 
 
-def _format_list_time(value):
+def _parse_list_time(value):
     try:
         month_name, day, time_or_year = value.split()
         month = _MONTHS[month_name]
@@ -102,11 +103,9 @@ def _format_list_time(value):
         else:
             hour = minute = 0
             year = int(time_or_year)
-        return datetime.datetime(year, month, day, hour, minute).strftime(
-            "%Y-%m-%d %H:%M:%S"
-        )
+        return datetime.datetime(year, month, day, hour, minute)
     except (KeyError, ValueError):
-        return ""
+        return None
 
 
 def parse_list_line(line):
@@ -132,13 +131,22 @@ def parse_list_line(line):
         # A name cannot address a different directory on the client.
         return None
 
+    modified_time = _parse_list_time(modified)
+    if modified_time is None:
+        modified = ""
+        modified_epoch = 0.0
+    else:
+        modified_epoch = float(time.mktime(modified_time.timetuple()))
+        modified = modified_time.strftime("%Y-%m-%d %H:%M:%S")
+
     return RemoteEntry(
         name=name,
         path=name,
         is_dir=kind == "d",
         size=int(size),
-        modified=_format_list_time(modified),
+        modified=modified,
         permissions=permissions,
+        modified_epoch=modified_epoch,
     )
 
 
@@ -259,6 +267,9 @@ class FtpFileSystem(RemoteFileSystem):
                 size = 0 if is_dir else int(facts.get("size", 0))
             except (TypeError, ValueError):
                 size = 0
+            modified, modified_epoch = _parse_mlsd_time(
+                facts.get("modify", "")
+            )
 
             entries.append(
                 RemoteEntry(
@@ -266,8 +277,9 @@ class FtpFileSystem(RemoteFileSystem):
                     path=_join(path, name),
                     is_dir=is_dir,
                     size=size,
-                    modified=_format_mlsd_time(facts.get("modify", "")),
+                    modified=modified,
                     permissions=facts.get("perm", ""),
+                    modified_epoch=modified_epoch,
                 )
             )
         return entries
@@ -304,10 +316,15 @@ class FtpFileSystem(RemoteFileSystem):
                 self._reset_client()
                 raise RemoteFileSystemError(f"{action}: {error}") from error
 
-    def download_file(self, remote_path, local_path, progress=None, checkpoint=None):
+    def download_file(
+        self, remote_path, local_path, progress=None, checkpoint=None, offset=0
+    ):
+        offset = max(0, int(offset or 0))
+
         def operation(client):
             written = 0
-            with open(local_path, "wb") as handle:
+            mode = "ab" if offset else "wb"
+            with open(local_path, mode) as handle:
                 def write(chunk):
                     nonlocal written
                     if checkpoint is not None:
@@ -317,21 +334,62 @@ class FtpFileSystem(RemoteFileSystem):
                     if progress is not None:
                         progress(len(chunk))
 
-                client.retrbinary(f"RETR {remote_path}", write)
+                client.retrbinary(
+                    f"RETR {remote_path}", write, rest=offset or None
+                )
             return written
 
         return self._transfer(
             f"Could not download '{remote_path}'", operation
         )
 
-    def upload_file(self, local_path, remote_path, progress=None, checkpoint=None):
+    def upload_file(
+        self, local_path, remote_path, progress=None, checkpoint=None, offset=0
+    ):
+        offset = max(0, int(offset or 0))
+
         def operation(client):
             with open(local_path, "rb") as handle:
+                if offset:
+                    handle.seek(offset)
                 reader = _ProgressReader(handle, progress, checkpoint)
-                client.storbinary(f"STOR {remote_path}", reader)
+                client.storbinary(
+                    f"STOR {remote_path}", reader, rest=offset or None
+                )
                 return reader.total
 
         return self._transfer(f"Could not upload '{remote_path}'", operation)
+
+    def set_modified_time(self, path, timestamp):
+        try:
+            epoch = float(timestamp)
+        except (TypeError, ValueError):
+            return
+        if epoch <= 0:
+            return
+        try:
+            stamp = time.strftime("%Y%m%d%H%M%S", time.gmtime(epoch))
+        except (OSError, OverflowError, ValueError):
+            return
+
+        with self._lock:
+            client = None
+            try:
+                client = self._ensure_connected()
+                client.sendcmd(f"MFMT {stamp} {path}")
+            except ftplib.error_perm as error:
+                # Many servers do not implement MFMT; a timestamp is optional.
+                logging.debug(
+                    "FTP server refused MFMT for %s: %s", path, error
+                )
+            except RemoteFileSystemError:
+                raise
+            except Exception as error:
+                logging.debug(
+                    "Could not set the modification time of %s: %s", path, error
+                )
+                if client is not None:
+                    self._reset_client()
 
     def mkdir(self, path):
         self._transfer(

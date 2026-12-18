@@ -32,7 +32,8 @@ def test_upload_dialog_queues_a_remote_transfer(qapp):
 
     assert dialog.task_type == TaskType.REMOTE_TRANSFER
     assert options["direction"] == "upload"
-    assert options["preserve_timestamp"] is False
+    assert options["preserve_timestamp"] is True
+    assert dialog.preserve_timestamp_checkbox.isVisibleTo(dialog)
     assert "plugin_id" not in options
 
 

@@ -259,11 +259,19 @@ Kontrakt połączenia (`app/plugin_system/api.py`):
 
 * `RemoteFileSystem.listdir(path) -> list[RemoteEntry]` — serializuje wywołania
   blokadą, więc dwie strony panelu mogą współdzielić jedno połączenie,
-* `RemoteFileSystem.download_file(remote_path, local_path, progress, checkpoint)`
-  i `upload_file(local_path, remote_path, progress, checkpoint)` — strumieniują
-  jeden plik i raportują każdy zapisany/wysłany fragment; `checkpoint` jest
-  wywoływany przed każdym fragmentem, żeby host mógł wstrzymać lub anulować
-  transfer,
+* `RemoteFileSystem.download_file(remote_path, local_path, progress, checkpoint, offset=0)`
+  i `upload_file(local_path, remote_path, progress, checkpoint, offset=0)` —
+  strumieniują jeden plik i raportują każdy zapisany/wysłany fragment;
+  `checkpoint` jest wywoływany przed każdym fragmentem, żeby host mógł
+  wstrzymać lub anulować transfer. `offset > 0` wznawia przerwany transfer:
+  pobieranie dopisuje do istniejącego pliku lokalnego od podanego bajtu,
+  a wysyłanie zapisuje istniejący plik zdalny od podanego bajtu zamiast go
+  obcinać. Starsze providery bez obsługi `offset` działają dla nowych
+  transferów (host przekazuje parametr tylko przy wznawianiu),
+* `RemoteFileSystem.set_modified_time(path, timestamp)` — opcjonalna,
+  najlepsza możliwa próba ustawienia zdalnego czasu modyfikacji (epoch UTC);
+  domyślna implementacja nic nie robi, więc transfer kończy się sukcesem
+  również na serwerze bez tej możliwości,
 * `RemoteFileSystem.mkdir(path)`, `remove(path, is_dir)` i
   `rename(old_path, new_path)` — pojedyncze operacje mutujące używane przez
   menedżera transferów do tworzenia katalogów i podmiany pliku tymczasowego;
@@ -272,9 +280,12 @@ Kontrakt połączenia (`app/plugin_system/api.py`):
 * `RemoteFileSystem.home() -> str` — katalog startowy z profilu,
 * `RemoteFileSystem.close()` — zwalnia połączenie i nie zgłasza błędu, gdy
   połączenie już zamknięto,
-* `RemoteEntry` — `name`, `path`, `is_dir`, `size`, `modified`, `permissions`;
-  pola są proste, więc przyszła wtyczka sandboxowana będzie mogła przesłać je
-  przez IPC bez zmian,
+* `RemoteEntry` — `name`, `path`, `is_dir`, `size`, `modified`, `permissions`
+  i `modified_epoch`; pola są proste, więc przyszła wtyczka sandboxowana
+  będzie mogła przesłać je przez IPC bez zmian. `modified` jest już
+  sformatowany do wyświetlania (`YYYY-MM-DD HH:MM:SS`), a `modified_epoch`
+  to ten sam czas jako sekundy od epoki (`0`, gdy nieznany), co pozwala
+  zachować znaczniki czasu bez ponownego parsowania tekstu,
 * `RemoteAuthenticationError` — złe dane logowania lub odrzucony klucz hosta;
   menedżer sesji zamyka wtedy połączenie, aby następne odświeżenie zapytało o
   hasło ponownie,
@@ -284,8 +295,8 @@ Kontrakt połączenia (`app/plugin_system/api.py`):
 
 ## Zachowanie providera FTP/FTPS
 
-`plugins/org.quickfile/ftp_filesystem/1.3.0/ftp_provider.py` używa `ftplib` ze
-standardowej biblioteki Pythona.
+`plugins/org.quickfile/ftp_filesystem/1.5.0/ftp_provider.py` używa
+`ftplib` ze standardowej biblioteki Pythona.
 
 * FTP: `ftplib.FTP`, FTPS: `ftplib.FTP_TLS` z `prot_p()` po zalogowaniu.
 * Najpierw `MLSD` z faktami `type`, `size`, `modify`, `perm`.
@@ -304,7 +315,13 @@ standardowej biblioteki Pythona.
   pliku na tym samym kanale sterującym.
 * Pobieranie używa `RETR` i strumieniuje fragmenty przez `retrbinary`.
   Wysyłanie używa `STOR` i opakowuje plik w czytnik, który przed każdym
-  fragmentem sprawdza anulowanie i pauzę.
+  fragmentem sprawdza anulowanie i pauzę. `offset > 0` wysyła polecenie
+  `REST <offset>` przed `RETR`/`STOR` i odpowiednio ustawia pozycję pliku
+  lokalnego (dopisanie przy pobieraniu, `seek` przy wysyłaniu).
+* Czas modyfikacji jest odczytywany z faktu `modify` (UTC wg RFC 3659) jako
+  `modified_epoch`. `set_modified_time()` wysyła `MFMT YYYYMMDDHHMMSS`
+  (UTC); gdy serwer odpowie błędem `5xx`, brak wsparcia jest logowany na
+  poziomie `debug` i transfer nadal się kończy sukcesem.
 * `MKD`, `DELE`, `RMD` i `RNFR`/`RNTO` są dostępne w providerze. Korzysta z
   nich zarówno menedżer transferów (tworzenie brakujących katalogów i podmiana
   pliku tymczasowego), jak i menedżer operacji zdalnych (nowy katalog, zmiana
@@ -315,7 +332,7 @@ standardowej biblioteki Pythona.
 
 ## Zachowanie providera SFTP
 
-`plugins/org.quickfile/ftp_filesystem/1.3.0/sftp_provider.py` używa `paramiko`
+`plugins/org.quickfile/ftp_filesystem/1.5.0/sftp_provider.py` używa `paramiko`
 do połączenia SSH i sesji SFTP. `FtpFileSystemPlugin.create_filesystem()`
 wybiera ten provider, gdy profil ma protokół `sftp`; dla `ftp` i `ftps`
 pozostaje `FtpFileSystem`.
@@ -359,7 +376,11 @@ pozostaje `FtpFileSystem`.
   `checkpoint()` przed każdym fragmentem oraz `progress(len(chunk))` po jego
   zapisaniu lub wysłaniu. Anulowanie (`RemoteTransferCancelled`) albo błąd
   operacji zamyka sesję SFTP i połączenie SSH, więc następna operacja łączy
-  się ponownie i używa hasła z pamięci.
+  się ponownie i używa hasła z pamięci. `offset > 0` ustawia `seek(offset)` na
+  strumieniu zdalnym i lokalnym (pobieranie dopisuje lokalnie, wysyłanie
+  otwiera plik zdalny w trybie `r+b`). `set_modified_time()` wywołuje
+  `sftp.utime()`. `listdir()` wypełnia `modified_epoch` bezpośrednio z
+  `st_mtime`.
 * `mkdir()`, `remove()` (`remove` dla pliku, `rmdir` dla katalogu) i
   `rename()` są mapowane odpowiednio na `mkdir`, `remove`/`rmdir` oraz
   `rename` w SFTP. Korzystają z nich menedżer transferów i menedżer operacji
@@ -384,27 +405,47 @@ Przed startem transferu panel zdalny wywołuje `ensure_session()`, więc brak
 hasła jest uzupełniany synchronicznie, jeszcze przed pokazaniem okna.
 
 Okno `RemoteTransferDialog` dziedziczy po `CopyDialog`, dzięki czemu działa ten
-sam wybór nadpisywania, limit prędkości, pasek postępu, pauza i anulowanie.
+sam wybór nadpisywania, zachowania znacznika czasu (`preserve_timestamp`,
+domyślnie włączony), limit prędkości, pasek postępu, pauza i anulowanie.
 Różnice to `TaskType.REMOTE_TRANSFER`, brak `plugin_id` oraz opcja
 `direction` (`download`/`upload`). Dla przenoszenia dochodzi `move=True`,
-a tytuł okna i nazwa akcji zmieniają się na „Move”/`remote_move`. Znacznik czasu
-nie jest przenoszony, bo kontrakt zdalny nie ma jeszcze przenośnego pola mtime.
+a tytuł okna i nazwa akcji zmieniają się na „Move”/`remote_move`.
 
 Menedżer transferu (`app/remote/transfer.py`) działa w wątku puli zadań:
 
 1. Planuje całe drzewo przed zapisem: wykrywa kolizje, respektuje
-   `overwrite` i tworzy listę plików oraz brakujących katalogów.
+   `overwrite` i tworzy listę plików oraz brakujących katalogów. Każdy plik
+   niesie `modified_epoch` — czas zdalny z `RemoteEntry` (pobieranie) albo
+   czas lokalny źródła (wysyłanie).
 2. Tworzy katalogi lokalne przez `os.makedirs` albo zdalne przez `MKD`
    (SFTP `mkdir`).
-3. Pobiera plik do `.nazwa.qfpart-<uuid>` w katalogu docelowym i podmienia go
-   przez `os.replace`, więc przerwany transfer nie zostawia częściowego pliku
-   pod docelową nazwą.
-4. Wysyła plik pod zdalną nazwę `.qfpart-<uuid>`, usuwa stary plik docelowy
+3. Pobiera plik do ukrytego, stałego pliku częściowego `.nazwa.qfpart`
+   w katalogu docelowym i podmienia go przez `os.replace`, więc przerwany
+   transfer nie zostawia częściowego pliku pod docelową nazwą. Gdy plik
+   częściowy istnieje i jest mniejszy od źródła, pobieranie wznawia się od
+   jego rozmiaru (`offset` + `REST`/`seek`), a pasek postępu uwzględnia już
+   pobrane bajty. Plik częściowy równy lub większy od źródła jest
+   odrzucany i transfer startuje od początku.
+4. Wysyła plik pod zdalną nazwę `nazwa.qfpart`, usuwa stary plik docelowy
    (gdy nadpisanie jest włączone) i wykonuje `RNFR`/`RNTO` (SFTP `rename`).
-   Katalogi zdalne są zakładane przed plikami, a nieudany transfer usuwa plik
-   tymczasowy.
-5. Raportuje postęp jako `(bieżący, ogólny, prędkość)`; `Task` i pasek
-   dwupanelowy obsługują ten format. Po zakończeniu oba panele są odświeżane.
+   Katalogi zdalne są zakładane przed plikami. Jeśli zdalny plik częściowy
+   istnieje i jest mniejszy od źródła, wysyłanie wznawia się od jego rozmiaru;
+   gdy katalog zajmuje nazwę pliku częściowego, zadanie kończy się błędem.
+5. Po udanym transferze, gdy `preserve_timestamp` jest włączone, ustawia czas
+   modyfikacji: lokalny przez `os.utime` po pobraniu oraz zdalny przez
+   `set_modified_time()` po wysłaniu. Błąd ustawienia czasu zdalnego jest
+   logowany jako ostrzeżenie i nie przerywa transferu.
+6. Raportuje postęp jako `(bieżący, ogólny, prędkość)`; prędkość liczy tylko
+   faktycznie przesłane bajty, bez wznowionego prefiksu. Po zakończeniu oba
+   panele są odświeżane.
+
+Anulowanie lub błąd transferu zostawia plik `.qfpart` z już przesłanymi
+bajtami, żeby kolejne uruchomienie mogło go wznowić. Pusty plik częściowy
+(utworzony, zanim cokolwiek zapisano) jest usuwany. Wznowienie opiera się na
+rozmiarze pliku częściowego i nie porównuje sum kontrolnych ani czasu
+modyfikacji, więc nadpisany plik źródłowy o tej samej długości może wymagać
+ręcznego usunięcia `.qfpart`. Nieudany transfer z zerową liczbą bajtów nadal
+sprząta plik tymczasowy.
 
 Kolizje nazw katalogu i pliku są błędem planowania zamiast cichego nadpisania.
 Niebezpieczne nazwy zwrócone przez serwer (`.`/`..`, ukośnik lub backslash) są
@@ -496,7 +537,9 @@ a mieszane zaznaczenie lokalno-zdalne jest odrzucane z komunikatem.
 
 * Brak przenoszenia między dwiema lokalizacjami zdalnymi (wymaga kopiowania i
   usunięcia źródła po obu stronach).
-* Brak wznawiania przerwanego transferu i przenoszenia znaczników czasu.
+* Wznowienie transferu opiera się na rozmiarze pliku `.qfpart` i nie
+  porównuje sum kontrolnych ani znaczników czasu; przenoszenie znaczników czasu
+  działa najlepiej, jak pozwala serwer (FTP: `MFMT`, opcjonalne).
 * SFTP obsługuje hasło albo jawnie wskazany klucz prywatny z profilu
   (z opcjonalną frazą hasła), ale nie korzysta z agenta SSH ani automatycznego
   wyszukiwania kluczy w `~/.ssh`. Nowy klucz hosta jest zaufany od razu po
@@ -514,7 +557,8 @@ a mieszane zaznaczenie lokalno-zdalne jest odrzucane z komunikatem.
   jawny i zaszyfrowany frazą), brak/błędna fraza i uszkodzony plik klucza,
   zapis i ochrona klucza hosta (TOFU), odrzucenie zmienionego klucza bez
   uwierzytelnienia, listowanie z metadanymi i UTF-8, pobieranie, wysyłanie,
-  `mkdir`/`rename`/`remove`, anulowanie i ponowne łączenie po błędzie.
+  wznawianie od `offset`, ustawianie czasu modyfikacji, `mkdir`/`rename`/`remove`,
+  anulowanie i ponowne łączenie po błędzie.
 * `tests/unit/test_remote_ssh_keys.py` — wczytywanie kluczy RSA jawnych
   i zaszyfrowanych, rozróżnianie braku/błędnej frazy od uszkodzonego pliku
   oraz rozwinięcie `~`.
@@ -547,14 +591,16 @@ a mieszane zaznaczenie lokalno-zdalne jest odrzucane z komunikatem.
   aktywnością, zatrzymanie filtra i podłączenie kontrolera w głównym oknie.
 * `tests/unit/test_ftp_filesystem_plugin.py` — prawdziwy serwer FTP z
   `pyftpdlib` na pętli zwrotnej, `MLSD`, fallback `LIST`, UTF-8, złe hasło,
-  pobieranie, wysyłanie, `MKD`/`RNFR`/`RMD`, anulowanie i odrzucenie zerwanego
-  połączenia.
+  pobieranie i wysyłanie z `REST`/offsetem, `MFMT`, `MKD`/`RNFR`/`RMD`,
+  anulowanie i odrzucenie zerwanego połączenia.
 * `tests/unit/test_remote_transfer.py` — planowanie i wykonanie transferu przez
   prawdziwy serwer FTP: drzewa katalogów, nadpisywanie, pomijanie kolizji,
-  brak plików tymczasowych, anulowanie przed pierwszym plikiem oraz
-  przenoszenie z usuwaniem źródła i zachowaniem pominiętych plików.
+  wznawianie pobierania i wysyłania z `.qfpart` (także po anulowaniu), czysta
+  podmiana plików, zachowywanie i pomijanie znacznika czasu, anulowanie przed
+  pierwszym plikiem oraz przenoszenie z usuwaniem źródła i zachowaniem
+  pominiętych plików.
 * `tests/unit/test_remote_transfer_dialog.py` — typ zadania, kierunek, limit
-  prędkości oraz tryb przenoszenia okna transferu.
+  prędkości, znacznik czasu oraz tryb przenoszenia okna transferu.
 * `tests/unit/test_remote_operations.py` — `MKD`, `RNFR`/`RNTO`, usuwanie pliku
   i całego drzewa, kolizje nazw, korzeń, anulowanie i utrata sesji przy błędzie
   logowania.
