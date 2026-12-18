@@ -44,8 +44,6 @@ class RemoteTransferDialog(CopyDialog):
         else:
             self.action_name = f"remote_{direction}"
         self.plugin_id = None
-        self.preserve_timestamp_checkbox.setChecked(False)
-        self.preserve_timestamp_checkbox.setVisible(False)
         self.setWindowTitle(self._title())
 
     def _title(self):
@@ -58,8 +56,6 @@ class RemoteTransferDialog(CopyDialog):
     def get_options(self):
         options = super().get_options()
         options["direction"] = self.direction
-        # Remote providers do not expose a portable mtime yet.
-        options["preserve_timestamp"] = False
         if self.move:
             options["move"] = True
         return options

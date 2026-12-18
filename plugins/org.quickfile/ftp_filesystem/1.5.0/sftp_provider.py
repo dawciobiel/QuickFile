@@ -93,6 +93,15 @@ def _format_permissions(mode):
         return ""
 
 
+def _mtime_epoch(value):
+    if value is None:
+        return 0.0
+    try:
+        return max(0.0, float(value))
+    except (TypeError, ValueError):
+        return 0.0
+
+
 class SftpFileSystem(RemoteFileSystem):
     """An SFTP connection with shared browsing and transfer calls."""
 
@@ -232,6 +241,9 @@ class SftpFileSystem(RemoteFileSystem):
                     size=size,
                     modified=_format_mtime(getattr(attribute, "st_mtime", None)),
                     permissions=_format_permissions(mode),
+                    modified_epoch=_mtime_epoch(
+                        getattr(attribute, "st_mtime", None)
+                    ),
                 )
             )
         return entries
@@ -252,12 +264,18 @@ class SftpFileSystem(RemoteFileSystem):
                 self._reset_client()
                 raise RemoteFileSystemError(f"{action}: {error}") from error
 
-    def download_file(self, remote_path, local_path, progress=None, checkpoint=None):
+    def download_file(
+        self, remote_path, local_path, progress=None, checkpoint=None, offset=0
+    ):
+        offset = max(0, int(offset or 0))
+
         def operation(sftp):
             written = 0
             remote = sftp.open(remote_path, "rb")
             try:
-                with open(local_path, "wb") as handle:
+                if offset:
+                    remote.seek(offset)
+                with open(local_path, "ab" if offset else "wb") as handle:
                     while True:
                         chunk = remote.read(CHUNK_SIZE)
                         if not chunk:
@@ -277,12 +295,20 @@ class SftpFileSystem(RemoteFileSystem):
 
         return self._transfer(f"Could not download '{remote_path}'", operation)
 
-    def upload_file(self, local_path, remote_path, progress=None, checkpoint=None):
+    def upload_file(
+        self, local_path, remote_path, progress=None, checkpoint=None, offset=0
+    ):
+        offset = max(0, int(offset or 0))
+
         def operation(sftp):
             written = 0
             with open(local_path, "rb") as handle:
-                remote = sftp.open(remote_path, "wb")
+                if offset:
+                    handle.seek(offset)
+                remote = sftp.open(remote_path, "r+b" if offset else "wb")
                 try:
+                    if offset:
+                        remote.seek(offset)
                     while True:
                         chunk = handle.read(CHUNK_SIZE)
                         if not chunk:
@@ -301,6 +327,18 @@ class SftpFileSystem(RemoteFileSystem):
             return written
 
         return self._transfer(f"Could not upload '{remote_path}'", operation)
+
+    def set_modified_time(self, path, timestamp):
+        try:
+            epoch = float(timestamp)
+        except (TypeError, ValueError):
+            return
+        if epoch <= 0:
+            return
+        self._transfer(
+            f"Could not set the modification time of '{path}'",
+            lambda sftp: sftp.utime(path, (epoch, epoch)),
+        )
 
     def mkdir(self, path):
         self._transfer(
