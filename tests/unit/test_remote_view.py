@@ -423,3 +423,161 @@ def test_saved_key_passphrase_is_used_without_prompting(
         widget.set_path("sftp://Secure/pub")
 
     assert plugins.plugin.passwords == ["key-secret"]
+
+
+def test_agent_profile_connects_without_prompting(
+    qtbot, monkeypatch, remote_setup
+):
+    settings, store, _profile, manager, plugins = remote_setup
+    store.save(
+        RemoteProfile(
+            "Agent",
+            "sftp",
+            "example.com",
+            22,
+            "user",
+            "/",
+            use_agent=True,
+        )
+    )
+    widget = remote_view.RemoteFileView(settings, manager)
+    qtbot.addWidget(widget)
+    monkeypatch.setattr(
+        remote_view.QInputDialog,
+        "getText",
+        staticmethod(lambda *args, **kwargs: pytest.fail("prompted")),
+    )
+
+    with qtbot.waitSignal(widget.load_finished, timeout=3000):
+        widget.set_path("sftp://Agent/pub")
+
+    assert plugins.plugin.passwords == [""]
+
+
+def _write_ssh_config(home, host, hostname, identity_file):
+    config_dir = home / ".ssh"
+    config_dir.mkdir(exist_ok=True)
+    (config_dir / "config").write_text(
+        f"Host {host}\n    HostName {hostname}\n"
+        f"    IdentityFile {identity_file}\n",
+        encoding="utf-8",
+    )
+
+
+def test_ssh_config_unencrypted_identity_connects_without_prompting(
+    qtbot, monkeypatch, remote_setup, tmp_path
+):
+    settings, store, _profile, manager, plugins = remote_setup
+    monkeypatch.setenv("HOME", str(tmp_path))
+    key_path = tmp_path / "id_rsa"
+    _write_key(key_path)
+    _write_ssh_config(tmp_path, "alias", "example.com", key_path)
+    store.save(
+        RemoteProfile(
+            "Configured",
+            "sftp",
+            "alias",
+            22,
+            "",
+            "/",
+            use_ssh_config=True,
+        )
+    )
+    widget = remote_view.RemoteFileView(settings, manager)
+    qtbot.addWidget(widget)
+    monkeypatch.setattr(
+        remote_view.QInputDialog,
+        "getText",
+        staticmethod(lambda *args, **kwargs: pytest.fail("prompted")),
+    )
+
+    with qtbot.waitSignal(widget.load_finished, timeout=3000):
+        widget.set_path("sftp://Configured/pub")
+
+    assert plugins.plugin.passwords == [""]
+
+
+def test_ssh_config_encrypted_identity_prompts_for_the_passphrase(
+    qtbot, monkeypatch, remote_setup, tmp_path
+):
+    settings, store, _profile, manager, plugins = remote_setup
+    monkeypatch.setenv("HOME", str(tmp_path))
+    key_path = tmp_path / "id_rsa"
+    _write_key(key_path, encrypted=True)
+    _write_ssh_config(tmp_path, "alias", "example.com", key_path)
+    store.save(
+        RemoteProfile(
+            "Configured",
+            "sftp",
+            "alias",
+            22,
+            "",
+            "/",
+            use_ssh_config=True,
+        )
+    )
+    widget = remote_view.RemoteFileView(settings, manager)
+    qtbot.addWidget(widget)
+    prompts = []
+
+    def get_text(parent, title, label, mode):
+        prompts.append(label)
+        return ("key-secret", True)
+
+    monkeypatch.setattr(
+        remote_view.QInputDialog, "getText", staticmethod(get_text)
+    )
+
+    with qtbot.waitSignal(widget.load_finished, timeout=3000):
+        widget.set_path("sftp://Configured/pub")
+
+    assert prompts == [
+        translation_manager.translate(
+            "RemoteFileView", "Passphrase for '{profile}':"
+        ).format(profile="Configured")
+    ]
+    assert plugins.plugin.passwords == ["key-secret"]
+
+
+def test_ssh_config_without_identity_file_prompts_for_the_password(
+    qtbot, monkeypatch, remote_setup, tmp_path
+):
+    settings, store, _profile, manager, plugins = remote_setup
+    monkeypatch.setenv("HOME", str(tmp_path))
+    config_dir = tmp_path / ".ssh"
+    config_dir.mkdir()
+    (config_dir / "config").write_text(
+        "Host alias\n    HostName example.com\n", encoding="utf-8"
+    )
+    store.save(
+        RemoteProfile(
+            "Configured",
+            "sftp",
+            "alias",
+            22,
+            "",
+            "/",
+            use_ssh_config=True,
+        )
+    )
+    widget = remote_view.RemoteFileView(settings, manager)
+    qtbot.addWidget(widget)
+    prompts = []
+
+    def get_text(parent, title, label, mode):
+        prompts.append(label)
+        return ("secret", True)
+
+    monkeypatch.setattr(
+        remote_view.QInputDialog, "getText", staticmethod(get_text)
+    )
+
+    with qtbot.waitSignal(widget.load_finished, timeout=3000):
+        widget.set_path("sftp://Configured/pub")
+
+    assert prompts == [
+        translation_manager.translate(
+            "RemoteFileView", "Password for '{profile}':"
+        ).format(profile="Configured")
+    ]
+    assert plugins.plugin.passwords == ["secret"]

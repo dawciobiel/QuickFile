@@ -300,3 +300,115 @@ def test_switching_a_key_sftp_profile_to_ftp_drops_the_private_key(qtbot):
 
     assert profile.protocol == "ftp"
     assert profile.private_key == ""
+    assert profile.use_agent is False
+    assert profile.use_ssh_config is False
+
+
+def test_ssh_agent_and_config_rows_are_only_shown_for_sftp(qtbot):
+    dialog, _settings, _store = make_dialog(
+        qtbot, schemes=("ftp", "ftps", "sftp")
+    )
+
+    assert dialog._form.isRowVisible(dialog._ssh_config_row) is False
+    assert dialog._form.isRowVisible(dialog._agent_row) is False
+
+    dialog.protocol_combo.setCurrentIndex(
+        dialog.protocol_combo.findData("sftp")
+    )
+    assert dialog._form.isRowVisible(dialog._ssh_config_row) is True
+    assert dialog._form.isRowVisible(dialog._agent_row) is True
+
+
+def test_agent_profile_hides_key_and_password_and_saves_the_flag(
+    qtbot,
+):
+    dialog, settings, store = make_dialog(qtbot, schemes=("sftp",))
+    dialog.name_edit.setText("Agent")
+    dialog.host_edit.setText("sftp.example.com")
+    dialog.username_edit.setText("alice")
+    dialog.private_key_edit.setText("~/.ssh/id_ed25519")
+    dialog.password_edit.setText("ignored-secret")
+    dialog.remember_checkbox.setChecked(True)
+    dialog.use_agent_checkbox.setChecked(True)
+
+    assert dialog._form.isRowVisible(dialog._private_key_row) is False
+    assert dialog._form.isRowVisible(dialog._password_row) is False
+    assert dialog.remember_checkbox.isHidden() is True
+    assert dialog.remember_checkbox.isChecked() is False
+    assert dialog.remembers_password() is False
+
+    dialog._validate_and_accept()
+
+    profile, credential = dialog.get_connection()
+    assert profile.use_agent is True
+    assert profile.private_key == ""
+    assert credential == ""
+    stored = store.get("Agent")
+    assert stored is not None
+    assert stored.use_agent is True
+    stored_json = json.dumps(settings.settings[SETTINGS_KEY]).lower()
+    assert "ignored-secret" not in stored_json
+
+
+def test_saved_sftp_profile_restores_agent_and_config_flags(qtbot):
+    settings = FakeSettingsManager()
+    store = RemoteProfileStore(settings)
+    store.save(
+        RemoteProfile(
+            "Configured",
+            "sftp",
+            "alias",
+            22,
+            "",
+            "/",
+            use_agent=True,
+            use_ssh_config=True,
+        )
+    )
+    dialog = RemoteConnectionDialog(None, store, available_schemes=["sftp"])
+    qtbot.addWidget(dialog)
+
+    dialog.profile_combo.setCurrentIndex(
+        dialog.profile_combo.findData("Configured")
+    )
+
+    assert dialog.use_agent_checkbox.isChecked() is True
+    assert dialog.ssh_config_checkbox.isChecked() is True
+    assert dialog._form.isRowVisible(dialog._private_key_row) is False
+    assert dialog._form.isRowVisible(dialog._password_row) is False
+    assert dialog.password_edit.text() == ""
+
+
+def test_ssh_config_identity_shows_the_passphrase_label(
+    qtbot, monkeypatch, tmp_path
+):
+    monkeypatch.setenv("HOME", str(tmp_path))
+    config_dir = tmp_path / ".ssh"
+    config_dir.mkdir()
+    key_path = _key_file(tmp_path)
+    (config_dir / "config").write_text(
+        f"Host alias\n    HostName sftp.example.com\n"
+        f"    IdentityFile {key_path}\n",
+        encoding="utf-8",
+    )
+    dialog, _settings, _store = make_dialog(qtbot, schemes=("sftp",))
+    dialog.host_edit.setText("alias")
+
+    assert dialog.password_label.text() == translation_manager.translate(
+        "RemoteConnectionDialog", "Password:"
+    )
+    dialog.ssh_config_checkbox.setChecked(True)
+    assert dialog.password_label.text() == translation_manager.translate(
+        "RemoteConnectionDialog", "Key passphrase:"
+    )
+
+    dialog.private_key_edit.setText(str(key_path))
+    dialog.ssh_config_checkbox.setChecked(False)
+    assert dialog.password_label.text() == translation_manager.translate(
+        "RemoteConnectionDialog", "Key passphrase:"
+    )
+
+    dialog.private_key_edit.clear()
+    assert dialog.password_label.text() == translation_manager.translate(
+        "RemoteConnectionDialog", "Password:"
+    )

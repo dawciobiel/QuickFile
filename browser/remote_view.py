@@ -45,6 +45,7 @@ from app.remote.paths import (
     remote_parent,
 )
 from app.remote.session import RemoteSessionError
+from app.remote.ssh_config import profile_identity_file
 from app.remote.ssh_keys import private_key_needs_passphrase
 from app.remote.vault import RemoteVaultError, RemoteVaultLocked
 from app.translation_manager import translation_manager
@@ -428,13 +429,15 @@ class RemoteFileView(AbstractFileView):
         return stored
 
     def _ask_password(self, profile):
-        private_key = getattr(profile, "private_key", "") or ""
-        if private_key and not private_key_needs_passphrase(private_key):
+        if getattr(profile, "use_agent", False):
+            return ""
+        identity_file = profile_identity_file(profile)
+        if identity_file and not private_key_needs_passphrase(identity_file):
             return ""
         stored = self._stored_password(profile)
         if stored is not None:
             return stored
-        if private_key:
+        if identity_file:
             prompt = translation_manager.translate(
                 "RemoteFileView", "Passphrase for '{profile}':"
             ).format(profile=profile.name)
