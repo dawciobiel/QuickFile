@@ -756,12 +756,12 @@ class DialogHandler:
     def _transfer_to_or_from_remote(
         self, browser, source_paths, destination_path, move=False
     ):
-        """Starts a download/upload when exactly one side is remote.
+        """Starts a remote transfer handled by ``RemoteTransferManager``.
 
-        Returns ``True`` when the transfer was handled here, so the local
-        copy/move dialog is not opened with ``ftp://`` paths. A move uses the
-        same dialog and task type; the manager removes the source after all
-        files arrive.
+        Supports download, upload and remote-to-remote copy/move. Returns
+        ``True`` when the transfer was handled here, so the local copy/move
+        dialog is not opened with ``ftp://`` paths. A move uses the same dialog
+        and task type; the manager removes the source after all files arrive.
         """
         remote_sources = [is_remote_path(path) for path in source_paths]
         destination_is_remote = is_remote_path(destination_path)
@@ -782,28 +782,23 @@ class DialogHandler:
             return True
 
         if all(remote_sources) and destination_is_remote:
-            QMessageBox.information(
-                self.main_window,
-                translation_manager.translate("DialogHandler", "Remote Connection"),
-                translation_manager.translate(
-                    "DialogHandler",
-                    "Moving between two remote locations is not supported yet."
-                    if move
-                    else "Copying between two remote locations is not supported yet.",
-                ),
-            )
-            return True
+            direction = "remote"
+            panels = [
+                getattr(browser, "active_panel_widget", None),
+                browser.get_inactive_panel_widget(),
+            ]
+        elif all(remote_sources):
+            direction = "download"
+            panels = [getattr(browser, "active_panel_widget", None)]
+        else:
+            direction = "upload"
+            panels = [browser.get_inactive_panel_widget()]
 
-        direction = "download" if all(remote_sources) else "upload"
-        panel = (
-            getattr(browser, "active_panel_widget", None)
-            if direction == "download"
-            else browser.get_inactive_panel_widget()
-        )
-        view = getattr(panel, "file_view", None)
-        ensure_session = getattr(view, "ensure_session", None)
-        if callable(ensure_session) and not ensure_session():
-            return True
+        for panel in panels:
+            view = getattr(panel, "file_view", None)
+            ensure_session = getattr(view, "ensure_session", None)
+            if callable(ensure_session) and not ensure_session():
+                return True
 
         dialog = RemoteTransferDialog(
             self.main_window,

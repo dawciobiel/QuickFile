@@ -9,6 +9,7 @@ Specification: ``docs/architecture/plugins/ftp-filesystem.md``.
 
 import errno
 import importlib.util
+import io
 import os
 import posixpath
 import socket
@@ -26,6 +27,7 @@ from app.plugin_system.api import (
     RemoteTransferCancelled,
 )
 from app.remote.known_hosts import key_fingerprint, known_host_name
+from app.remote.transfer import RemoteTransferManager
 from tests.plugin_helpers import get_latest_plugin_path
 
 
@@ -1276,6 +1278,126 @@ def test_upload_with_offset_resumes_an_interrupted_upload(
     assert (sftp_server["root"] / "resume.txt").read_text(
         encoding="utf-8"
     ) == "hello"
+
+
+def test_download_stream_and_upload_stream_move_bytes(
+    provider_module, sftp_server
+):
+    class Sink:
+        def __init__(self):
+            self.data = bytearray()
+
+        def write(self, chunk):
+            self.data.extend(chunk)
+            return len(chunk)
+
+    filesystem = _trusted(provider_module, _profile(sftp_server), "pass")
+    sink = Sink()
+    downloaded = []
+    uploaded = []
+    try:
+        written = filesystem.download_stream(
+            "/hello.txt", sink, progress=downloaded.append
+        )
+        uploaded_bytes = filesystem.upload_stream(
+            io.BytesIO(b"streamed"),
+            "/streamed.txt",
+            progress=uploaded.append,
+        )
+    finally:
+        filesystem.close()
+
+    assert bytes(sink.data) == b"hello"
+    assert written == 5
+    assert sum(downloaded) == 5
+    assert uploaded_bytes == 8
+    assert sum(uploaded) == 8
+    assert (sftp_server["root"] / "streamed.txt").read_text(
+        encoding="utf-8"
+    ) == "streamed"
+
+
+def test_copy_file_within_one_provider_resumes_from_the_offset(
+    provider_module, sftp_server
+):
+    payload = os.urandom(20000)
+    root = sftp_server["root"]
+    (root / "source.bin").write_bytes(payload)
+    (root / "target.bin.qfpart").write_bytes(payload[:5000])
+    filesystem = _trusted(provider_module, _profile(sftp_server), "pass")
+    chunks = []
+    try:
+        written = filesystem.copy_file(
+            "/source.bin",
+            "/target.bin.qfpart",
+            progress=chunks.append,
+            offset=5000,
+        )
+    finally:
+        filesystem.close()
+
+    assert written == 15000
+    assert sum(chunks) == 15000
+    assert (root / "target.bin.qfpart").read_bytes() == payload
+
+
+def test_remote_copy_streams_between_two_sftp_profiles(
+    provider_module, sftp_server
+):
+    class Task:
+        source_paths = ["sftp://Source/hello.txt", "sftp://Source/subdir"]
+        destination_path = "sftp://Dest/dest/"
+        options = {"direction": "remote"}
+
+        def set_details(self, value):
+            pass
+
+    class Sessions:
+        def __init__(self, providers):
+            self.providers = {
+                (scheme, profile.casefold()): provider
+                for (scheme, profile), provider in providers.items()
+            }
+            self.closed = []
+
+        def get(self, scheme, profile):
+            return self.providers[(scheme, profile.casefold())]
+
+        def close(self, scheme, profile):
+            self.closed.append((scheme, profile.casefold()))
+            self.providers[(scheme, profile.casefold())].close()
+
+    (sftp_server["root"] / "dest").mkdir()
+    source = _trusted(
+        provider_module,
+        _profile(sftp_server, name="Source"),
+        "pass",
+    )
+    destination = _trusted(
+        provider_module,
+        _profile(sftp_server, name="Dest"),
+        "pass",
+    )
+    manager = RemoteTransferManager(
+        Sessions(
+            {
+                ("sftp", "Source"): source,
+                ("sftp", "Dest"): destination,
+            }
+        )
+    )
+    try:
+        result = manager.transfer(Task())
+    finally:
+        source.close()
+        destination.close()
+
+    dest = sftp_server["root"] / "dest"
+    assert (dest / "hello.txt").read_text(encoding="utf-8") == "hello"
+    assert (dest / "subdir" / "nested.txt").read_text(
+        encoding="utf-8"
+    ) == "nested"
+    assert result == {"files": 2, "bytes": 11}
 
 
 def test_set_modified_time_updates_the_remote_file(

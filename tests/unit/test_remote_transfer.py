@@ -23,6 +23,8 @@ from pyftpdlib.servers import FTPServer
 
 from app.plugin_system.api import (
     RemoteAuthenticationError,
+    RemoteEntry,
+    RemoteFileSystemError,
     RemoteTransferCancelled,
 )
 from app.remote.transfer import RemoteTransferError, RemoteTransferManager
@@ -93,6 +95,25 @@ class _SessionManager:
             self.provider.close()
 
 
+class _ProfileSessionManager:
+    def __init__(self, providers):
+        self.providers = {
+            (scheme, profile.casefold()): provider
+            for (scheme, profile), provider in providers.items()
+        }
+        self.closed = []
+
+    def get(self, scheme, profile):
+        return self.providers.get((scheme.lower(), profile.casefold()))
+
+    def close(self, scheme, profile):
+        key = (scheme.lower(), profile.casefold())
+        self.closed.append(key)
+        provider = self.providers.get(key)
+        if provider is not None:
+            provider.close()
+
+
 class _Task:
     def __init__(self, source_paths, destination_path, options):
         self.source_paths = source_paths
@@ -111,9 +132,9 @@ class _CancelledContext:
         return None
 
 
-def _provider(provider_module, server):
+def _provider(provider_module, server, name="Test"):
     profile = {
-        "name": "Test",
+        "name": name,
         "protocol": "ftp",
         "host": server["host"],
         "port": server["port"],
@@ -733,3 +754,410 @@ def test_transfer_can_leave_the_original_modification_time_alone(
 
     remote = ftp_server["root"] / "undated.txt"
     assert remote.stat().st_mtime > fixed + 100000
+
+
+def test_remote_copy_same_profile_copies_a_tree(provider_module, ftp_server):
+    (ftp_server["root"] / "dest").mkdir()
+    provider = _provider(provider_module, ftp_server)
+    manager = RemoteTransferManager(_SessionManager(provider))
+    task = _Task(
+        ["ftp://Test/hello.txt", "ftp://Test/subdir"],
+        "ftp://Test/dest/",
+        {"direction": "remote"},
+    )
+    try:
+        result = manager.transfer(task)
+    finally:
+        provider.close()
+
+    dest = ftp_server["root"] / "dest"
+    assert (dest / "hello.txt").read_text(encoding="utf-8") == "hello"
+    assert (dest / "subdir" / "nested.txt").read_text(encoding="utf-8") == "nested"
+    assert result == {"files": 2, "bytes": 11}
+
+
+def test_remote_copy_cross_profile_streams_between_providers(
+    provider_module, ftp_server
+):
+    (ftp_server["root"] / "dest").mkdir()
+    source_provider = _provider(provider_module, ftp_server, "Source")
+    dest_provider = _provider(provider_module, ftp_server, "Dest")
+    sessions = _ProfileSessionManager(
+        {("ftp", "Source"): source_provider, ("ftp", "Dest"): dest_provider}
+    )
+    manager = RemoteTransferManager(sessions)
+    task = _Task(
+        ["ftp://Source/hello.txt", "ftp://Source/subdir"],
+        "ftp://Dest/dest/",
+        {"direction": "remote"},
+    )
+    progress = []
+    try:
+        result = manager.transfer(task, progress_callback=progress.append)
+    finally:
+        source_provider.close()
+        dest_provider.close()
+
+    dest = ftp_server["root"] / "dest"
+    assert (dest / "hello.txt").read_text(encoding="utf-8") == "hello"
+    assert (dest / "subdir" / "nested.txt").read_text(encoding="utf-8") == "nested"
+    assert result == {"files": 2, "bytes": 11}
+    assert progress[-1][0] == 100
+
+
+def test_remote_copy_skips_or_overwrites_an_existing_file(
+    provider_module, ftp_server
+):
+    (ftp_server["root"] / "dest").mkdir()
+    (ftp_server["root"] / "dest" / "hello.txt").write_text(
+        "old", encoding="utf-8"
+    )
+    provider = _provider(provider_module, ftp_server)
+    manager = RemoteTransferManager(_SessionManager(provider))
+    skipped = _Task(
+        ["ftp://Test/hello.txt"],
+        "ftp://Test/dest/",
+        {"direction": "remote", "overwrite": False},
+    )
+    try:
+        first = manager.transfer(skipped)
+    finally:
+        provider.close()
+
+    dest_file = ftp_server["root"] / "dest" / "hello.txt"
+    assert first["files"] == 0
+    assert dest_file.read_text(encoding="utf-8") == "old"
+
+    provider = _provider(provider_module, ftp_server)
+    manager = RemoteTransferManager(_SessionManager(provider))
+    replaced = _Task(
+        ["ftp://Test/hello.txt"],
+        "ftp://Test/dest/",
+        {"direction": "remote", "overwrite": True},
+    )
+    try:
+        second = manager.transfer(replaced)
+    finally:
+        provider.close()
+
+    assert second["files"] == 1
+    assert dest_file.read_text(encoding="utf-8") == "hello"
+    assert not list((ftp_server["root"] / "dest").glob("*.qfpart"))
+
+
+def test_remote_move_removes_sources_across_profiles(
+    provider_module, ftp_server
+):
+    (ftp_server["root"] / "dest").mkdir()
+    source_provider = _provider(provider_module, ftp_server, "Source")
+    dest_provider = _provider(provider_module, ftp_server, "Dest")
+    sessions = _ProfileSessionManager(
+        {("ftp", "Source"): source_provider, ("ftp", "Dest"): dest_provider}
+    )
+    manager = RemoteTransferManager(sessions)
+    task = _Task(
+        ["ftp://Source/hello.txt", "ftp://Source/subdir"],
+        "ftp://Dest/dest/",
+        {"direction": "remote", "move": True},
+    )
+    try:
+        result = manager.transfer(task)
+    finally:
+        source_provider.close()
+        dest_provider.close()
+
+    dest = ftp_server["root"] / "dest"
+    assert (dest / "hello.txt").exists()
+    assert (dest / "subdir" / "nested.txt").exists()
+    assert not (ftp_server["root"] / "hello.txt").exists()
+    assert not (ftp_server["root"] / "subdir").exists()
+    assert result == {"files": 2, "bytes": 11, "removed": 2}
+
+
+def test_remote_move_keeps_a_skipped_collision_and_its_directory(
+    provider_module, ftp_server
+):
+    (ftp_server["root"] / "dest").mkdir()
+    (ftp_server["root"] / "dest" / "subdir").mkdir()
+    (ftp_server["root"] / "dest" / "subdir" / "nested.txt").write_text(
+        "keep", encoding="utf-8"
+    )
+    provider = _provider(provider_module, ftp_server)
+    manager = RemoteTransferManager(_SessionManager(provider))
+    task = _Task(
+        ["ftp://Test/subdir"],
+        "ftp://Test/dest/",
+        {"direction": "remote", "move": True, "overwrite": False},
+    )
+    try:
+        result = manager.transfer(task)
+    finally:
+        provider.close()
+
+    assert (
+        ftp_server["root"] / "dest" / "subdir" / "nested.txt"
+    ).read_text(encoding="utf-8") == "keep"
+    assert (ftp_server["root"] / "subdir" / "nested.txt").exists()
+    assert result == {"files": 0, "bytes": 0, "removed": 0}
+
+
+def test_remote_copy_rejects_a_folder_into_itself(
+    provider_module, ftp_server
+):
+    (ftp_server["root"] / "subdir" / "deeper").mkdir()
+    provider = _provider(provider_module, ftp_server)
+    manager = RemoteTransferManager(_SessionManager(provider))
+    task = _Task(
+        ["ftp://Test/subdir"],
+        "ftp://Test/subdir/deeper/",
+        {"direction": "remote"},
+    )
+    try:
+        with pytest.raises(RemoteTransferError, match="into itself"):
+            manager.transfer(task)
+    finally:
+        provider.close()
+
+
+def test_remote_move_rejects_the_remote_root(provider_module, ftp_server):
+    provider = _provider(provider_module, ftp_server)
+    manager = RemoteTransferManager(_SessionManager(provider))
+    task = _Task(
+        ["ftp://Test/"],
+        "ftp://Test/subdir/",
+        {"direction": "remote", "move": True},
+    )
+    try:
+        with pytest.raises(RemoteTransferError, match="remote root"):
+            manager.transfer(task)
+    finally:
+        provider.close()
+
+
+def test_remote_copy_skips_a_file_copied_onto_itself(
+    provider_module, ftp_server
+):
+    provider = _provider(provider_module, ftp_server)
+    manager = RemoteTransferManager(_SessionManager(provider))
+    task = _Task(
+        ["ftp://Test/hello.txt"],
+        "ftp://Test/",
+        {"direction": "remote", "overwrite": True, "move": True},
+    )
+    try:
+        result = manager.transfer(task)
+    finally:
+        provider.close()
+
+    assert (ftp_server["root"] / "hello.txt").read_text(
+        encoding="utf-8"
+    ) == "hello"
+    assert result == {"files": 0, "bytes": 0, "removed": 0}
+
+
+def test_remote_copy_preserves_the_modification_time(
+    provider_module, ftp_server
+):
+    (ftp_server["root"] / "dest").mkdir()
+    fixed = 1_700_000_000.0
+    os.utime(ftp_server["root"] / "hello.txt", (fixed, fixed))
+    provider = _provider(provider_module, ftp_server)
+    manager = RemoteTransferManager(_SessionManager(provider))
+    task = _Task(
+        ["ftp://Test/hello.txt"],
+        "ftp://Test/dest/",
+        {"direction": "remote", "preserve_timestamp": True},
+    )
+    try:
+        manager.transfer(task)
+    finally:
+        provider.close()
+
+    copied = ftp_server["root"] / "dest" / "hello.txt"
+    assert abs(copied.stat().st_mtime - fixed) < 1
+
+
+def test_remote_copy_resumes_a_same_profile_partial_file(
+    provider_module, ftp_server
+):
+    (ftp_server["root"] / "dest").mkdir()
+    partial = ftp_server["root"] / "dest" / "hello.txt.qfpart"
+    partial.write_bytes(b"he")
+    provider = _provider(provider_module, ftp_server)
+    manager = RemoteTransferManager(_SessionManager(provider))
+    task = _Task(
+        ["ftp://Test/hello.txt"],
+        "ftp://Test/dest/",
+        {"direction": "remote"},
+    )
+    progress = []
+    try:
+        result = manager.transfer(task, progress_callback=progress.append)
+    finally:
+        provider.close()
+
+    assert (ftp_server["root"] / "dest" / "hello.txt").read_text(
+        encoding="utf-8"
+    ) == "hello"
+    assert not partial.exists()
+    assert result == {"files": 1, "bytes": 5}
+    assert progress[-1][0] == 100
+
+
+def test_cancelled_remote_copy_keeps_the_partial_and_the_next_run_resumes(
+    provider_module, ftp_server
+):
+    payload = os.urandom(200000)
+    (ftp_server["root"] / "large.bin").write_bytes(payload)
+    (ftp_server["root"] / "dest").mkdir()
+    source_provider = _provider(provider_module, ftp_server, "Source")
+    dest_provider = _provider(provider_module, ftp_server, "Dest")
+    sessions = _ProfileSessionManager(
+        {("ftp", "Source"): source_provider, ("ftp", "Dest"): dest_provider}
+    )
+    manager = RemoteTransferManager(sessions)
+    task = _Task(
+        ["ftp://Source/large.bin"],
+        "ftp://Dest/dest/",
+        {"direction": "remote", "speed_limit_bytes_per_second": 200000},
+    )
+    context = _ToggleContext()
+    partial = ftp_server["root"] / "dest" / "large.bin.qfpart"
+
+    def cancel_after_partial_is_written(_update):
+        if partial.exists() and partial.stat().st_size > 0:
+            context.is_cancelled = True
+
+    try:
+        with pytest.raises(RemoteTransferCancelled):
+            manager.transfer(
+                task,
+                progress_callback=cancel_after_partial_is_written,
+                task_context=context,
+            )
+    finally:
+        source_provider.close()
+        dest_provider.close()
+
+    assert partial.exists()
+    assert 0 < partial.stat().st_size < len(payload)
+    assert not (ftp_server["root"] / "dest" / "large.bin").exists()
+
+    source_provider = _provider(provider_module, ftp_server, "Source")
+    dest_provider = _provider(provider_module, ftp_server, "Dest")
+    sessions = _ProfileSessionManager(
+        {("ftp", "Source"): source_provider, ("ftp", "Dest"): dest_provider}
+    )
+    manager = RemoteTransferManager(sessions)
+    try:
+        result = manager.transfer(task)
+    finally:
+        source_provider.close()
+        dest_provider.close()
+
+    assert (ftp_server["root"] / "dest" / "large.bin").read_bytes() == payload
+    assert not partial.exists()
+    assert result == {"files": 1, "bytes": 200000}
+
+
+def test_remote_copy_authentication_failure_evicts_both_sessions(ftp_server):
+    class DestinationProvider:
+        def __init__(self):
+            self.closed = False
+
+        def listdir(self, path):
+            return []
+
+        def close(self):
+            self.closed = True
+
+    class SourceProvider:
+        def __init__(self):
+            self.closed = False
+
+        def listdir(self, path):
+            raise RemoteAuthenticationError("bad password")
+
+        def close(self):
+            self.closed = True
+
+    destination = DestinationProvider()
+    source = SourceProvider()
+    sessions = _ProfileSessionManager(
+        {("ftp", "Source"): source, ("ftp", "Dest"): destination}
+    )
+    manager = RemoteTransferManager(sessions)
+    task = _Task(
+        ["ftp://Source/hello.txt"],
+        "ftp://Dest/",
+        {"direction": "remote"},
+    )
+
+    with pytest.raises(RemoteAuthenticationError):
+        manager.transfer(task)
+
+    assert destination.closed is True
+    assert source.closed is True
+    assert set(sessions.closed) == {("ftp", "source"), ("ftp", "dest")}
+
+
+def test_remote_copy_source_auth_error_is_not_masked_by_the_destination():
+    class SourceProvider:
+        def __init__(self):
+            self.closed = False
+
+        def listdir(self, path):
+            return [
+                RemoteEntry(
+                    name="hello.txt",
+                    path="/hello.txt",
+                    is_dir=False,
+                    size=5,
+                )
+            ]
+
+        def download_stream(self, remote_path, writable, **kwargs):
+            writable.write(b"he")
+            raise RemoteAuthenticationError("source password expired")
+
+        def close(self):
+            self.closed = True
+
+    class DestinationProvider:
+        def __init__(self):
+            self.closed = False
+
+        def listdir(self, path):
+            return []
+
+        def upload_stream(self, readable, remote_path, **kwargs):
+            try:
+                while readable.read(65536):
+                    pass
+            except Exception as error:
+                raise RemoteFileSystemError(f"upload failed: {error}") from error
+            return 0
+
+        def remove(self, path):
+            return None
+
+        def close(self):
+            self.closed = True
+
+    source = SourceProvider()
+    destination = DestinationProvider()
+    sessions = _ProfileSessionManager(
+        {("ftp", "Source"): source, ("ftp", "Dest"): destination}
+    )
+    manager = RemoteTransferManager(sessions)
+    task = _Task(
+        ["ftp://Source/hello.txt"],
+        "ftp://Dest/",
+        {"direction": "remote"},
+    )
+
+    with pytest.raises(RemoteAuthenticationError, match="source password"):
+        manager.transfer(task)
+
+    assert source.closed is True
+    assert destination.closed is True

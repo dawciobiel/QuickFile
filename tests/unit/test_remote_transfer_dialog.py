@@ -66,3 +66,36 @@ def test_move_dialog_queues_a_remote_move(qapp):
     assert dialog.windowTitle() == "Move"
     assert options["direction"] == "download"
     assert options["move"] is True
+
+
+def test_remote_copy_dialog_has_the_remote_direction_title_and_action(qapp):
+    dialog = _dialog(qapp, "remote")
+
+    options = dialog.get_options()
+
+    assert dialog.task_type == TaskType.REMOTE_TRANSFER
+    assert dialog.action_name == "remote_copy"
+    assert dialog.windowTitle() == "Remote Copy"
+    assert options["direction"] == "remote"
+    assert "plugin_id" not in options
+
+
+def test_remote_move_dialog_queues_a_remote_to_remote_move(qapp):
+    dialog = RemoteTransferDialog(
+        None,
+        ["ftp://Work/report.txt"],
+        "ftp://Other/",
+        MagicMock(),
+        MagicMock(),
+        MagicMock(),
+        "remote",
+        move=True,
+    )
+
+    options = dialog.get_options()
+
+    assert dialog.task_type == TaskType.REMOTE_TRANSFER
+    assert dialog.action_name == "remote_move"
+    assert dialog.windowTitle() == "Move"
+    assert options["direction"] == "remote"
+    assert options["move"] is True
