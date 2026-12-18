@@ -16,7 +16,10 @@ import ftplib
 import logging
 import posixpath
 import re
+import ssl
 import time
+
+from cryptography import x509
 
 from app.plugin_system.api import (
     RemoteAuthenticationError,
@@ -24,6 +27,14 @@ from app.plugin_system.api import (
     RemoteFileSystem,
     RemoteFileSystemError,
     RemoteTransferCancelled,
+)
+from app.remote.known_certificates import (
+    KnownCertificatesError,
+    certificate_fingerprint,
+    certificate_host_name,
+    quickfile_known_certificates_path,
+    save_trusted_certificate,
+    trusted_certificate,
 )
 
 DEFAULT_TIMEOUT = 20
@@ -150,6 +161,37 @@ def parse_list_line(line):
     )
 
 
+class _PinnedFTP_TLS(ftplib.FTP_TLS):
+    """FTP_TLS whose data connections pin the accepted leaf certificate."""
+
+    def __init__(self, *args, expected_fingerprint=None, **kwargs):
+        self._expected_fingerprint = expected_fingerprint
+        super().__init__(*args, **kwargs)
+
+    def pin(self, fingerprint):
+        """Pins data connections to an accepted certificate fingerprint."""
+        self._expected_fingerprint = fingerprint
+
+    def ntransfercmd(self, cmd, rest=None):
+        conn, size = super().ntransfercmd(cmd, rest)
+        if self._expected_fingerprint is not None:
+            try:
+                certificate = conn.getpeercert(binary_form=True)
+            except Exception as error:
+                conn.close()
+                raise RemoteAuthenticationError(
+                    "The FTPS data connection certificate could not be "
+                    "verified."
+                ) from error
+            actual = certificate_fingerprint(certificate)
+            if actual != self._expected_fingerprint:
+                conn.close()
+                raise RemoteAuthenticationError(
+                    "The FTPS data connection certificate changed."
+                )
+        return conn, size
+
+
 class FtpFileSystem(RemoteFileSystem):
     """An FTP or FTPS connection with shared browsing and transfer calls."""
 
@@ -157,10 +199,22 @@ class FtpFileSystem(RemoteFileSystem):
         super().__init__(profile, password)
         self._client = None
 
-    def _create_client(self):
+    def _create_client(self, context=None, expected_fingerprint=None):
         if self.profile.get("protocol") == "ftps":
-            return ftplib.FTP_TLS()
+            if context is None:
+                context = ssl.create_default_context()
+            return _PinnedFTP_TLS(
+                context=context,
+                expected_fingerprint=expected_fingerprint,
+            )
         return ftplib.FTP()
+
+    @staticmethod
+    def _permissive_context():
+        context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+        context.check_hostname = False
+        context.verify_mode = ssl.CERT_NONE
+        return context
 
     def _ensure_connected(self):
         if self._client is not None:
@@ -173,16 +227,14 @@ class FtpFileSystem(RemoteFileSystem):
         if username == "anonymous" and not password:
             password = "anonymous@"
 
-        client = self._create_client()
-        client.encoding = "utf-8"
         try:
-            client.connect(host, port, timeout=DEFAULT_TIMEOUT)
-            client.login(username, password)
             if self.profile.get("protocol") == "ftps":
-                client.prot_p()
-            client.set_pasv(True)
+                client = self._connect_ftps(host, port, username, password)
+            else:
+                client = self._connect_ftp(host, port, username, password)
+        except RemoteFileSystemError:
+            raise
         except ftplib.error_perm as error:
-            self._safe_close(client)
             if str(error).startswith("530"):
                 raise RemoteAuthenticationError(
                     f"Authentication failed for '{host}'."
@@ -191,12 +243,136 @@ class FtpFileSystem(RemoteFileSystem):
                 f"The FTP server rejected the login: {error}"
             ) from error
         except (OSError,) + ftplib.all_errors as error:
-            self._safe_close(client)
+            raise RemoteFileSystemError(
+                f"Could not connect to '{host}:{port}': {error}"
+            ) from error
+        except Exception as error:
             raise RemoteFileSystemError(
                 f"Could not connect to '{host}:{port}': {error}"
             ) from error
 
         self._client = client
+        return client
+
+    def _connect_ftp(self, host, port, username, password):
+        client = self._create_client()
+        client.encoding = "utf-8"
+        try:
+            client.connect(host, port, timeout=DEFAULT_TIMEOUT)
+            client.login(username, password)
+            client.set_pasv(True)
+        except Exception:
+            self._safe_close(client)
+            raise
+        return client
+
+    def _open_ftps_control(self, host, port, context, expected_fingerprint):
+        client = self._create_client(
+            context=context,
+            expected_fingerprint=expected_fingerprint,
+        )
+        client.encoding = "utf-8"
+        try:
+            client.connect(host, port, timeout=DEFAULT_TIMEOUT)
+            client.auth()
+            if expected_fingerprint is not None:
+                certificate = client.sock.getpeercert(binary_form=True)
+                if (
+                    certificate_fingerprint(certificate)
+                    != expected_fingerprint
+                ):
+                    raise RemoteAuthenticationError(
+                        f"The FTPS certificate for '{host}' changed."
+                    )
+        except Exception:
+            self._safe_close(client)
+            raise
+        return client
+
+    @staticmethod
+    def _finish_ftps_login(client, username, password):
+        client.login(username, password)
+        client.prot_p()
+        client.set_pasv(True)
+
+    @staticmethod
+    def _certificate_info(host, port, certificate):
+        try:
+            parsed = x509.load_der_x509_certificate(certificate)
+        except Exception as error:
+            raise RemoteFileSystemError(
+                f"Could not read the FTPS certificate for '{host}'."
+            ) from error
+        return {
+            "host": certificate_host_name(host, port),
+            "hostname": str(host),
+            "port": int(port),
+            "subject": parsed.subject.rfc4514_string(),
+            "issuer": parsed.issuer.rfc4514_string(),
+            "fingerprint": certificate_fingerprint(certificate),
+        }
+
+    def _connect_ftps(self, host, port, username, password):
+        trust_name = certificate_host_name(host, port)
+        try:
+            stored = trusted_certificate(trust_name)
+        except KnownCertificatesError as error:
+            raise RemoteFileSystemError(str(error)) from error
+
+        if stored:
+            client = self._open_ftps_control(
+                host, port, self._permissive_context(), stored
+            )
+            try:
+                self._finish_ftps_login(client, username, password)
+            except Exception:
+                self._safe_close(client)
+                raise
+            return client
+
+        try:
+            client = self._open_ftps_control(
+                host, port, ssl.create_default_context(), None
+            )
+        except ssl.SSLCertVerificationError:
+            client = None
+
+        if client is not None:
+            try:
+                self._finish_ftps_login(client, username, password)
+            except Exception:
+                self._safe_close(client)
+                raise
+            return client
+
+        client = self._open_ftps_control(
+            host, port, self._permissive_context(), None
+        )
+        try:
+            certificate = client.sock.getpeercert(binary_form=True)
+            info = self._certificate_info(host, port, certificate)
+            if self._certificate_prompt is None:
+                raise RemoteAuthenticationError(
+                    f"Certificate verification failed for '{host}'."
+                )
+            if not self._certificate_prompt(info):
+                raise RemoteAuthenticationError(
+                    f"Certificate verification was cancelled for '{host}'."
+                )
+            client.pin(info["fingerprint"])
+            self._finish_ftps_login(client, username, password)
+        except Exception:
+            self._safe_close(client)
+            raise
+
+        try:
+            save_trusted_certificate(trust_name, info["fingerprint"])
+        except KnownCertificatesError as error:
+            logging.warning(
+                "Could not save the FTPS certificate to %s: %s",
+                quickfile_known_certificates_path(),
+                error,
+            )
         return client
 
     @staticmethod

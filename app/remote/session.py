@@ -36,13 +36,25 @@ class RemoteSessionManager:
         vault: RemotePasswordVault | None = None,
         keychain=None,
         host_key_prompt=None,
+        certificate_prompt=None,
     ):
         self._plugin_manager = plugin_manager
         self._profile_store = profile_store
         self._vault = vault
         self._keychain = keychain
         self._host_key_prompt = host_key_prompt
+        self._certificate_prompt = certificate_prompt
         self._sessions = {}
+
+    def _install_prompts(self, filesystem) -> None:
+        host_key_setter = getattr(filesystem, "set_host_key_prompt", None)
+        if callable(host_key_setter):
+            host_key_setter(self._host_key_prompt)
+        certificate_setter = getattr(
+            filesystem, "set_certificate_prompt", None
+        )
+        if callable(certificate_setter):
+            certificate_setter(self._certificate_prompt)
 
     def set_host_key_prompt(self, prompt) -> None:
         """Installs the callback that confirms unknown SSH host keys.
@@ -53,6 +65,18 @@ class RemoteSessionManager:
         self._host_key_prompt = prompt
         for filesystem in self._sessions.values():
             setter = getattr(filesystem, "set_host_key_prompt", None)
+            if callable(setter):
+                setter(prompt)
+
+    def set_certificate_prompt(self, prompt) -> None:
+        """Installs the callback that confirms untrusted FTPS certificates.
+
+        The callback is forwarded to every provider that supports it, both
+        already-open sessions and sessions opened later.
+        """
+        self._certificate_prompt = prompt
+        for filesystem in self._sessions.values():
+            setter = getattr(filesystem, "set_certificate_prompt", None)
             if callable(setter):
                 setter(prompt)
 
@@ -251,9 +275,7 @@ class RemoteSessionManager:
                 )
             ) from error
 
-        setter = getattr(filesystem, "set_host_key_prompt", None)
-        if callable(setter):
-            setter(self._host_key_prompt)
+        self._install_prompts(filesystem)
         self._sessions[key] = filesystem
         logging.info(
             "Opened remote session for %s (%s)", profile.name, profile.protocol

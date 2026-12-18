@@ -611,6 +611,17 @@ def test_manage_ssh_host_keys_opens_the_dialog(dialog_handler, mocker):
     dialog_class.return_value.exec.assert_called_once_with()
 
 
+def test_manage_ftps_certificates_opens_the_dialog(dialog_handler, mocker):
+    dialog_class = mocker.patch(
+        "ui.known_certificates_dialog.KnownCertificatesDialog"
+    )
+
+    dialog_handler.manage_ftps_certificates()
+
+    dialog_class.assert_called_once_with(dialog_handler.main_window)
+    dialog_class.return_value.exec.assert_called_once_with()
+
+
 def test_viewing_a_remote_file_uses_the_document_manager(dialog_handler, mocker):
     dialog_handler.ui_state_provider.get_current_selected_path.return_value = (
         "ftp://Work/pub/readme.txt"

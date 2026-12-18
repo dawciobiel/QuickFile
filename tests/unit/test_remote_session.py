@@ -143,6 +143,24 @@ def test_host_key_prompt_is_forwarded_to_new_and_open_sessions():
     assert filesystem._host_key_prompt is second_prompt
 
 
+def test_certificate_prompt_is_forwarded_to_new_and_open_sessions():
+    manager, profile, _plugin = make_manager()
+
+    def first_prompt(info):
+        return True
+
+    def second_prompt(info):
+        return False
+
+    manager.set_certificate_prompt(first_prompt)
+
+    filesystem = manager.open(profile, "secret")
+    assert filesystem._certificate_prompt is first_prompt
+
+    manager.set_certificate_prompt(second_prompt)
+    assert filesystem._certificate_prompt is second_prompt
+
+
 def test_home_path_uses_the_profile_start_path():
     manager, profile, _plugin = make_manager()
     assert manager.home_path("ftp", profile.name) == "/pub"

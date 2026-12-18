@@ -117,6 +117,9 @@ class HostKeyPrompt(QObject):
     def _run_request(self, callback):
         callback()
 
+    def _ask(self, info) -> bool:
+        return HostKeyDialog.ask(self._parent, info)
+
     def confirm(self, info) -> bool:
         """Shows the dialog on the GUI thread and blocks until it is closed."""
         done = threading.Event()
@@ -124,7 +127,7 @@ class HostKeyPrompt(QObject):
 
         def show():
             try:
-                result["trusted"] = HostKeyDialog.ask(self._parent, info)
+                result["trusted"] = self._ask(info)
             finally:
                 done.set()
 

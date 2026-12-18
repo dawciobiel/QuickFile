@@ -345,6 +345,13 @@ class DialogHandler:
         dialog = KnownHostsDialog(self.main_window)
         dialog.exec()
 
+    def manage_ftps_certificates(self):
+        """Opens the dialog that manages QuickFile trusted FTPS certificates."""
+        from ui.known_certificates_dialog import KnownCertificatesDialog
+
+        dialog = KnownCertificatesDialog(self.main_window)
+        dialog.exec()
+
     def open_general_settings_dialog(self, checked=False):
         action_logger.log_action("open_settings")
         dialog = SettingsDialog(

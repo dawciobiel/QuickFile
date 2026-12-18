@@ -7,21 +7,31 @@
 Specification: ``docs/architecture/plugins/ftp-filesystem.md``.
 """
 
+import datetime
+import ftplib
 import importlib.util
+import ipaddress
 import json
 import os
+import ssl
+import stat
 import sys
 import threading
 
 import pytest
+from cryptography import x509
+from cryptography.hazmat.primitives import hashes, serialization
+from cryptography.hazmat.primitives.asymmetric import rsa
+from cryptography.x509.oid import NameOID
 from pyftpdlib.authorizers import DummyAuthorizer
-from pyftpdlib.handlers import FTPHandler
+from pyftpdlib.handlers import FTPHandler, TLS_FTPHandler
 from pyftpdlib.servers import FTPServer
 
 from app.plugin_system.api import (
     RemoteAuthenticationError,
     RemoteFileSystemError,
 )
+from app.remote import known_certificates
 from tests.plugin_helpers import get_latest_plugin_path
 
 
@@ -103,11 +113,147 @@ def _profile(server, **overrides):
     return profile
 
 
+def _build_certificate(
+    directory,
+    name,
+    *,
+    common_name,
+    san_ip=None,
+    san_dns=None,
+    issuer_certificate=None,
+    issuer_key=None,
+    ca=False,
+):
+    directory.mkdir(parents=True, exist_ok=True)
+    key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+    subject = x509.Name(
+        [
+            x509.NameAttribute(NameOID.COMMON_NAME, common_name),
+            x509.NameAttribute(NameOID.ORGANIZATION_NAME, "QuickFile Test"),
+        ]
+    )
+    issuer = (
+        issuer_certificate.subject if issuer_certificate else subject
+    )
+    signing_key = issuer_key or key
+    now = datetime.datetime.now(datetime.timezone.utc).replace(tzinfo=None)
+    builder = (
+        x509.CertificateBuilder()
+        .subject_name(subject)
+        .issuer_name(issuer)
+        .public_key(key.public_key())
+        .serial_number(x509.random_serial_number())
+        .not_valid_before(now - datetime.timedelta(minutes=5))
+        .not_valid_after(now + datetime.timedelta(days=1))
+    )
+    names = []
+    if san_ip:
+        names.append(x509.IPAddress(ipaddress.ip_address(san_ip)))
+    if san_dns:
+        names.append(x509.DNSName(san_dns))
+    if names:
+        builder = builder.add_extension(
+            x509.SubjectAlternativeName(names), critical=False
+        )
+    if ca:
+        builder = builder.add_extension(
+            x509.BasicConstraints(ca=True, path_length=None), critical=True
+        )
+    certificate = builder.sign(signing_key, hashes.SHA256())
+    cert_path = directory / f"{name}.crt"
+    key_path = directory / f"{name}.key"
+    cert_path.write_bytes(
+        certificate.public_bytes(serialization.Encoding.PEM)
+    )
+    key_path.write_bytes(
+        key.private_bytes(
+            serialization.Encoding.PEM,
+            serialization.PrivateFormat.TraditionalOpenSSL,
+            serialization.NoEncryption(),
+        )
+    )
+    return {
+        "certificate": certificate,
+        "key": key,
+        "cert_path": str(cert_path),
+        "key_path": str(key_path),
+        "fingerprint": known_certificates.certificate_fingerprint(
+            certificate.public_bytes(serialization.Encoding.DER)
+        ),
+    }
+
+
+@pytest.fixture
+def isolated_home(tmp_path, monkeypatch):
+    home = tmp_path / "home"
+    home.mkdir()
+    monkeypatch.setenv("HOME", str(home))
+    return home
+
+
+@pytest.fixture
+def ftps_server_factory(tmp_path):
+    servers = []
+
+    def start(certificate):
+        root = tmp_path / "ftps-root"
+        root.mkdir(exist_ok=True)
+        (root / "hello.txt").write_text("hello", encoding="utf-8")
+        commands = []
+
+        authorizer = DummyAuthorizer()
+        authorizer.add_user(
+            "user", "pass", str(root), perm="elradfmwMT"
+        )
+
+        class Handler(TLS_FTPHandler):
+            def ftp_USER(self, line):
+                commands.append("USER")
+                return super().ftp_USER(line)
+
+            def ftp_PASS(self, line):
+                commands.append("PASS")
+                return super().ftp_PASS(line)
+
+        Handler.authorizer = authorizer
+        Handler.banner = "QuickFile test FTPS server"
+        Handler.certfile = certificate["cert_path"]
+        Handler.keyfile = certificate["key_path"]
+        Handler.ssl_context = None
+        Handler.tls_control_required = True
+        Handler.tls_data_required = True
+
+        server = FTPServer(("127.0.0.1", 0), Handler)
+
+        def serve():
+            try:
+                server.serve_forever(timeout=0.05)
+            except OSError:
+                pass
+
+        thread = threading.Thread(target=serve, daemon=True)
+        thread.start()
+        servers.append((server, thread))
+        return {
+            "host": "127.0.0.1",
+            "port": server.socket.getsockname()[1],
+            "root": str(root),
+            "commands": commands,
+        }
+
+    try:
+        yield start
+    finally:
+        for server, thread in servers:
+            server.close_all()
+            thread.join(timeout=5)
+
+
 def test_plugin_metadata_declares_the_schemes_it_handles(plugin_dir):
     with open(os.path.join(plugin_dir, "metadata.json"), encoding="utf-8") as handle:
         metadata = json.load(handle)
 
-    assert metadata["version"] == "1.6.0"
+    assert metadata["version"] == "1.7.0"
     assert metadata["type"] == "remote_filesystem"
     assert metadata["schemes"] == ["ftp", "ftps", "sftp"]
     assert metadata["sandboxed"] is False
@@ -135,7 +281,370 @@ def test_ftps_uses_the_tls_client(provider_module):
             "username": "",
         }
     )
-    assert filesystem._create_client().__class__.__name__ == "FTP_TLS"
+    client = filesystem._create_client()
+    assert isinstance(client, ftplib.FTP_TLS)
+    assert client.context.check_hostname is True
+    assert client.context.verify_mode == ssl.CERT_REQUIRED
+
+
+def test_ftps_untrusted_certificate_prompt_saves_pin_after_login(
+    provider_module,
+    ftps_server_factory,
+    isolated_home,
+    tmp_path,
+):
+    certificate = _build_certificate(
+        tmp_path / "certs",
+        "server",
+        common_name="127.0.0.1",
+        san_ip="127.0.0.1",
+    )
+    server = ftps_server_factory(certificate)
+    prompts = []
+    filesystem = provider_module.FtpFileSystem(
+        _profile(server, protocol="ftps"), "pass"
+    )
+    filesystem.set_certificate_prompt(
+        lambda info: prompts.append(info) or True
+    )
+    target_dir = tmp_path / "downloads"
+    target_dir.mkdir()
+    target = target_dir / "hello.txt"
+    try:
+        entries = {
+            entry.name: entry for entry in filesystem.listdir("/")
+        }
+        written = filesystem.download_file("/hello.txt", str(target))
+        pinned = filesystem._client._expected_fingerprint
+    finally:
+        filesystem.close()
+
+    assert entries["hello.txt"].size == 5
+    assert written == 5
+    assert target.read_text(encoding="utf-8") == "hello"
+    assert pinned == certificate["fingerprint"]
+    assert len(prompts) == 1
+    info = prompts[0]
+    trust_name = known_certificates.certificate_host_name(
+        "127.0.0.1", server["port"]
+    )
+    assert info["host"] == trust_name
+    assert info["hostname"] == "127.0.0.1"
+    assert info["port"] == server["port"]
+    assert info["issuer"] == (
+        certificate["certificate"].issuer.rfc4514_string()
+    )
+    assert info["subject"] == (
+        certificate["certificate"].subject.rfc4514_string()
+    )
+    assert info["fingerprint"] == certificate["fingerprint"]
+
+    path = known_certificates.quickfile_known_certificates_path()
+    assert os.path.isfile(path)
+    assert stat.S_IMODE(os.stat(path).st_mode) == 0o600
+    assert known_certificates.trusted_certificate(trust_name) == (
+        certificate["fingerprint"]
+    )
+
+
+def test_ftps_cancelled_certificate_prompt_rejects_before_login(
+    provider_module,
+    ftps_server_factory,
+    isolated_home,
+    tmp_path,
+):
+    certificate = _build_certificate(
+        tmp_path / "certs",
+        "server",
+        common_name="127.0.0.1",
+        san_ip="127.0.0.1",
+    )
+    server = ftps_server_factory(certificate)
+    filesystem = provider_module.FtpFileSystem(
+        _profile(server, protocol="ftps"), "pass"
+    )
+    filesystem.set_certificate_prompt(lambda info: False)
+
+    with pytest.raises(RemoteAuthenticationError):
+        filesystem.listdir("/")
+    filesystem.close()
+
+    assert server["commands"] == []
+    assert not os.path.exists(
+        known_certificates.quickfile_known_certificates_path()
+    )
+
+
+def test_ftps_untrusted_certificate_without_prompt_is_rejected(
+    provider_module,
+    ftps_server_factory,
+    isolated_home,
+    tmp_path,
+):
+    certificate = _build_certificate(
+        tmp_path / "certs",
+        "server",
+        common_name="127.0.0.1",
+        san_ip="127.0.0.1",
+    )
+    server = ftps_server_factory(certificate)
+    filesystem = provider_module.FtpFileSystem(
+        _profile(server, protocol="ftps"), "pass"
+    )
+
+    with pytest.raises(RemoteAuthenticationError):
+        filesystem.listdir("/")
+    filesystem.close()
+
+    assert server["commands"] == []
+    assert not os.path.exists(
+        known_certificates.quickfile_known_certificates_path()
+    )
+
+
+def test_ftps_trusted_certificate_is_not_saved_when_login_fails(
+    provider_module,
+    ftps_server_factory,
+    isolated_home,
+    tmp_path,
+):
+    certificate = _build_certificate(
+        tmp_path / "certs",
+        "server",
+        common_name="127.0.0.1",
+        san_ip="127.0.0.1",
+    )
+    server = ftps_server_factory(certificate)
+    filesystem = provider_module.FtpFileSystem(
+        _profile(server, protocol="ftps"), "wrong"
+    )
+    filesystem.set_certificate_prompt(lambda info: True)
+
+    with pytest.raises(RemoteAuthenticationError):
+        filesystem.listdir("/")
+    filesystem.close()
+
+    assert server["commands"] == ["USER", "PASS"]
+    assert known_certificates.list_trusted_certificates() == []
+    assert not os.path.exists(
+        known_certificates.quickfile_known_certificates_path()
+    )
+
+
+def test_ftps_uses_stored_certificate_without_prompt(
+    provider_module,
+    ftps_server_factory,
+    isolated_home,
+    tmp_path,
+):
+    certificate = _build_certificate(
+        tmp_path / "certs",
+        "server",
+        common_name="127.0.0.1",
+        san_ip="127.0.0.1",
+    )
+    server = ftps_server_factory(certificate)
+    trust_name = known_certificates.certificate_host_name(
+        "127.0.0.1", server["port"]
+    )
+    known_certificates.save_trusted_certificate(
+        trust_name, certificate["fingerprint"]
+    )
+    prompts = []
+    filesystem = provider_module.FtpFileSystem(
+        _profile(server, protocol="ftps"), "pass"
+    )
+    filesystem.set_certificate_prompt(
+        lambda info: prompts.append(info) or False
+    )
+    target_dir = tmp_path / "downloads"
+    target_dir.mkdir()
+    target = target_dir / "hello.txt"
+    try:
+        entries = {
+            entry.name: entry for entry in filesystem.listdir("/")
+        }
+        written = filesystem.download_file("/hello.txt", str(target))
+        pinned = filesystem._client._expected_fingerprint
+    finally:
+        filesystem.close()
+
+    assert entries["hello.txt"].size == 5
+    assert written == 5
+    assert target.read_text(encoding="utf-8") == "hello"
+    assert prompts == []
+    assert pinned == certificate["fingerprint"]
+
+
+def test_ftps_changed_certificate_is_rejected_without_prompt_or_overwrite(
+    provider_module,
+    ftps_server_factory,
+    isolated_home,
+    tmp_path,
+):
+    certificate = _build_certificate(
+        tmp_path / "certs",
+        "server",
+        common_name="127.0.0.1",
+        san_ip="127.0.0.1",
+    )
+    server = ftps_server_factory(certificate)
+    trust_name = known_certificates.certificate_host_name(
+        "127.0.0.1", server["port"]
+    )
+    old_fingerprint = known_certificates.certificate_fingerprint(
+        b"previously trusted certificate"
+    )
+    path = known_certificates.quickfile_known_certificates_path()
+    known_certificates.save_trusted_certificate(
+        trust_name, old_fingerprint, path
+    )
+    with open(path, encoding="utf-8") as handle:
+        original = handle.read()
+    prompts = []
+    filesystem = provider_module.FtpFileSystem(
+        _profile(server, protocol="ftps"), "pass"
+    )
+    filesystem.set_certificate_prompt(
+        lambda info: prompts.append(info) or True
+    )
+
+    with pytest.raises(RemoteAuthenticationError):
+        filesystem.listdir("/")
+    filesystem.close()
+
+    assert prompts == []
+    assert server["commands"] == []
+    with open(path, encoding="utf-8") as handle:
+        assert handle.read() == original
+    assert known_certificates.trusted_certificate(trust_name) == (
+        old_fingerprint
+    )
+
+
+def test_ftps_trusts_ca_signed_certificate_without_prompt(
+    provider_module,
+    ftps_server_factory,
+    isolated_home,
+    tmp_path,
+    monkeypatch,
+):
+    ca = _build_certificate(
+        tmp_path / "certs", "ca", common_name="QuickFile Test CA", ca=True
+    )
+    certificate = _build_certificate(
+        tmp_path / "certs",
+        "server",
+        common_name="127.0.0.1",
+        san_ip="127.0.0.1",
+        san_dns="localhost",
+        issuer_certificate=ca["certificate"],
+        issuer_key=ca["key"],
+    )
+    original_context = ssl.create_default_context
+    monkeypatch.setattr(
+        ssl,
+        "create_default_context",
+        lambda: original_context(cafile=ca["cert_path"]),
+    )
+    server = ftps_server_factory(certificate)
+    prompts = []
+    filesystem = provider_module.FtpFileSystem(
+        _profile(server, protocol="ftps"), "pass"
+    )
+    filesystem.set_certificate_prompt(
+        lambda info: prompts.append(info) or False
+    )
+    try:
+        entries = {
+            entry.name: entry for entry in filesystem.listdir("/")
+        }
+    finally:
+        filesystem.close()
+
+    assert entries["hello.txt"].size == 5
+    assert prompts == []
+    assert not os.path.exists(
+        known_certificates.quickfile_known_certificates_path()
+    )
+
+
+def test_ftps_certificate_for_another_hostname_requires_prompt(
+    provider_module,
+    ftps_server_factory,
+    isolated_home,
+    tmp_path,
+    monkeypatch,
+):
+    ca = _build_certificate(
+        tmp_path / "certs", "ca", common_name="QuickFile Test CA", ca=True
+    )
+    certificate = _build_certificate(
+        tmp_path / "certs",
+        "server",
+        common_name="other.example",
+        san_dns="other.example",
+        issuer_certificate=ca["certificate"],
+        issuer_key=ca["key"],
+    )
+    original_context = ssl.create_default_context
+    monkeypatch.setattr(
+        ssl,
+        "create_default_context",
+        lambda: original_context(cafile=ca["cert_path"]),
+    )
+    server = ftps_server_factory(certificate)
+    prompts = []
+    filesystem = provider_module.FtpFileSystem(
+        _profile(server, protocol="ftps"), "pass"
+    )
+    filesystem.set_certificate_prompt(
+        lambda info: prompts.append(info) or True
+    )
+    try:
+        entries = {
+            entry.name: entry for entry in filesystem.listdir("/")
+        }
+    finally:
+        filesystem.close()
+
+    assert entries["hello.txt"].size == 5
+    assert len(prompts) == 1
+    assert prompts[0]["fingerprint"] == certificate["fingerprint"]
+    assert prompts[0]["host"] == known_certificates.certificate_host_name(
+        "127.0.0.1", server["port"]
+    )
+
+
+def test_ftps_data_connection_rejects_a_changed_certificate(
+    provider_module, monkeypatch
+):
+    client = provider_module._PinnedFTP_TLS(
+        context=ssl.create_default_context(),
+        expected_fingerprint="SHA256:expected",
+    )
+
+    class FakeConnection:
+        def __init__(self):
+            self.closed = False
+
+        def getpeercert(self, binary_form=False):
+            return b"changed certificate"
+
+        def close(self):
+            self.closed = True
+
+    fake = FakeConnection()
+    monkeypatch.setattr(
+        ftplib.FTP_TLS,
+        "ntransfercmd",
+        lambda self, cmd, rest=None: (fake, 0),
+    )
+
+    with pytest.raises(RemoteAuthenticationError):
+        client.ntransfercmd("RETR /hello.txt")
+
+    assert fake.closed is True
 
 
 def test_listing_returns_sizes_and_directory_flags(provider_module, ftp_server):
