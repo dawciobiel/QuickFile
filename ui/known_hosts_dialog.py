@@ -6,7 +6,7 @@
 
 The system OpenSSH ``~/.ssh/known_hosts`` file is also checked by the SFTP
 provider but remains read-only here. Removing a QuickFile entry makes the next
-connection trust the server key again on first use.
+connection ask the user to trust the server key again.
 
 Specification: ``docs/architecture/plugins/ftp-filesystem.md``.
 """
@@ -179,8 +179,8 @@ class KnownHostsDialog(QDialog):
             ),
             translation_manager.translate(
                 "KnownHostsDialog",
-                "Remove the trusted host key for '{host}'? It will be trusted "
-                "again on the next connection.",
+                "Remove the trusted host key for '{host}'? The next connection "
+                "will ask to trust it again.",
             ).format(host=entry.host),
             QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
             QMessageBox.StandardButton.No,

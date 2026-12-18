@@ -125,6 +125,24 @@ def test_listing_uses_the_open_provider():
     assert [entry.name for entry in entries] == ["file.txt"]
 
 
+def test_host_key_prompt_is_forwarded_to_new_and_open_sessions():
+    manager, profile, _plugin = make_manager()
+
+    def first_prompt(info):
+        return True
+
+    def second_prompt(info):
+        return False
+
+    manager.set_host_key_prompt(first_prompt)
+
+    filesystem = manager.open(profile, "secret")
+    assert filesystem._host_key_prompt is first_prompt
+
+    manager.set_host_key_prompt(second_prompt)
+    assert filesystem._host_key_prompt is second_prompt
+
+
 def test_home_path_uses_the_profile_start_path():
     manager, profile, _plugin = make_manager()
     assert manager.home_path("ftp", profile.name) == "/pub"

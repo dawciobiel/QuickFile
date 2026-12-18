@@ -12,9 +12,11 @@ Authentication uses a password, or a private key when the profile contains
 ``private_key``. The second constructor argument is the password or key
 passphrase; it is never stored in the profile. Host keys are checked against
 the user's OpenSSH ``known_hosts`` and a QuickFile-owned
-``~/.config/QuickFile/known_hosts``. A previously unknown host is trusted on
-first use and recorded in the QuickFile file; a changed key is rejected as an
-authentication error before any credentials are sent.
+``~/.config/QuickFile/known_hosts``. A previously unknown host key is only
+accepted after the host callback confirms it (the GUI shows a Trust/Cancel
+dialog with the SHA-256 fingerprint); the key is recorded in the QuickFile
+file only after authentication succeeds. A changed key or an untrusted new
+key is rejected as an authentication error before any credentials are sent.
 """
 
 import datetime
@@ -35,6 +37,8 @@ from app.plugin_system.api import (
 )
 from app.remote.known_hosts import (
     KnownHostsError,
+    key_fingerprint,
+    known_host_name,
     quickfile_known_hosts_path,
     save_host_keys,
 )
@@ -49,21 +53,45 @@ DEFAULT_TIMEOUT = 20
 CHUNK_SIZE = 32768
 
 
-class _TrustOnFirstUsePolicy(paramiko.MissingHostKeyPolicy):
-    """Accepts a new host key in memory and remembers that it was added.
+class _ConfirmHostKeyPolicy(paramiko.MissingHostKeyPolicy):
+    """Asks the host before accepting an unknown server host key.
 
-    Persistence is done by the provider after authentication succeeds, so a
-    failed login cannot leave an unverified entry in the known-hosts file.
+    The key is added to the client's in-memory host keys only after the
+    callback confirms it. Persistence is done by the provider after
+    authentication succeeds, so a failed login cannot leave an unverified
+    entry in the known-hosts file and a rejected prompt never sends
+    credentials.
     """
 
-    def __init__(self):
-        self.new_keys = []
+    def __init__(self, prompt, hostname, port):
+        self._prompt = prompt
+        self._hostname = hostname
+        self._port = port
+        self.confirmed = False
 
     def missing_host_key(self, client, hostname, key):
+        if self._prompt is None:
+            raise RemoteAuthenticationError(
+                f"Host key verification failed for '{self._hostname}'."
+            )
+        key_data = key.get_base64()
+        info = {
+            "host": known_host_name(self._hostname, self._port),
+            "hostname": self._hostname,
+            "port": self._port,
+            "key_type": key.get_name(),
+            "key_data": key_data,
+            "fingerprint": key_fingerprint(key_data),
+        }
+        if not self._prompt(info):
+            raise RemoteAuthenticationError(
+                f"Host key verification was cancelled for "
+                f"'{self._hostname}'."
+            )
         client.get_host_keys().add(hostname, key.get_name(), key)
-        self.new_keys.append((hostname, key.get_name()))
+        self.confirmed = True
         logging.info(
-            "Trusting new SSH host key %s for %s (first use).",
+            "Trusted new SSH host key %s for %s.",
             key.get_name(),
             hostname,
         )
@@ -134,7 +162,9 @@ class SftpFileSystem(RemoteFileSystem):
                 raise RemoteFileSystemError(str(error)) from error
 
         ssh = paramiko.SSHClient()
-        policy = _TrustOnFirstUsePolicy()
+        policy = _ConfirmHostKeyPolicy(
+            self._host_key_prompt, host, port
+        )
         try:
             ssh.load_system_host_keys()
             if os.path.isfile(known_hosts):
@@ -153,6 +183,9 @@ class SftpFileSystem(RemoteFileSystem):
                 allow_agent=False,
             )
             sftp = ssh.open_sftp()
+        except RemoteAuthenticationError:
+            self._safe_close(ssh)
+            raise
         except paramiko.BadHostKeyException as error:
             self._safe_close(ssh)
             raise RemoteAuthenticationError(
@@ -169,7 +202,7 @@ class SftpFileSystem(RemoteFileSystem):
                 f"Could not connect to '{host}:{port}': {error}"
             ) from error
 
-        if policy.new_keys:
+        if policy.confirmed:
             try:
                 save_host_keys(ssh.get_host_keys(), known_hosts)
             except KnownHostsError as error:

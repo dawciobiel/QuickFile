@@ -23,6 +23,7 @@ from app.theme_manager import ThemeManager
 from app.translation_manager import translation_manager
 from app.ui_state_provider import UIStateProvider
 from app.ui_translation import translate_widgets
+from ui.host_key_dialog import HostKeyPrompt
 from browser.folder_browser import FolderBrowser
 from favorites.favorites_manager import FavoritesManager
 from file_operations.directory_synchronizer import DirectorySynchronizer
@@ -123,6 +124,10 @@ class MainWindow(QMainWindow):
             status_callback=self._show_vault_auto_lock_status,
         )
         self.vault_auto_lock.start()
+        self.host_key_prompt = HostKeyPrompt(self)
+        self.folder_browser.remote_sessions.set_host_key_prompt(
+            self.host_key_prompt.confirm
+        )
 
         logging.info("MainWindow _post_init_ui finished.")
 

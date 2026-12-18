@@ -1282,6 +1282,13 @@
     "KnownHostsDialog.{count} trusted host key(s) are stored by QuickFile.": "QuickFile przechowuje zaufane klucze hostów: {count}.",
     "KnownHostsDialog.No trusted host keys are stored by QuickFile.": "QuickFile nie przechowuje żadnych zaufanych kluczy hostów.",
     "KnownHostsDialog.Remove SSH Host Key": "Usuń klucz hosta SSH",
-    "KnownHostsDialog.Remove the trusted host key for '{host}'? It will be trusted again on the next connection.": "Usunąć zaufany klucz hosta dla '{host}'? Zostanie on ponownie zaufany przy następnym połączeniu.",
-    "MenuPanel.Manage SSH Host Keys...": "Zarządzaj kluczami hostów SSH..."
+    "KnownHostsDialog.Remove the trusted host key for '{host}'? The next connection will ask to trust it again.": "Usunąć zaufany klucz hosta dla '{host}'? Następne połączenie ponownie poprosi o jego zaufanie.",
+    "MenuPanel.Manage SSH Host Keys...": "Zarządzaj kluczami hostów SSH...",
+    "HostKeyDialog.Unknown SSH Host Key": "Nieznany klucz hosta SSH",
+    "HostKeyDialog.The authenticity of host '{host}' cannot be established. Verify the key fingerprint before trusting it.": "Nie można potwierdzić autentyczności hosta '{host}'. Zweryfikuj odcisk klucza przed jego zaufaniem.",
+    "HostKeyDialog.Host": "Host",
+    "HostKeyDialog.Key Type": "Typ klucza",
+    "HostKeyDialog.Fingerprint": "Odcisk",
+    "HostKeyDialog.Trust": "Zaufaj",
+    "HostKeyDialog.Cancel": "Anuluj"
 }

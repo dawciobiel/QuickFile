@@ -6,9 +6,10 @@
 
 The SFTP provider checks host keys against the user's OpenSSH
 ``~/.ssh/known_hosts`` (read-only) and against a QuickFile-owned file in
-``~/.config/QuickFile/known_hosts``. New hosts are trusted on first use only
-after a successful login. This module parses, lists and removes entries from
-the QuickFile file and writes it atomically with owner-only permissions.
+``~/.config/QuickFile/known_hosts``. New hosts are only trusted after the user
+confirms the key in a dialog and the login succeeds. This module parses, lists
+and removes entries from the QuickFile file, formats host names and SHA-256
+fingerprints, and writes the file atomically with owner-only permissions.
 
 Specification: ``docs/architecture/plugins/ftp-filesystem.md``.
 """
@@ -54,7 +55,19 @@ def system_known_hosts_path() -> str:
     return os.path.join(os.path.expanduser("~"), ".ssh", "known_hosts")
 
 
-def _fingerprint(key_data: str) -> str:
+def known_host_name(host: str, port: int) -> str:
+    """Returns the OpenSSH known-hosts host name for ``host`` and ``port``."""
+    try:
+        numeric_port = int(port)
+    except (TypeError, ValueError):
+        numeric_port = 22
+    name = str(host)
+    if numeric_port == 22:
+        return name
+    return f"[{name}]:{numeric_port}"
+
+
+def key_fingerprint(key_data: str) -> str:
     """Returns the OpenSSH SHA-256 fingerprint of a base64 key blob."""
     try:
         padded = key_data + "=" * (-len(key_data) % 4)
@@ -80,7 +93,7 @@ def _parse_known_host_line(line: str) -> KnownHostEntry | None:
         return None
 
     host, key_type, key_data = fields[0], fields[1], fields[2]
-    fingerprint = _fingerprint(key_data)
+    fingerprint = key_fingerprint(key_data)
     if not host or not key_type or not fingerprint:
         return None
     return KnownHostEntry(
