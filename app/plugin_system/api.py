@@ -242,6 +242,9 @@ class RemoteFileSystem(ABC):
         self._host_key_prompt: Optional[
             Callable[[Dict[str, Any]], bool]
         ] = None
+        self._certificate_prompt: Optional[
+            Callable[[Dict[str, Any]], bool]
+        ] = None
 
     def set_host_key_prompt(
         self, prompt: Optional[Callable[[Dict[str, Any]], bool]]
@@ -259,6 +262,22 @@ class RemoteFileSystem(ABC):
         without host keys ignore the callback.
         """
         self._host_key_prompt = prompt
+
+    def set_certificate_prompt(
+        self, prompt: Optional[Callable[[Dict[str, Any]], bool]]
+    ) -> None:
+        """Installs the callback used to confirm untrusted FTPS certificates.
+
+        Providers with TLS verification call ``prompt`` when the system trust
+        store cannot validate the server certificate. The callback receives a
+        plain dictionary with ``host`` (``host`` or ``host:port``),
+        ``hostname``, ``port``, ``subject``, ``issuer`` and ``fingerprint``
+        (``SHA256:...``). Returning ``True`` trusts the certificate for this
+        connection and records its fingerprint after a successful login;
+        ``False`` rejects the connection before any credentials are sent.
+        Protocols without TLS certificates ignore the callback.
+        """
+        self._certificate_prompt = prompt
 
     def listdir(self, path: str) -> list[RemoteEntry]:
         with self._lock:

@@ -33,6 +33,7 @@
           pytest-order
           pytest-qt
           pyftpdlib
+          pyopenssl # FTPS test server in pyftpdlib
 
           # Packaging
           build

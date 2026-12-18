@@ -23,6 +23,7 @@ from app.theme_manager import ThemeManager
 from app.translation_manager import translation_manager
 from app.ui_state_provider import UIStateProvider
 from app.ui_translation import translate_widgets
+from ui.certificate_dialog import CertificatePrompt
 from ui.host_key_dialog import HostKeyPrompt
 from browser.folder_browser import FolderBrowser
 from favorites.favorites_manager import FavoritesManager
@@ -127,6 +128,10 @@ class MainWindow(QMainWindow):
         self.host_key_prompt = HostKeyPrompt(self)
         self.folder_browser.remote_sessions.set_host_key_prompt(
             self.host_key_prompt.confirm
+        )
+        self.certificate_prompt = CertificatePrompt(self)
+        self.folder_browser.remote_sessions.set_certificate_prompt(
+            self.certificate_prompt.confirm
         )
 
         logging.info("MainWindow _post_init_ui finished.")

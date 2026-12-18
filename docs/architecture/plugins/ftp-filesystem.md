@@ -16,7 +16,8 @@ katalogu, zmiana nazwy i trwałe usuwanie z potwierdzeniem. SFTP obsługuje
 logowanie hasłem albo jawnie wskazanym kluczem prywatnym (opcjonalnie
 z frazą hasła). Hasła i frazy haseł można opcjonalnie zapisywać
 w zaszyfrowanym magazynie z hasłem głównym, a zaufanymi kluczami hostów
-zarządza okno `Options → Manage SSH Host Keys...`. Pliki zdalne można otwierać
+oraz certyfikatami FTPS zarządzają okna `Options → Manage SSH Host Keys...`
+i `Options → Manage FTPS Certificates...`. Pliki zdalne można otwierać
 w edytorze i podglądzie; zapis w edytorze wraca na serwer (patrz „Otwieranie
 plików zdalnych”).
 
@@ -287,6 +288,15 @@ Kontrakt połączenia (`app/plugin_system/api.py`):
   zapisuje go w pliku QuickFile; `False` odrzuca połączenie przed wysłaniem
   poświadczeń. W GUI `HostKeyPrompt` (`ui/host_key_dialog.py`) przenosi
   wywołanie z wątku roboczego na wątek Qt i pokazuje `HostKeyDialog`,
+* `RemoteFileSystem.set_certificate_prompt(prompt)` — opcjonalne wywołanie
+  instalowane przez `RemoteSessionManager` i przekazywane do providerów
+  (również już otwartych sesji). `prompt` dostaje słownik z polami `host`
+  (`host` dla portu 21 lub `host:port`), `hostname`, `port`, `subject`,
+  `issuer` i `fingerprint` (`SHA256:...`). Zwrócenie `True` ufa certyfikatowi
+  dla tego połączenia i po udanym logowaniu zapisuje jego odcisk w pliku
+  QuickFile; `False` odrzuca połączenie przed wysłaniem poświadczeń. W GUI
+  `CertificatePrompt` (`ui/certificate_dialog.py`) przenosi wywołanie
+  z wątku roboczego na wątek Qt i pokazuje `CertificateDialog`,
 * `RemoteFileSystem.close()` — zwalnia połączenie i nie zgłasza błędu, gdy
   połączenie już zamknięto,
 * `RemoteEntry` — `name`, `path`, `is_dir`, `size`, `modified`, `permissions`
@@ -296,18 +306,45 @@ Kontrakt połączenia (`app/plugin_system/api.py`):
   to ten sam czas jako sekundy od epoki (`0`, gdy nieznany), co pozwala
   zachować znaczniki czasu bez ponownego parsowania tekstu,
 * `RemoteAuthenticationError` — złe dane logowania, odrzucony lub odrzucony
-  przez użytkownika klucz hosta; menedżer sesji zamyka wtedy połączenie, aby
-  następne odświeżenie zapytało o poświadczenia ponownie,
+  przez użytkownika klucz hosta albo certyfikat FTPS; menedżer sesji zamyka
+  wtedy połączenie, aby następne odświeżenie zapytało o poświadczenia
+  ponownie,
 * `RemoteTransferCancelled` — użytkownik anulował transfer; provider zamyka
   połączenie, bo przerwane polecenie może zostawić odpowiedź na wspólnym
   kanale sterującym.
 
 ## Zachowanie providera FTP/FTPS
 
-`plugins/org.quickfile/ftp_filesystem/1.6.0/ftp_provider.py` używa
+`plugins/org.quickfile/ftp_filesystem/1.7.0/ftp_provider.py` używa
 `ftplib` ze standardowej biblioteki Pythona.
 
-* FTP: `ftplib.FTP`, FTPS: `ftplib.FTP_TLS` z `prot_p()` po zalogowaniu.
+* FTP: `ftplib.FTP`, FTPS: `ftplib.FTP_TLS` z `prot_p()` po zalogowaniu;
+  domyślny kontekst `ssl.create_default_context()` weryfikuje certyfikat
+  serwera wobec zaufanych CA systemu i nazwy hosta.
+* **Weryfikacja certyfikatu FTPS.** Certyfikat prawidłowo podpisany przez
+  zaufane CA systemu i zgodny z nazwą hosta jest akceptowany bez okna i bez
+  wpisu w pliku QuickFile. Gdy weryfikacja się nie powiedzie (np. certyfikat
+  self-signed, nieznane CA albo niezgodna nazwa hosta), provider odczytuje
+  certyfikat i wywołuje callback `set_certificate_prompt()` z hostem,
+  nazwą hosta, portem, `subject`, `issuer` i odciskiem `SHA256:...`.
+  `CertificateDialog` pokazuje host, wystawcę i odcisk SHA-256 oraz przyciski
+  `Trust`/`Cancel` (domyślny jest `Cancel`). Anulowanie okna albo brak
+  callbacku kończy się `RemoteAuthenticationError` jeszcze przed wysłaniem
+  `USER`/`PASS`. Po `Trust` odcisk jest przypinany również do połączeń
+  danych, a certyfikat trafia atomowo do pliku
+  `~/.config/QuickFile/known_certificates` (uprawnienia `0600`, katalog
+  `0700`) dopiero po udanym zalogowaniu i `PROT P`; nieudane logowanie niczego
+  nie zapisuje. Kolejne połączenia używają zapisanego odcisku bez okna, nadal
+  sprawdzając certyfikat połączenia sterującego i danych. Zmieniony certyfikat
+  jest odrzucany jako `RemoteAuthenticationError` bez okna, bez wysłania
+  poświadczeń i bez nadpisywania pliku zaufanych certyfikatów.
+* **Zarządzanie zaufanymi certyfikatami FTPS.**
+  `Options → Manage FTPS Certificates...` otwiera `KnownCertificatesDialog`,
+  który czyta plik `~/.config/QuickFile/known_certificates`
+  (`app/remote/known_certificates.py`) i pokazuje host oraz odcisk
+  `SHA256:...`. Zaznaczony wpis można usunąć po potwierdzeniu; następne
+  połączenie ponownie poprosi o zaufanie certyfikatowi. Certyfikaty zaufane
+  systemowym CA nie są zapisywane w tym pliku.
 * Najpierw `MLSD` z faktami `type`, `size`, `modify`, `perm`.
 * Gdy serwer odpowie `500`, `501`, `502` lub `504`, provider przechodzi na
   `LIST` i parsuje format uniksowy. Wpisy `total ...` i nieznane formaty są
@@ -341,7 +378,7 @@ Kontrakt połączenia (`app/plugin_system/api.py`):
 
 ## Zachowanie providera SFTP
 
-`plugins/org.quickfile/ftp_filesystem/1.6.0/sftp_provider.py` używa `paramiko`
+`plugins/org.quickfile/ftp_filesystem/1.7.0/sftp_provider.py` używa `paramiko`
 do połączenia SSH i sesji SFTP. `FtpFileSystemPlugin.create_filesystem()`
 wybiera ten provider, gdy profil ma protokół `sftp`; dla `ftp` i `ftps`
 pozostaje `FtpFileSystem`.
@@ -554,6 +591,13 @@ a mieszane zaznaczenie lokalno-zdalne jest odrzucane z komunikatem.
 * Wznowienie transferu opiera się na rozmiarze pliku `.qfpart` i nie
   porównuje sum kontrolnych ani znaczników czasu; przenoszenie znaczników czasu
   działa najlepiej, jak pozwala serwer (FTP: `MFMT`, opcjonalne).
+* FTPS weryfikuje certyfikat serwera wobec systemowych CA i nazwy hosta;
+  certyfikat self-signed, z nieznanego CA lub z niezgodną nazwą hosta wymaga
+  potwierdzenia w `CertificateDialog` i zapisania odcisku w
+  `~/.config/QuickFile/known_certificates`. Zmieniony certyfikat jest
+  odrzucany bez okna i bez nadpisywania pliku; zaufanymi wpisami można
+  zarządzać w `Options → Manage FTPS Certificates...`. Weryfikacja nie
+  sprawdza jeszcze unieważnienia certyfikatu (CRL/OCSP).
 * SFTP obsługuje hasło albo jawnie wskazany klucz prywatny z profilu
   (z opcjonalną frazą hasła), ale nie korzysta z agenta SSH ani automatycznego
   wyszukiwania kluczy w `~/.ssh`. Nowy klucz hosta wymaga potwierdzenia
@@ -580,6 +624,10 @@ a mieszane zaznaczenie lokalno-zdalne jest odrzucane z komunikatem.
   klucza, odcisk `SHA256:...`), domyślny `Cancel`, przyciski `Trust`/`Cancel`
   oraz przeniesienie wywołania z wątku roboczego na wątek GUI i podłączenie
   mostu w głównym oknie.
+* `tests/unit/test_certificate_dialog.py` — treść okna potwierdzenia
+  certyfikatu FTPS (host, wystawca, odcisk `SHA256:...`), domyślny `Cancel`,
+  przyciski `Trust`/`Cancel` oraz przeniesienie wywołania z wątku roboczego na
+  wątek GUI i podłączenie mostu w głównym oknie.
 * `tests/unit/test_remote_ssh_keys.py` — wczytywanie kluczy RSA jawnych
   i zaszyfrowanych, rozróżnianie braku/błędnej frazy od uszkodzonego pliku
   oraz rozwinięcie `~`.
@@ -590,13 +638,19 @@ a mieszane zaznaczenie lokalno-zdalne jest odrzucane z komunikatem.
   po błędzie.
 * `tests/unit/test_known_hosts_dialog.py` — lista wpisów z odciskiem,
   usuwanie po potwierdzeniu, rezygnacja i komunikaty błędów.
+* `tests/unit/test_remote_known_certificates.py` — nazwy hostów i odciski
+  `SHA256:...`, parsowanie i pomijanie uszkodzonych linii, zastępowanie
+  wpisu, usuwanie, atomowy zapis `0600` i sprzątanie plików tymczasowych po
+  błędzie.
+* `tests/unit/test_known_certificates_dialog.py` — lista certyfikatów FTPS
+  z odciskiem, usuwanie po potwierdzeniu, rezygnacja i komunikaty błędów.
 * `tests/unit/test_remote_paths.py` — składnia adresów, normalizacja, brak
   danych uwierzytelniających.
 * `tests/unit/test_remote_profiles.py` — walidacja i zapis profili bez hasła.
 * `tests/unit/test_remote_session.py` — współdzielenie sesji, przekazywanie
-  callbacku potwierdzania klucza hosta do nowych i otwartych sesji,
-  zamykanie po błędzie logowania, integracja z magazynem haseł oraz
-  odblokowywanie i czyszczenie wpisu keychaina przy blokadzie.
+  callbacku potwierdzania klucza hosta i certyfikatu FTPS do nowych i
+  otwartych sesji, zamykanie po błędzie logowania, integracja z magazynem
+  haseł oraz odblokowywanie i czyszczenie wpisu keychaina przy blokadzie.
 * `tests/unit/test_remote_keychain.py` — zapis, odczyt i usuwanie hasła
   głównego przez wstrzyknięty backend, wybór backendu dla systemu, opakowanie
   błędów, opt-in z ustawień i czyszczenie wpisu po wyłączeniu opcji.
@@ -612,10 +666,16 @@ a mieszane zaznaczenie lokalno-zdalne jest odrzucane z komunikatem.
   wyłączanie zerem, przycinanie zakresu, ponowne ładowanie ustawienia,
   restart licznika po wejściu użytkownika, obsługa zdarzeń niebędących
   aktywnością, zatrzymanie filtra i podłączenie kontrolera w głównym oknie.
-* `tests/unit/test_ftp_filesystem_plugin.py` — prawdziwy serwer FTP z
-  `pyftpdlib` na pętli zwrotnej, `MLSD`, fallback `LIST`, UTF-8, złe hasło,
+* `tests/unit/test_ftp_filesystem_plugin.py` — prawdziwy serwer FTP
+  z `pyftpdlib` na pętli zwrotnej, `MLSD`, fallback `LIST`, UTF-8, złe hasło,
   pobieranie i wysyłanie z `REST`/offsetem, `MFMT`, `MKD`/`RNFR`/`RMD`,
-  anulowanie i odrzucenie zerwanego połączenia.
+  anulowanie i odrzucenie zerwanego połączenia; lokalny serwer FTPS
+  (`pyftpdlib` + `pyopenssl`) sprawdza weryfikację certyfikatu wobec
+  systemowego CA i nazwy hosta (także niezgodnej nazwy), okno
+  Trust/Cancel/brak callbacku przed wysłaniem poświadczeń, zapis odcisku
+  dopiero po udanym logowaniu, ponowne użycie zapisanego odcisku, przypięcie
+  połączenia danych oraz odrzucenie zmienionego certyfikatu bez okna i bez
+  nadpisywania pliku.
 * `tests/unit/test_remote_transfer.py` — planowanie i wykonanie transferu przez
   prawdziwy serwer FTP: drzewa katalogów, nadpisywanie, pomijanie kolizji,
   wznawianie pobierania i wysyłania z `.qfpart` (także po anulowaniu), czysta
@@ -637,5 +697,5 @@ a mieszane zaznaczenie lokalno-zdalne jest odrzucane z komunikatem.
   tylko dla SFTP, wybór pliku klucza, brak sekretu w ustawieniach, walidacja
   brakującego klucza i opt-in zapisu hasła lub frazy hasła w magazynie.
 
-`pyftpdlib` jest zależnością wyłącznie testową: jest w `flake.nix` i
-`requirements-dev.txt`, ale nie w pakiecie aplikacji.
+`pyftpdlib` i `pyopenssl` są zależnościami wyłącznie testowymi: są
+w `flake.nix` i `requirements-dev.txt`, ale nie w pakiecie aplikacji.

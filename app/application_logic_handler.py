@@ -648,6 +648,9 @@ class ApplicationLogicHandler(QObject):
     def manage_ssh_host_keys(self, checked=False):
         self.dialog_handler.manage_ssh_host_keys()
 
+    def manage_ftps_certificates(self, checked=False):
+        self.dialog_handler.manage_ftps_certificates()
+
     @handle_error
     def open_general_settings_dialog(self, checked=False):
         new_settings = self.dialog_handler.open_general_settings_dialog()
