@@ -35,12 +35,26 @@ class RemoteSessionManager:
         profile_store: RemoteProfileStore,
         vault: RemotePasswordVault | None = None,
         keychain=None,
+        host_key_prompt=None,
     ):
         self._plugin_manager = plugin_manager
         self._profile_store = profile_store
         self._vault = vault
         self._keychain = keychain
+        self._host_key_prompt = host_key_prompt
         self._sessions = {}
+
+    def set_host_key_prompt(self, prompt) -> None:
+        """Installs the callback that confirms unknown SSH host keys.
+
+        The callback is forwarded to every provider that supports it, both
+        already-open sessions and sessions opened later.
+        """
+        self._host_key_prompt = prompt
+        for filesystem in self._sessions.values():
+            setter = getattr(filesystem, "set_host_key_prompt", None)
+            if callable(setter):
+                setter(prompt)
 
     @property
     def vault(self) -> RemotePasswordVault | None:
@@ -237,6 +251,9 @@ class RemoteSessionManager:
                 )
             ) from error
 
+        setter = getattr(filesystem, "set_host_key_prompt", None)
+        if callable(setter):
+            setter(self._host_key_prompt)
         self._sessions[key] = filesystem
         logging.info(
             "Opened remote session for %s (%s)", profile.name, profile.protocol

@@ -17,6 +17,8 @@ import pytest
 from app.remote.known_hosts import (
     KnownHostEntry,
     KnownHostsError,
+    key_fingerprint,
+    known_host_name,
     list_known_host_entries,
     quickfile_known_hosts_path,
     remove_known_host_entry,
@@ -43,6 +45,15 @@ def test_default_paths_follow_the_home_directory(tmp_path, monkeypatch):
     assert system_known_hosts_path() == str(
         tmp_path / ".ssh" / "known_hosts"
     )
+
+
+def test_known_host_name_and_fingerprint_helpers():
+    assert known_host_name("example.com", 22) == "example.com"
+    assert known_host_name("example.com", "22") == "example.com"
+    assert known_host_name("example.com", 2222) == "[example.com]:2222"
+    blob = _blob(b"key bytes")
+    assert key_fingerprint(blob) == _fingerprint(b"key bytes")
+    assert key_fingerprint("not base64!!!") == ""
 
 
 def test_listing_parses_entries_and_skips_comments_and_malformed_lines(

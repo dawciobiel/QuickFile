@@ -25,6 +25,7 @@ from app.plugin_system.api import (
     RemoteFileSystemError,
     RemoteTransferCancelled,
 )
+from app.remote.known_hosts import key_fingerprint, known_host_name
 from tests.plugin_helpers import get_latest_plugin_path
 
 
@@ -371,11 +372,18 @@ def _known_hosts(server):
     return server["home"] / ".config" / "QuickFile" / "known_hosts"
 
 
+def _trusted(provider_module, profile, password="pass", prompt=None):
+    filesystem = provider_module.SftpFileSystem(profile, password)
+    filesystem.set_host_key_prompt(prompt or (lambda info: True))
+    return filesystem
+
+
 def test_plugin_creates_an_sftp_provider(plugin_module, sftp_server):
     plugin = plugin_module.FtpFileSystemPlugin()
 
     assert plugin.get_schemes() == ["ftp", "ftps", "sftp"]
     filesystem = plugin.create_filesystem(_profile(sftp_server), "pass")
+    filesystem.set_host_key_prompt(lambda info: True)
     try:
         names = {entry.name for entry in filesystem.listdir("/")}
     finally:
@@ -387,7 +395,7 @@ def test_plugin_creates_an_sftp_provider(plugin_module, sftp_server):
 def test_listing_returns_sizes_dates_permissions_and_utf8_names(
     provider_module, sftp_server
 ):
-    filesystem = provider_module.SftpFileSystem(_profile(sftp_server), "pass")
+    filesystem = _trusted(provider_module, _profile(sftp_server), "pass")
     try:
         entries = {entry.name: entry for entry in filesystem.listdir("/")}
         nested = filesystem.listdir("/subdir")
@@ -404,18 +412,35 @@ def test_listing_returns_sizes_dates_permissions_and_utf8_names(
     assert [entry.name for entry in nested] == ["nested.txt"]
 
 
-def test_first_login_saves_the_host_key_with_owner_only_permissions(
-    provider_module, sftp_server
+def test_first_login_prompts_for_and_saves_the_host_key_with_owner_only_permissions(
+    provider_module, sftp_server, host_key
 ):
     known_hosts = _known_hosts(sftp_server)
     assert not known_hosts.exists()
+    prompts = []
 
-    filesystem = provider_module.SftpFileSystem(_profile(sftp_server), "pass")
+    def prompt(info):
+        prompts.append(info)
+        return True
+
+    filesystem = _trusted(
+        provider_module, _profile(sftp_server), "pass", prompt=prompt
+    )
     try:
         filesystem.listdir("/")
     finally:
         filesystem.close()
 
+    assert len(prompts) == 1
+    info = prompts[0]
+    assert info["host"] == known_host_name(
+        sftp_server["host"], sftp_server["port"]
+    )
+    assert info["hostname"] == sftp_server["host"]
+    assert info["port"] == sftp_server["port"]
+    assert info["key_type"] == host_key.get_name()
+    assert info["key_data"] == host_key.get_base64()
+    assert info["fingerprint"] == key_fingerprint(host_key.get_base64())
     content = known_hosts.read_text(encoding="utf-8")
     assert f"[{sftp_server['host']}]:{sftp_server['port']}" in content
     assert stat.S_IMODE(known_hosts.stat().st_mode) == 0o600
@@ -424,18 +449,25 @@ def test_first_login_saves_the_host_key_with_owner_only_permissions(
 def test_wrong_password_is_an_authentication_error_and_stores_no_host_key(
     provider_module, sftp_server
 ):
-    filesystem = provider_module.SftpFileSystem(_profile(sftp_server), "wrong")
+    prompts = []
+    filesystem = _trusted(
+        provider_module,
+        _profile(sftp_server),
+        "wrong",
+        prompt=lambda info: prompts.append(info) or True,
+    )
     with pytest.raises(RemoteAuthenticationError):
         filesystem.listdir("/")
     filesystem.close()
 
+    assert len(prompts) == 1
     assert not _known_hosts(sftp_server).exists()
 
 
 def test_changed_host_key_is_rejected_without_overwriting_known_hosts(
     provider_module, sftp_server, other_host_key
 ):
-    filesystem = provider_module.SftpFileSystem(_profile(sftp_server), "pass")
+    filesystem = _trusted(provider_module, _profile(sftp_server), "pass")
     try:
         filesystem.listdir("/")
     finally:
@@ -449,13 +481,83 @@ def test_changed_host_key_is_rejected_without_overwriting_known_hosts(
     known_hosts.write_text(expected, encoding="utf-8")
     attempts_before = sftp_server["server"].auth_attempts
 
-    filesystem = provider_module.SftpFileSystem(_profile(sftp_server), "pass")
+    filesystem = _trusted(
+        provider_module,
+        _profile(sftp_server),
+        "pass",
+        prompt=lambda info: pytest.fail("prompted for a changed host key"),
+    )
     with pytest.raises(RemoteAuthenticationError):
         filesystem.listdir("/")
     filesystem.close()
 
     assert known_hosts.read_text(encoding="utf-8") == expected
     assert sftp_server["server"].auth_attempts == attempts_before
+
+
+def test_declining_an_unknown_host_key_rejects_without_connecting_or_saving(
+    provider_module, sftp_server
+):
+    known_hosts = _known_hosts(sftp_server)
+    attempts_before = sftp_server["server"].auth_attempts
+    prompts = []
+
+    def prompt(info):
+        prompts.append(info)
+        return False
+
+    filesystem = _trusted(
+        provider_module, _profile(sftp_server), "pass", prompt=prompt
+    )
+    try:
+        with pytest.raises(RemoteAuthenticationError):
+            filesystem.listdir("/")
+    finally:
+        filesystem.close()
+
+    assert len(prompts) == 1
+    assert not known_hosts.exists()
+    assert sftp_server["server"].auth_attempts == attempts_before
+
+
+def test_unknown_host_key_without_a_prompt_is_rejected(
+    provider_module, sftp_server
+):
+    attempts_before = sftp_server["server"].auth_attempts
+    filesystem = provider_module.SftpFileSystem(
+        _profile(sftp_server), "pass"
+    )
+    try:
+        with pytest.raises(RemoteAuthenticationError):
+            filesystem.listdir("/")
+    finally:
+        filesystem.close()
+
+    assert not _known_hosts(sftp_server).exists()
+    assert sftp_server["server"].auth_attempts == attempts_before
+
+
+def test_trusted_host_key_is_not_prompted_again_on_later_connections(
+    provider_module, sftp_server
+):
+    first = _trusted(provider_module, _profile(sftp_server), "pass")
+    try:
+        first.listdir("/")
+    finally:
+        first.close()
+
+    second = _trusted(
+        provider_module,
+        _profile(sftp_server),
+        "pass",
+        prompt=lambda info: pytest.fail("prompted for a trusted host"),
+    )
+    try:
+        names = {entry.name for entry in second.listdir("/")}
+    finally:
+        second.close()
+
+    assert "hello.txt" in names
 
 
 def test_download_writes_the_file_and_reports_each_chunk(
@@ -465,7 +567,7 @@ def test_download_writes_the_file_and_reports_each_chunk(
     target_dir.mkdir()
     target = target_dir / "hello.txt"
 
-    filesystem = provider_module.SftpFileSystem(_profile(sftp_server), "pass")
+    filesystem = _trusted(provider_module, _profile(sftp_server), "pass")
     chunks = []
     try:
         written = filesystem.download_file(
@@ -485,7 +587,7 @@ def test_upload_writes_the_file_and_reports_each_chunk(
     source = tmp_path / "report.txt"
     source.write_text("uploaded", encoding="utf-8")
 
-    filesystem = provider_module.SftpFileSystem(_profile(sftp_server), "pass")
+    filesystem = _trusted(provider_module, _profile(sftp_server), "pass")
     chunks = []
     try:
         written = filesystem.upload_file(
@@ -505,7 +607,7 @@ def test_mkdir_rename_and_remove_change_the_server(
     provider_module, sftp_server
 ):
     root = sftp_server["root"]
-    filesystem = provider_module.SftpFileSystem(_profile(sftp_server), "pass")
+    filesystem = _trusted(provider_module, _profile(sftp_server), "pass")
     try:
         filesystem.mkdir("/created")
         assert (root / "created").is_dir()
@@ -535,7 +637,7 @@ def test_cancelling_a_download_drops_the_connection(
     def checkpoint():
         raise RemoteTransferCancelled("cancelled")
 
-    filesystem = provider_module.SftpFileSystem(_profile(sftp_server), "pass")
+    filesystem = _trusted(provider_module, _profile(sftp_server), "pass")
     try:
         with pytest.raises(RemoteTransferCancelled):
             filesystem.download_file(
@@ -557,7 +659,7 @@ def test_cancelling_an_upload_drops_the_connection(
     def checkpoint():
         raise RemoteTransferCancelled("cancelled")
 
-    filesystem = provider_module.SftpFileSystem(_profile(sftp_server), "pass")
+    filesystem = _trusted(provider_module, _profile(sftp_server), "pass")
     try:
         with pytest.raises(RemoteTransferCancelled):
             filesystem.upload_file(
@@ -573,7 +675,7 @@ def test_cancelling_an_upload_drops_the_connection(
 def test_failed_mutation_reconnects_for_the_next_operation(
     provider_module, sftp_server
 ):
-    filesystem = provider_module.SftpFileSystem(_profile(sftp_server), "pass")
+    filesystem = _trusted(provider_module, _profile(sftp_server), "pass")
     try:
         with pytest.raises(RemoteFileSystemError):
             filesystem.remove("/missing.txt")
@@ -603,8 +705,8 @@ def test_listing_skips_unsafe_names(provider_module):
                 Attribute("safe.txt"),
             ]
 
-    filesystem = provider_module.SftpFileSystem(
-        {"protocol": "sftp", "host": "example.com", "port": 22, "username": ""}
+    filesystem = _trusted(
+        provider_module, {"protocol": "sftp", "host": "example.com", "port": 22, "username": ""}
     )
     filesystem._sftp = FakeSftp()
     try:
@@ -633,8 +735,8 @@ def test_broken_listing_drops_both_resources(provider_module):
         def close(self):
             self.closed = True
 
-    filesystem = provider_module.SftpFileSystem(
-        {"protocol": "sftp", "host": "example.com", "port": 22, "username": ""}
+    filesystem = _trusted(
+        provider_module, {"protocol": "sftp", "host": "example.com", "port": 22, "username": ""}
     )
     sftp = BrokenSftp()
     ssh = FakeSsh()
@@ -651,8 +753,8 @@ def test_broken_listing_drops_both_resources(provider_module):
 
 
 def test_a_listing_waits_for_a_running_mutation(provider_module):
-    filesystem = provider_module.SftpFileSystem(
-        {"protocol": "sftp", "host": "example.com", "port": 22, "username": ""}
+    filesystem = _trusted(
+        provider_module, {"protocol": "sftp", "host": "example.com", "port": 22, "username": ""}
     )
     started = threading.Event()
     release = threading.Event()
@@ -699,8 +801,8 @@ def test_private_key_authentication_uses_the_key_not_a_password(
 ):
     key_path = _write_private_key(tmp_path, sftp_server["user_key"])
 
-    filesystem = provider_module.SftpFileSystem(
-        _profile(sftp_server, private_key=str(key_path)), "ignored-password"
+    filesystem = _trusted(
+        provider_module, _profile(sftp_server, private_key=str(key_path)), "ignored-password"
     )
     try:
         names = {entry.name for entry in filesystem.listdir("/")}
@@ -719,8 +821,8 @@ def test_encrypted_private_key_uses_the_passphrase(
         tmp_path, sftp_server["user_key"], passphrase="key-secret"
     )
 
-    filesystem = provider_module.SftpFileSystem(
-        _profile(sftp_server, private_key=str(key_path)), "key-secret"
+    filesystem = _trusted(
+        provider_module, _profile(sftp_server, private_key=str(key_path)), "key-secret"
     )
     try:
         names = {entry.name for entry in filesystem.listdir("/")}
@@ -741,8 +843,8 @@ def test_encrypted_private_key_without_the_passphrase_is_an_authentication_error
     )
     attempts_before = sftp_server["server"].auth_attempts
 
-    filesystem = provider_module.SftpFileSystem(
-        _profile(sftp_server, private_key=str(key_path)), credential
+    filesystem = _trusted(
+        provider_module, _profile(sftp_server, private_key=str(key_path)), credential
     )
     try:
         with pytest.raises(RemoteAuthenticationError):
@@ -759,8 +861,8 @@ def test_missing_private_key_is_a_file_system_error(
 ):
     attempts_before = sftp_server["server"].auth_attempts
 
-    filesystem = provider_module.SftpFileSystem(
-        _profile(sftp_server, private_key=str(tmp_path / "missing-key")), ""
+    filesystem = _trusted(
+        provider_module, _profile(sftp_server, private_key=str(tmp_path / "missing-key")), ""
     )
     try:
         with pytest.raises(RemoteFileSystemError):
@@ -778,8 +880,8 @@ def test_invalid_private_key_is_a_file_system_error(
     key_path.write_text("not a private key", encoding="utf-8")
     attempts_before = sftp_server["server"].auth_attempts
 
-    filesystem = provider_module.SftpFileSystem(
-        _profile(sftp_server, private_key=str(key_path)), ""
+    filesystem = _trusted(
+        provider_module, _profile(sftp_server, private_key=str(key_path)), ""
     )
     try:
         with pytest.raises(RemoteFileSystemError):
@@ -794,8 +896,8 @@ def test_changed_host_key_rejects_key_auth_before_connecting(
     provider_module, sftp_server, tmp_path, other_host_key
 ):
     key_path = _write_private_key(tmp_path, sftp_server["user_key"])
-    filesystem = provider_module.SftpFileSystem(
-        _profile(sftp_server, private_key=str(key_path)), ""
+    filesystem = _trusted(
+        provider_module, _profile(sftp_server, private_key=str(key_path)), ""
     )
     try:
         filesystem.listdir("/")
@@ -810,8 +912,11 @@ def test_changed_host_key_rejects_key_auth_before_connecting(
     known_hosts.write_text(expected, encoding="utf-8")
     attempts_before = sftp_server["server"].auth_attempts
 
-    filesystem = provider_module.SftpFileSystem(
-        _profile(sftp_server, private_key=str(key_path)), ""
+    filesystem = _trusted(
+        provider_module,
+        _profile(sftp_server, private_key=str(key_path)),
+        "",
+        prompt=lambda info: pytest.fail("prompted for a changed host key"),
     )
     try:
         with pytest.raises(RemoteAuthenticationError):
@@ -828,7 +933,7 @@ def test_download_with_offset_resumes_an_interrupted_download(
 ):
     target = tmp_path / "hello.txt"
     target.write_text("he", encoding="utf-8")
-    filesystem = provider_module.SftpFileSystem(_profile(sftp_server), "pass")
+    filesystem = _trusted(provider_module, _profile(sftp_server), "pass")
     try:
         written = filesystem.download_file(
             "/hello.txt", str(target), offset=2
@@ -846,7 +951,7 @@ def test_upload_with_offset_resumes_an_interrupted_upload(
     (sftp_server["root"] / "resume.txt").write_text("he", encoding="utf-8")
     source = tmp_path / "resume.txt"
     source.write_text("hello", encoding="utf-8")
-    filesystem = provider_module.SftpFileSystem(_profile(sftp_server), "pass")
+    filesystem = _trusted(provider_module, _profile(sftp_server), "pass")
     try:
         written = filesystem.upload_file(
             str(source), "/resume.txt", offset=2
@@ -864,7 +969,7 @@ def test_set_modified_time_updates_the_remote_file(
     provider_module, sftp_server
 ):
     fixed = 1_700_000_000.0
-    filesystem = provider_module.SftpFileSystem(_profile(sftp_server), "pass")
+    filesystem = _trusted(provider_module, _profile(sftp_server), "pass")
     try:
         filesystem.set_modified_time("/hello.txt", fixed)
     finally:
@@ -879,7 +984,7 @@ def test_listing_exposes_the_modification_time_as_an_epoch(
 ):
     fixed = 1_700_000_000.0
     os.utime(sftp_server["root"] / "hello.txt", (fixed, fixed))
-    filesystem = provider_module.SftpFileSystem(_profile(sftp_server), "pass")
+    filesystem = _trusted(provider_module, _profile(sftp_server), "pass")
     try:
         entries = {entry.name: entry for entry in filesystem.listdir("/")}
     finally:

@@ -278,6 +278,15 @@ Kontrakt połączenia (`app/plugin_system/api.py`):
   starsze providery mogą ich nie implementować i wtedy zgłaszają
   `RemoteFileSystemError`,
 * `RemoteFileSystem.home() -> str` — katalog startowy z profilu,
+* `RemoteFileSystem.set_host_key_prompt(prompt)` — opcjonalne wywołanie
+  instalowane przez `RemoteSessionManager` i przekazywane do providerów
+  (również już otwartych sesji). `prompt` dostaje słownik z polami `host`
+  (nazwa w formacie `known_hosts`: `host` dla portu 22 lub `[host]:port`),
+  `hostname`, `port`, `key_type`, `key_data` i `fingerprint` (`SHA256:...`).
+  Zwrócenie `True` ufa kluczowi dla tego połączenia i po udanym logowaniu
+  zapisuje go w pliku QuickFile; `False` odrzuca połączenie przed wysłaniem
+  poświadczeń. W GUI `HostKeyPrompt` (`ui/host_key_dialog.py`) przenosi
+  wywołanie z wątku roboczego na wątek Qt i pokazuje `HostKeyDialog`,
 * `RemoteFileSystem.close()` — zwalnia połączenie i nie zgłasza błędu, gdy
   połączenie już zamknięto,
 * `RemoteEntry` — `name`, `path`, `is_dir`, `size`, `modified`, `permissions`
@@ -286,16 +295,16 @@ Kontrakt połączenia (`app/plugin_system/api.py`):
   sformatowany do wyświetlania (`YYYY-MM-DD HH:MM:SS`), a `modified_epoch`
   to ten sam czas jako sekundy od epoki (`0`, gdy nieznany), co pozwala
   zachować znaczniki czasu bez ponownego parsowania tekstu,
-* `RemoteAuthenticationError` — złe dane logowania lub odrzucony klucz hosta;
-  menedżer sesji zamyka wtedy połączenie, aby następne odświeżenie zapytało o
-  hasło ponownie,
+* `RemoteAuthenticationError` — złe dane logowania, odrzucony lub odrzucony
+  przez użytkownika klucz hosta; menedżer sesji zamyka wtedy połączenie, aby
+  następne odświeżenie zapytało o poświadczenia ponownie,
 * `RemoteTransferCancelled` — użytkownik anulował transfer; provider zamyka
   połączenie, bo przerwane polecenie może zostawić odpowiedź na wspólnym
   kanale sterującym.
 
 ## Zachowanie providera FTP/FTPS
 
-`plugins/org.quickfile/ftp_filesystem/1.5.0/ftp_provider.py` używa
+`plugins/org.quickfile/ftp_filesystem/1.6.0/ftp_provider.py` używa
 `ftplib` ze standardowej biblioteki Pythona.
 
 * FTP: `ftplib.FTP`, FTPS: `ftplib.FTP_TLS` z `prot_p()` po zalogowaniu.
@@ -332,7 +341,7 @@ Kontrakt połączenia (`app/plugin_system/api.py`):
 
 ## Zachowanie providera SFTP
 
-`plugins/org.quickfile/ftp_filesystem/1.5.0/sftp_provider.py` używa `paramiko`
+`plugins/org.quickfile/ftp_filesystem/1.6.0/sftp_provider.py` używa `paramiko`
 do połączenia SSH i sesji SFTP. `FtpFileSystemPlugin.create_filesystem()`
 wybiera ten provider, gdy profil ma protokół `sftp`; dla `ftp` i `ftps`
 pozostaje `FtpFileSystem`.
@@ -351,14 +360,19 @@ pozostaje `FtpFileSystem`.
   zapytać. Brakujący, nieczytelny lub uszkodzony plik klucza to
   `RemoteFileSystemError`, bez próby połączenia. Ścieżka klucza jest
   rozwinięta względem katalogu domowego (`~`).
-* **Weryfikacja klucza hosta (TOFU).** Klucze są sprawdzane wobec systemowego
-  `~/.ssh/known_hosts` (tylko do odczytu) oraz wobec pliku
-  `~/.config/QuickFile/known_hosts`. Nieznany klucz hosta jest zaufany przy
-  pierwszym użyciu dopiero po udanym uwierzytelnieniu i zapisany atomowo w
-  pliku QuickFile z uprawnieniami `0600` (katalog `0700`, gdy trzeba go
-  utworzyć). Zmieniony klucz jest odrzucany jako `RemoteAuthenticationError`
-  jeszcze przed uwierzytelnieniem (hasłem lub kluczem), a plik `known_hosts`
-  nie jest nadpisywany. Nieudane logowanie nie zapisuje nowego klucza.
+* **Weryfikacja klucza hosta (TOFU z potwierdzeniem).** Klucze są sprawdzane
+  wobec systemowego `~/.ssh/known_hosts` (tylko do odczytu) oraz wobec pliku
+  `~/.config/QuickFile/known_hosts`. Nieznany klucz hosta nie jest zaufany
+  automatycznie: provider wywołuje zainstalowane przez host wywołanie
+  `set_host_key_prompt(callback)` z hostem, typem klucza i odciskiem
+  `SHA256:...`, a GUI otwiera modalne okno `HostKeyDialog` z przyciskami
+  `Trust`/`Cancel` (domyślny jest `Cancel`). Zaufanie kluczowi dodaje go do
+  pamięci połączenia i zapisuje atomowo w pliku QuickFile z uprawnieniami
+  `0600` (katalog `0700`, gdy trzeba go utworzyć), ale dopiero po udanym
+  uwierzytelnieniu. Anulowanie okna albo brak callbacku kończy się
+  `RemoteAuthenticationError` jeszcze przed wysłaniem poświadczeń. Zmieniony
+  klucz jest odrzucany jako `RemoteAuthenticationError` bez okna i bez
+  nadpisywania `known_hosts`. Nieudane logowanie nie zapisuje nowego klucza.
 * **Zarządzanie zaufanymi kluczami hostów.** `Options → Manage SSH Host Keys...`
   otwiera `KnownHostsDialog`, który czyta plik QuickFile (`app/remote/known_hosts.py`)
   i pokazuje host, typ klucza, odcisk `SHA256:...` oraz komentarz. Offset
@@ -366,8 +380,8 @@ pozostaje `FtpFileSystem`.
   Zaznaczony wpis można usunąć po potwierdzeniu; plik jest przepisywany
   atomowo z `0600`, a pozostałe wpisy i komentarze zostają nietknięte.
   Systemowy `~/.ssh/known_hosts` pozostaje tylko do odczytu i trzeba go
-  edytować ręcznie. Po usunięciu wpisu następne połączenie znów zaufa
-  kluczowi hosta przy pierwszym użyciu.
+  edytować ręcznie. Po usunięciu wpisu następne połączenie ponownie poprosi
+  w oknie `HostKeyDialog`, czy zaufać kluczowi hosta.
 * `listdir()` korzysta z `listdir_attr()`: zwraca rozmiar, katalogi z bitów
   `st_mode`, czas modyfikacji w formacie `YYYY-MM-DD HH:MM:SS` oraz
   symboliczne uprawnienia (9 znaków). Nazwy `.`/`..` oraz zawierające `/` lub
@@ -542,9 +556,10 @@ a mieszane zaznaczenie lokalno-zdalne jest odrzucane z komunikatem.
   działa najlepiej, jak pozwala serwer (FTP: `MFMT`, opcjonalne).
 * SFTP obsługuje hasło albo jawnie wskazany klucz prywatny z profilu
   (z opcjonalną frazą hasła), ale nie korzysta z agenta SSH ani automatycznego
-  wyszukiwania kluczy w `~/.ssh`. Nowy klucz hosta jest zaufany od razu po
-  udanym logowaniu (TOFU) bez okna potwierdzania; zaufanymi wpisami QuickFile
-  można zarządzać w `Options → Manage SSH Host Keys...`, natomiast systemowy
+  wyszukiwania kluczy w `~/.ssh`. Nowy klucz hosta wymaga potwierdzenia
+  w oknie `HostKeyDialog` z hostem, typem klucza i odciskiem `SHA256:...`;
+  zmieniony klucz jest odrzucany bez okna. Zaufanymi wpisami QuickFile można
+  zarządzać w `Options → Manage SSH Host Keys...`, natomiast systemowy
   `~/.ssh/known_hosts` pozostaje tylko do odczytu.
 * Brak wsparcia dla dowiązań symbolicznych w liście SFTP poza tym, co wynika
   z bitów `st_mode` zwróconych przez serwer.
@@ -555,25 +570,33 @@ a mieszane zaznaczenie lokalno-zdalne jest odrzucane z komunikatem.
 * `tests/unit/test_sftp_provider.py` — w procesie testowym działa prawdziwy
   serwer SSH/SFTP z Paramiko: logowanie hasłem i kluczem publicznym (klucz
   jawny i zaszyfrowany frazą), brak/błędna fraza i uszkodzony plik klucza,
-  zapis i ochrona klucza hosta (TOFU), odrzucenie zmienionego klucza bez
+  potwierdzanie i odrzucanie nieznanego klucza hosta (Trust/Cancel/brak
+  callbacku, bez wysłania poświadczeń), zapis i ochrona klucza hosta po
+  udanym logowaniu, odrzucenie zmienionego klucza bez okna i bez
   uwierzytelnienia, listowanie z metadanymi i UTF-8, pobieranie, wysyłanie,
   wznawianie od `offset`, ustawianie czasu modyfikacji, `mkdir`/`rename`/`remove`,
   anulowanie i ponowne łączenie po błędzie.
+* `tests/unit/test_host_key_dialog.py` — treść okna potwierdzenia (host, typ
+  klucza, odcisk `SHA256:...`), domyślny `Cancel`, przyciski `Trust`/`Cancel`
+  oraz przeniesienie wywołania z wątku roboczego na wątek GUI i podłączenie
+  mostu w głównym oknie.
 * `tests/unit/test_remote_ssh_keys.py` — wczytywanie kluczy RSA jawnych
   i zaszyfrowanych, rozróżnianie braku/błędnej frazy od uszkodzonego pliku
   oraz rozwinięcie `~`.
 * `tests/unit/test_remote_known_hosts.py` — parsowanie wpisów (w tym
-  zahaszowanych i `@revoked`), pomijanie komentarzy/uszkodzonych linii,
-  usuwanie pojedynczego wpisu z zachowaniem reszty, atomowy zapis `0600`
-  i sprzątanie plików tymczasowych po błędzie.
+  zahaszowanych i `@revoked`), pomocnicze nazwy hostów i odciski `SHA256:...`,
+  pomijanie komentarzy/uszkodzonych linii, usuwanie pojedynczego wpisu
+  z zachowaniem reszty, atomowy zapis `0600` i sprzątanie plików tymczasowych
+  po błędzie.
 * `tests/unit/test_known_hosts_dialog.py` — lista wpisów z odciskiem,
   usuwanie po potwierdzeniu, rezygnacja i komunikaty błędów.
 * `tests/unit/test_remote_paths.py` — składnia adresów, normalizacja, brak
   danych uwierzytelniających.
 * `tests/unit/test_remote_profiles.py` — walidacja i zapis profili bez hasła.
-* `tests/unit/test_remote_session.py` — współdzielenie sesji, zamykanie po
-  błędzie logowania, integracja z magazynem haseł oraz odblokowywanie
-  i czyszczenie wpisu keychaina przy blokadzie.
+* `tests/unit/test_remote_session.py` — współdzielenie sesji, przekazywanie
+  callbacku potwierdzania klucza hosta do nowych i otwartych sesji,
+  zamykanie po błędzie logowania, integracja z magazynem haseł oraz
+  odblokowywanie i czyszczenie wpisu keychaina przy blokadzie.
 * `tests/unit/test_remote_keychain.py` — zapis, odczyt i usuwanie hasła
   głównego przez wstrzyknięty backend, wybór backendu dla systemu, opakowanie
   błędów, opt-in z ustawień i czyszczenie wpisu po wyłączeniu opcji.

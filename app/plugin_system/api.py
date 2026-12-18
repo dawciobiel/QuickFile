@@ -239,6 +239,26 @@ class RemoteFileSystem(ABC):
         # Kept in memory only. Never expose it through ``profile`` or __repr__.
         self._password = password or ""
         self._lock = threading.RLock()
+        self._host_key_prompt: Optional[
+            Callable[[Dict[str, Any]], bool]
+        ] = None
+
+    def set_host_key_prompt(
+        self, prompt: Optional[Callable[[Dict[str, Any]], bool]]
+    ) -> None:
+        """Installs the host callback used to confirm unknown SSH host keys.
+
+        Providers with host-key verification call ``prompt`` before trusting
+        a key that is not present in the system or QuickFile known-hosts
+        files. The callback receives a plain dictionary with ``host`` (the
+        OpenSSH known-hosts name, ``host`` or ``[host]:port``), ``hostname``,
+        ``port``, ``key_type``, ``key_data`` (base64 key blob) and
+        ``fingerprint`` (``SHA256:...``). Returning ``True`` trusts the key for
+        this connection and records it after a successful login; ``False``
+        rejects the connection before any credentials are sent. Protocols
+        without host keys ignore the callback.
+        """
+        self._host_key_prompt = prompt
 
     def listdir(self, path: str) -> list[RemoteEntry]:
         with self._lock:
