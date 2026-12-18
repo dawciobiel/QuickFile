@@ -8,8 +8,10 @@ The provider keeps one SSH connection with one SFTP session. Browsing,
 transfers and mutations share the provider lock, so panel refreshes cannot
 interleave requests with a transfer on the same session.
 
-Authentication uses a password, or a private key when the profile contains
-``private_key``. The second constructor argument is the password or key
+Authentication uses a password, an explicit private key when the profile
+contains ``private_key``, SSH agent keys when ``use_agent`` is enabled, or an
+IdentityFile resolved from ``~/.ssh/config`` when ``use_ssh_config`` is
+enabled. The second constructor argument is the password or explicit key
 passphrase; it is never stored in the profile. Host keys are checked against
 the user's OpenSSH ``known_hosts`` and a QuickFile-owned
 ``~/.config/QuickFile/known_hosts``. A previously unknown host key is only
@@ -41,6 +43,10 @@ from app.remote.known_hosts import (
     known_host_name,
     quickfile_known_hosts_path,
     save_host_keys,
+)
+from app.remote.ssh_config import (
+    SshConfigError,
+    resolve_ssh_connection,
 )
 from app.remote.ssh_keys import (
     PrivateKeyError,
@@ -142,17 +148,46 @@ class SftpFileSystem(RemoteFileSystem):
         if self._sftp is not None:
             return self._sftp
 
-        host = self.profile.get("host", "")
+        host = str(self.profile.get("host", "") or "").strip()
         port = int(self.profile.get("port") or 22)
-        username = self.profile.get("username") or getpass.getuser()
+        username = str(self.profile.get("username") or "").strip()
         credential = self._password
         known_hosts = quickfile_known_hosts_path()
         key_path = str(self.profile.get("private_key") or "").strip()
+        use_agent = bool(self.profile.get("use_agent"))
+        use_ssh_config = bool(self.profile.get("use_ssh_config"))
+        identity_files = ()
+
+        if use_ssh_config:
+            try:
+                resolved = resolve_ssh_connection(host, port, username)
+            except SshConfigError as error:
+                raise RemoteFileSystemError(str(error)) from error
+            host = resolved.hostname
+            port = resolved.port
+            username = resolved.username
+            identity_files = resolved.identity_files
+        if not username:
+            username = getpass.getuser()
+
+        if key_path:
+            identity_path = key_path
+        elif use_agent:
+            identity_path = ""
+        else:
+            identity_path = next(
+                (
+                    candidate
+                    for candidate in identity_files
+                    if os.path.isfile(candidate)
+                ),
+                "",
+            )
 
         pkey = None
-        if key_path:
+        if identity_path:
             try:
-                pkey = load_private_key(key_path, credential)
+                pkey = load_private_key(identity_path, credential)
             except (
                 PrivateKeyPassphraseRequired,
                 PrivateKeyPassphraseError,
@@ -160,6 +195,23 @@ class SftpFileSystem(RemoteFileSystem):
                 raise RemoteAuthenticationError(str(error)) from error
             except PrivateKeyError as error:
                 raise RemoteFileSystemError(str(error)) from error
+
+        if use_agent and pkey is None:
+            try:
+                agent = paramiko.Agent()
+                try:
+                    keys = agent.get_keys()
+                finally:
+                    agent.close()
+            except Exception as error:
+                raise RemoteAuthenticationError(
+                    f"Could not read keys from the SSH agent for "
+                    f"'{host}': {error}"
+                ) from error
+            if not keys:
+                raise RemoteAuthenticationError(
+                    f"No keys are available in the SSH agent for '{host}'."
+                )
 
         ssh = paramiko.SSHClient()
         policy = _ConfirmHostKeyPolicy(
@@ -170,17 +222,35 @@ class SftpFileSystem(RemoteFileSystem):
             if os.path.isfile(known_hosts):
                 ssh.load_host_keys(known_hosts)
             ssh.set_missing_host_key_policy(policy)
+            if pkey is not None:
+                auth = {
+                    "password": None,
+                    "pkey": pkey,
+                    "allow_agent": False,
+                    "look_for_keys": False,
+                }
+            elif use_agent:
+                auth = {
+                    "password": None,
+                    "pkey": None,
+                    "allow_agent": True,
+                    "look_for_keys": False,
+                }
+            else:
+                auth = {
+                    "password": credential,
+                    "pkey": None,
+                    "allow_agent": False,
+                    "look_for_keys": False,
+                }
             ssh.connect(
                 hostname=host,
                 port=port,
                 username=username,
-                password=None if pkey is not None else credential,
-                pkey=pkey,
                 timeout=DEFAULT_TIMEOUT,
                 banner_timeout=DEFAULT_TIMEOUT,
                 auth_timeout=DEFAULT_TIMEOUT,
-                look_for_keys=False,
-                allow_agent=False,
+                **auth,
             )
             sftp = ssh.open_sftp()
         except RemoteAuthenticationError:

@@ -378,6 +378,319 @@ def _trusted(provider_module, profile, password="pass", prompt=None):
     return filesystem
 
 
+class _FakeAgent:
+    def __init__(self, keys):
+        self._keys = list(keys)
+        self.closed = False
+
+    def get_keys(self):
+        return list(self._keys)
+
+    def close(self):
+        self.closed = True
+
+
+def _use_agent(monkeypatch, keys):
+    def factory():
+        return _FakeAgent(keys)
+
+    monkeypatch.setattr(paramiko, "Agent", factory)
+    monkeypatch.setattr(paramiko.client, "Agent", factory)
+
+
+def _ssh_config(server, text):
+    path = server["home"] / ".ssh" / "config"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(text, encoding="utf-8")
+    return path
+
+
+def test_ssh_agent_authentication_uses_the_agent_key_without_a_password(
+    provider_module, sftp_server, monkeypatch
+):
+    _use_agent(monkeypatch, [sftp_server["user_key"]])
+
+    filesystem = _trusted(
+        provider_module,
+        _profile(sftp_server, use_agent=True),
+        "ignored-password",
+    )
+    try:
+        names = {entry.name for entry in filesystem.listdir("/")}
+    finally:
+        filesystem.close()
+
+    assert {"hello.txt", "subdir", "zażółć.txt"} <= names
+    assert "publickey" in sftp_server["server"].auth_methods
+    assert "password" not in sftp_server["server"].auth_methods
+
+
+def test_ssh_agent_without_keys_rejects_before_connecting(
+    provider_module, sftp_server, monkeypatch
+):
+    _use_agent(monkeypatch, [])
+    attempts_before = sftp_server["server"].auth_attempts
+    prompts = []
+
+    filesystem = _trusted(
+        provider_module,
+        _profile(sftp_server, use_agent=True),
+        "",
+        prompt=lambda info: prompts.append(info) or True,
+    )
+    with pytest.raises(RemoteAuthenticationError):
+        filesystem.listdir("/")
+    filesystem.close()
+
+    assert prompts == []
+    assert sftp_server["server"].auth_attempts == attempts_before
+    assert not _known_hosts(sftp_server).exists()
+
+
+def test_ssh_agent_rejects_an_unknown_key_without_falling_back_to_password(
+    provider_module, sftp_server, other_host_key, monkeypatch
+):
+    _use_agent(monkeypatch, [other_host_key])
+
+    filesystem = _trusted(
+        provider_module,
+        _profile(sftp_server, use_agent=True),
+        "ignored-password",
+    )
+    with pytest.raises(RemoteAuthenticationError):
+        filesystem.listdir("/")
+    filesystem.close()
+
+    assert "publickey" in sftp_server["server"].auth_methods
+    assert "password" not in sftp_server["server"].auth_methods
+    assert not _known_hosts(sftp_server).exists()
+
+
+def test_ssh_config_resolves_a_host_alias_and_its_port_and_user(
+    provider_module, sftp_server
+):
+    _ssh_config(
+        sftp_server,
+        f"""
+Host quickalias
+    HostName {sftp_server['host']}
+    Port {sftp_server['port']}
+    User user
+""",
+    )
+    prompts = []
+
+    filesystem = _trusted(
+        provider_module,
+        _profile(
+            sftp_server,
+            host="quickalias",
+            port=22,
+            username="",
+            use_ssh_config=True,
+        ),
+        "pass",
+        prompt=lambda info: prompts.append(info) or True,
+    )
+    try:
+        names = {entry.name for entry in filesystem.listdir("/")}
+    finally:
+        filesystem.close()
+
+    assert "hello.txt" in names
+    assert len(prompts) == 1
+    assert prompts[0]["hostname"] == sftp_server["host"]
+    assert prompts[0]["port"] == sftp_server["port"]
+    assert prompts[0]["host"] == known_host_name(
+        sftp_server["host"], sftp_server["port"]
+    )
+    content = _known_hosts(sftp_server).read_text(encoding="utf-8")
+    assert f"[{sftp_server['host']}]:{sftp_server['port']}" in content
+    assert "quickalias" not in content
+
+
+def test_ssh_config_identity_file_authenticates_without_a_password(
+    provider_module, sftp_server, tmp_path
+):
+    key_path = _write_private_key(tmp_path, sftp_server["user_key"])
+    _ssh_config(
+        sftp_server,
+        f"""
+Host keyalias
+    HostName {sftp_server['host']}
+    Port {sftp_server['port']}
+    User user
+    IdentityFile {key_path}
+""",
+    )
+
+    filesystem = _trusted(
+        provider_module,
+        _profile(
+            sftp_server,
+            host="keyalias",
+            port=22,
+            username="",
+            use_ssh_config=True,
+        ),
+        "ignored-password",
+    )
+    try:
+        names = {entry.name for entry in filesystem.listdir("/")}
+    finally:
+        filesystem.close()
+
+    assert "hello.txt" in names
+    assert "publickey" in sftp_server["server"].auth_methods
+    assert "password" not in sftp_server["server"].auth_methods
+
+
+def test_ssh_config_encrypted_identity_file_requires_the_passphrase(
+    provider_module, sftp_server, tmp_path
+):
+    key_path = _write_private_key(
+        tmp_path, sftp_server["user_key"], passphrase="key-secret"
+    )
+    _ssh_config(
+        sftp_server,
+        f"""
+Host keyalias
+    HostName {sftp_server['host']}
+    Port {sftp_server['port']}
+    User user
+    IdentityFile {key_path}
+""",
+    )
+    attempts_before = sftp_server["server"].auth_attempts
+
+    filesystem = _trusted(
+        provider_module,
+        _profile(
+            sftp_server,
+            host="keyalias",
+            port=22,
+            username="",
+            use_ssh_config=True,
+        ),
+        "",
+    )
+    with pytest.raises(RemoteAuthenticationError):
+        filesystem.listdir("/")
+    filesystem.close()
+
+    assert sftp_server["server"].auth_attempts == attempts_before
+    assert not _known_hosts(sftp_server).exists()
+
+
+def test_ssh_config_missing_identity_file_falls_back_to_the_password(
+    provider_module, sftp_server, tmp_path
+):
+    _ssh_config(
+        sftp_server,
+        f"""
+Host missingkey
+    HostName {sftp_server['host']}
+    Port {sftp_server['port']}
+    User user
+    IdentityFile {tmp_path / 'missing-key'}
+""",
+    )
+
+    filesystem = _trusted(
+        provider_module,
+        _profile(
+            sftp_server,
+            host="missingkey",
+            port=22,
+            username="",
+            use_ssh_config=True,
+        ),
+        "pass",
+    )
+    try:
+        names = {entry.name for entry in filesystem.listdir("/")}
+    finally:
+        filesystem.close()
+
+    assert "hello.txt" in names
+    assert "password" in sftp_server["server"].auth_methods
+
+
+def test_ssh_config_proxy_options_are_rejected_before_connecting(
+    provider_module, sftp_server
+):
+    _ssh_config(
+        sftp_server,
+        f"""
+Host proxied
+    HostName {sftp_server['host']}
+    Port {sftp_server['port']}
+    User user
+    ProxyJump bastion
+""",
+    )
+    attempts_before = sftp_server["server"].auth_attempts
+    prompts = []
+
+    filesystem = _trusted(
+        provider_module,
+        _profile(
+            sftp_server,
+            host="proxied",
+            port=22,
+            username="",
+            use_ssh_config=True,
+        ),
+        "pass",
+        prompt=lambda info: prompts.append(info) or True,
+    )
+    with pytest.raises(RemoteFileSystemError):
+        filesystem.listdir("/")
+    filesystem.close()
+
+    assert prompts == []
+    assert sftp_server["server"].auth_attempts == attempts_before
+
+
+def test_ssh_config_alias_checks_the_host_key_of_the_resolved_host(
+    provider_module, sftp_server, other_host_key
+):
+    _ssh_config(
+        sftp_server,
+        f"""
+Host quickalias
+    HostName {sftp_server['host']}
+    Port {sftp_server['port']}
+    User user
+""",
+    )
+    known_hosts = _known_hosts(sftp_server)
+    known_hosts.parent.mkdir(parents=True, exist_ok=True)
+    expected = (
+        f"[{sftp_server['host']}]:{sftp_server['port']} "
+        f"{other_host_key.get_name()} {other_host_key.get_base64()}\n"
+    )
+    known_hosts.write_text(expected, encoding="utf-8")
+    attempts_before = sftp_server["server"].auth_attempts
+
+    filesystem = _trusted(
+        provider_module,
+        _profile(
+            sftp_server,
+            host="quickalias",
+            port=22,
+            username="",
+            use_ssh_config=True,
+        ),
+        "pass",
+        prompt=lambda info: pytest.fail("prompted for a changed host key"),
+    )
+    with pytest.raises(RemoteAuthenticationError):
+        filesystem.listdir("/")
+    filesystem.close()
+
+    assert known_hosts.read_text(encoding="utf-8") == expected
+    assert sftp_server["server"].auth_attempts == attempts_before
 def test_plugin_creates_an_sftp_provider(plugin_module, sftp_server):
     plugin = plugin_module.FtpFileSystemPlugin()
 

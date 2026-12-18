@@ -40,6 +40,7 @@ from app.remote.profiles import (
     RemoteProfileError,
     normalize_profile,
 )
+from app.remote.ssh_config import profile_identity_file
 from app.translation_manager import translation_manager
 
 
@@ -118,6 +119,23 @@ class RemoteConnectionDialog(QDialog):
             key_layout,
         )
 
+        self._ssh_config_row = form.rowCount()
+        self.ssh_config_checkbox = QCheckBox(
+            translation_manager.translate(
+                "RemoteConnectionDialog", "Use ~/.ssh/config"
+            )
+        )
+        form.addRow("", self.ssh_config_checkbox)
+
+        self._agent_row = form.rowCount()
+        self.use_agent_checkbox = QCheckBox(
+            translation_manager.translate(
+                "RemoteConnectionDialog", "Use SSH agent"
+            )
+        )
+        form.addRow("", self.use_agent_checkbox)
+
+        self._password_row = form.rowCount()
         self.password_label = QLabel(
             translation_manager.translate("RemoteConnectionDialog", "Password:")
         )
@@ -155,6 +173,14 @@ class RemoteConnectionDialog(QDialog):
             self._update_credential_fields
         )
         self.browse_key_button.clicked.connect(self._browse_private_key)
+        self.use_agent_checkbox.toggled.connect(
+            self._on_use_agent_toggled
+        )
+        self.ssh_config_checkbox.toggled.connect(
+            self._update_credential_fields
+        )
+        self.host_edit.textChanged.connect(self._update_credential_fields)
+        self.port_spin.valueChanged.connect(self._update_credential_fields)
         self._on_protocol_changed()
         if profile is not None:
             self._fill_from_profile(profile)
@@ -170,16 +196,45 @@ class RemoteConnectionDialog(QDialog):
         self._last_default_port = new_default
         self._update_credential_fields()
 
-    def _uses_private_key(self) -> bool:
-        return (
-            self._current_scheme() == SFTP
-            and bool(self.private_key_edit.text().strip())
+    def _on_use_agent_toggled(self, checked):
+        if checked:
+            self.remember_checkbox.setChecked(False)
+        self._update_credential_fields()
+
+    def _effective_identity_file(self):
+        if self._current_scheme() != SFTP:
+            return ""
+        return profile_identity_file(
+            {
+                "private_key": self.private_key_edit.text().strip(),
+                "use_agent": self.use_agent_checkbox.isChecked(),
+                "use_ssh_config": self.ssh_config_checkbox.isChecked(),
+                "host": self.host_edit.text().strip(),
+                "port": self.port_spin.value(),
+                "username": self.username_edit.text().strip(),
+            }
         )
 
     def _update_credential_fields(self):
         is_sftp = self._current_scheme() == SFTP
-        self._form.setRowVisible(self._private_key_row, is_sftp)
-        if self._uses_private_key():
+        use_agent = is_sftp and self.use_agent_checkbox.isChecked()
+        self._form.setRowVisible(self._ssh_config_row, is_sftp)
+        self._form.setRowVisible(self._agent_row, is_sftp)
+        self._form.setRowVisible(
+            self._private_key_row, is_sftp and not use_agent
+        )
+        self._form.setRowVisible(self._password_row, not use_agent)
+        self.remember_checkbox.setVisible(not use_agent)
+        if use_agent:
+            self.hint_label.setText(
+                translation_manager.translate(
+                    "RemoteConnectionDialog",
+                    "The connection authenticates with keys loaded in the "
+                    "SSH agent.",
+                )
+            )
+            return
+        if is_sftp and self._effective_identity_file():
             self.password_label.setText(
                 translation_manager.translate(
                     "RemoteConnectionDialog", "Key passphrase:"
@@ -254,6 +309,12 @@ class RemoteConnectionDialog(QDialog):
         self.private_key_edit.setText(
             getattr(profile, "private_key", "") or ""
         )
+        self.ssh_config_checkbox.setChecked(
+            bool(getattr(profile, "use_ssh_config", False))
+        )
+        self.use_agent_checkbox.setChecked(
+            bool(getattr(profile, "use_agent", False))
+        )
         self.password_edit.clear()
         self.remember_checkbox.setChecked(False)
         self.save_checkbox.setChecked(True)
@@ -261,8 +322,14 @@ class RemoteConnectionDialog(QDialog):
 
     def build_profile(self) -> RemoteProfile:
         scheme = self._current_scheme()
+        use_agent = scheme == SFTP and self.use_agent_checkbox.isChecked()
+        use_ssh_config = (
+            scheme == SFTP and self.ssh_config_checkbox.isChecked()
+        )
         private_key = (
-            self.private_key_edit.text().strip() if scheme == SFTP else ""
+            self.private_key_edit.text().strip()
+            if scheme == SFTP and not use_agent
+            else ""
         )
         profile = RemoteProfile(
             name=self.name_edit.text(),
@@ -272,6 +339,8 @@ class RemoteConnectionDialog(QDialog):
             username=self.username_edit.text(),
             start_path=self.start_path_edit.text() or "/",
             private_key=private_key,
+            use_agent=use_agent,
+            use_ssh_config=use_ssh_config,
         )
         return normalize_profile(profile)
 
@@ -304,7 +373,9 @@ class RemoteConnectionDialog(QDialog):
                 QMessageBox.warning(self, translation_manager.translate("RemoteConnectionDialog", "Remote Connection"), str(error))
                 return
 
-        self._result = (profile, self.password_edit.text())
+        self._result = (
+            (profile, "" if profile.use_agent else self.password_edit.text())
+        )
         self.accept()
 
     def get_connection(self):
@@ -313,4 +384,7 @@ class RemoteConnectionDialog(QDialog):
 
     def remembers_password(self) -> bool:
         """Whether the caller should store the credential in the encrypted vault."""
-        return self.remember_checkbox.isChecked()
+        return (
+            self.remember_checkbox.isChecked()
+            and not self.use_agent_checkbox.isChecked()
+        )

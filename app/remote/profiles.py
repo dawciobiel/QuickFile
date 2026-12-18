@@ -49,6 +49,8 @@ class RemoteProfile:
     username: str = ""
     start_path: str = "/"
     private_key: str = ""
+    use_agent: bool = False
+    use_ssh_config: bool = False
 
     def to_dict(self) -> dict:
         return {
@@ -59,6 +61,8 @@ class RemoteProfile:
             "username": self.username,
             "start_path": self.start_path,
             "private_key": self.private_key,
+            "use_agent": self.use_agent,
+            "use_ssh_config": self.use_ssh_config,
         }
 
     @classmethod
@@ -74,6 +78,8 @@ class RemoteProfile:
                 username=data.get("username", ""),
                 start_path=data.get("start_path", "/"),
                 private_key=data.get("private_key", ""),
+                use_agent=bool(data.get("use_agent", False)),
+                use_ssh_config=bool(data.get("use_ssh_config", False)),
             )
         )
 
@@ -85,6 +91,8 @@ def normalize_profile(profile: RemoteProfile) -> RemoteProfile:
     host = str(profile.host or "").strip()
     username = str(profile.username or "").strip()
     private_key = str(profile.private_key or "").strip()
+    use_agent = bool(profile.use_agent)
+    use_ssh_config = bool(profile.use_ssh_config)
 
     if not name:
         raise RemoteProfileError(translation_manager.translate("RemoteProfiles", "Connection name is required."))
@@ -134,6 +142,27 @@ def normalize_profile(profile: RemoteProfile) -> RemoteProfile:
                 "Private key is only supported for SFTP profiles.",
             )
         )
+    if use_agent and protocol != SFTP:
+        raise RemoteProfileError(
+            translation_manager.translate(
+                "RemoteProfiles",
+                "SSH agent is only supported for SFTP profiles.",
+            )
+        )
+    if use_ssh_config and protocol != SFTP:
+        raise RemoteProfileError(
+            translation_manager.translate(
+                "RemoteProfiles",
+                "SSH config is only supported for SFTP profiles.",
+            )
+        )
+    if use_agent and private_key:
+        raise RemoteProfileError(
+            translation_manager.translate(
+                "RemoteProfiles",
+                "Choose either a private key or SSH agent authentication.",
+            )
+        )
 
     start_path = normalize_remote_path(str(profile.start_path or "/"))
 
@@ -146,6 +175,8 @@ def normalize_profile(profile: RemoteProfile) -> RemoteProfile:
         username=username,
         start_path=start_path,
         private_key=private_key,
+        use_agent=use_agent,
+        use_ssh_config=use_ssh_config,
     )
 
 

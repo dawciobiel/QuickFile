@@ -152,6 +152,29 @@ def test_sftp_profiles_store_a_private_key_path_without_a_passphrase():
     assert store.get("Work").private_key == "~/.ssh/id_ed25519"
 
 
+def test_sftp_profiles_store_ssh_agent_and_config_flags():
+    settings = FakeSettingsManager()
+    store = RemoteProfileStore(settings)
+
+    saved = store.save(
+        make_profile(
+            protocol="sftp",
+            port=22,
+            use_agent=True,
+            use_ssh_config=True,
+        )
+    )
+
+    assert saved.use_agent is True
+    assert saved.use_ssh_config is True
+    stored = settings.settings[SETTINGS_KEY]
+    assert stored[0]["use_agent"] is True
+    assert stored[0]["use_ssh_config"] is True
+    imported = store.get("Work")
+    assert imported.use_agent is True
+    assert imported.use_ssh_config is True
+
+
 def test_old_profiles_without_a_private_key_still_load():
     settings = FakeSettingsManager()
     settings.settings[SETTINGS_KEY] = [
@@ -169,6 +192,8 @@ def test_old_profiles_without_a_private_key_still_load():
 
     assert profile is not None
     assert profile.private_key == ""
+    assert profile.use_agent is False
+    assert profile.use_ssh_config is False
 
 
 @pytest.mark.parametrize(
@@ -177,6 +202,14 @@ def test_old_profiles_without_a_private_key_still_load():
         {"protocol": "ftp", "private_key": "/home/alice/.ssh/id_rsa"},
         {"protocol": "sftp", "port": 22, "private_key": "id_rsa\nother"},
         {"protocol": "sftp", "port": 22, "private_key": "id_rsa\rother"},
+        {"protocol": "ftp", "use_agent": True},
+        {"protocol": "ftp", "use_ssh_config": True},
+        {
+            "protocol": "sftp",
+            "port": 22,
+            "private_key": "/home/alice/.ssh/id_rsa",
+            "use_agent": True,
+        },
     ],
 )
 def test_invalid_private_key_settings_are_rejected(overrides):
