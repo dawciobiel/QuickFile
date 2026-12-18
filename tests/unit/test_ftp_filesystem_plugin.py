@@ -10,6 +10,7 @@ Specification: ``docs/architecture/plugins/ftp-filesystem.md``.
 import datetime
 import ftplib
 import importlib.util
+import io
 import ipaddress
 import json
 import os
@@ -253,7 +254,7 @@ def test_plugin_metadata_declares_the_schemes_it_handles(plugin_dir):
     with open(os.path.join(plugin_dir, "metadata.json"), encoding="utf-8") as handle:
         metadata = json.load(handle)
 
-    assert metadata["version"] == "1.8.0"
+    assert metadata["version"] == "1.9.0"
     assert metadata["type"] == "remote_filesystem"
     assert metadata["schemes"] == ["ftp", "ftps", "sftp"]
     assert metadata["sandboxed"] is False
@@ -908,6 +909,71 @@ def test_download_with_offset_resumes_an_interrupted_download(
     assert target.read_text(encoding="utf-8") == "hello"
     assert written == 3
     assert sum(chunks) == 3
+
+
+def test_download_stream_and_upload_stream_move_bytes(
+    provider_module, ftp_server
+):
+    class Sink:
+        def __init__(self):
+            self.data = bytearray()
+
+        def write(self, chunk):
+            self.data.extend(chunk)
+            return len(chunk)
+
+    filesystem = provider_module.FtpFileSystem(_profile(ftp_server), "pass")
+    sink = Sink()
+    downloaded = []
+    uploaded = []
+    try:
+        written = filesystem.download_stream(
+            "/hello.txt", sink, progress=downloaded.append
+        )
+        uploaded_bytes = filesystem.upload_stream(
+            io.BytesIO(b"streamed"),
+            "/streamed.txt",
+            progress=uploaded.append,
+        )
+    finally:
+        filesystem.close()
+
+    assert bytes(sink.data) == b"hello"
+    assert written == 5
+    assert sum(downloaded) == 5
+    assert uploaded_bytes == 8
+    assert sum(uploaded) == 8
+    with open(
+        os.path.join(ftp_server["root"], "streamed.txt"), encoding="utf-8"
+    ) as handle:
+        assert handle.read() == "streamed"
+
+
+def test_copy_file_within_one_provider_resumes_from_the_offset(
+    provider_module, ftp_server
+):
+    payload = os.urandom(20000)
+    root = ftp_server["root"]
+    with open(os.path.join(root, "source.bin"), "wb") as handle:
+        handle.write(payload)
+    with open(os.path.join(root, "target.bin.qfpart"), "wb") as handle:
+        handle.write(payload[:5000])
+    filesystem = provider_module.FtpFileSystem(_profile(ftp_server), "pass")
+    chunks = []
+    try:
+        written = filesystem.copy_file(
+            "/source.bin",
+            "/target.bin.qfpart",
+            progress=chunks.append,
+            offset=5000,
+        )
+    finally:
+        filesystem.close()
+
+    assert written == 15000
+    assert sum(chunks) == 15000
+    with open(os.path.join(root, "target.bin.qfpart"), "rb") as handle:
+        assert handle.read() == payload
 
 
 def test_upload_with_offset_resumes_an_interrupted_upload(

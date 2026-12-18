@@ -431,6 +431,113 @@ class SftpFileSystem(RemoteFileSystem):
 
         return self._transfer(f"Could not upload '{remote_path}'", operation)
 
+    def download_stream(
+        self, remote_path, writable, progress=None, checkpoint=None, offset=0
+    ):
+        offset = max(0, int(offset or 0))
+
+        def operation(sftp):
+            written = 0
+            remote = sftp.open(remote_path, "rb")
+            try:
+                if offset:
+                    remote.seek(offset)
+                while True:
+                    chunk = remote.read(CHUNK_SIZE)
+                    if not chunk:
+                        break
+                    if checkpoint is not None:
+                        checkpoint()
+                    writable.write(chunk)
+                    written += len(chunk)
+                    if progress is not None:
+                        progress(len(chunk))
+            finally:
+                try:
+                    remote.close()
+                except Exception:
+                    pass
+            return written
+
+        return self._transfer(
+            f"Could not download '{remote_path}'", operation
+        )
+
+    def upload_stream(
+        self, readable, remote_path, progress=None, checkpoint=None, offset=0
+    ):
+        offset = max(0, int(offset or 0))
+
+        def operation(sftp):
+            written = 0
+            remote = sftp.open(remote_path, "r+b" if offset else "wb")
+            try:
+                if offset:
+                    remote.seek(offset)
+                while True:
+                    if checkpoint is not None:
+                        checkpoint()
+                    chunk = readable.read(CHUNK_SIZE)
+                    if not chunk:
+                        break
+                    remote.write(chunk)
+                    written += len(chunk)
+                    if progress is not None:
+                        progress(len(chunk))
+            finally:
+                try:
+                    remote.close()
+                except Exception:
+                    pass
+            return written
+
+        return self._transfer(f"Could not upload '{remote_path}'", operation)
+
+    def copy_file(
+        self, source_path, destination_path, progress=None, checkpoint=None,
+        offset=0,
+    ):
+        offset = max(0, int(offset or 0))
+
+        def operation(sftp):
+            written = 0
+            source = sftp.open(source_path, "rb")
+            try:
+                if offset:
+                    source.seek(offset)
+                destination = sftp.open(
+                    destination_path, "r+b" if offset else "wb"
+                )
+                try:
+                    if offset:
+                        destination.seek(offset)
+                    while True:
+                        chunk = source.read(CHUNK_SIZE)
+                        if not chunk:
+                            break
+                        if checkpoint is not None:
+                            checkpoint()
+                        destination.write(chunk)
+                        written += len(chunk)
+                        if progress is not None:
+                            progress(len(chunk))
+                finally:
+                    try:
+                        destination.close()
+                    except Exception:
+                        pass
+            finally:
+                try:
+                    source.close()
+                except Exception:
+                    pass
+            return written
+
+        return self._transfer(
+            f"Could not copy '{source_path}' to '{destination_path}'",
+            operation,
+        )
+
     def set_modified_time(self, path, timestamp):
         try:
             epoch = float(timestamp)

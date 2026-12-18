@@ -322,6 +322,64 @@ class RemoteFileSystem(ABC):
             "This remote file system does not support uploads."
         )
 
+    def download_stream(
+        self,
+        remote_path: str,
+        writable,
+        progress: Optional[Callable[[int], None]] = None,
+        checkpoint: Optional[Callable[[], None]] = None,
+        offset: int = 0,
+    ) -> int:
+        """Streams one remote file into a writable object.
+
+        ``writable`` is a file-like object with ``write(bytes)``. The provider
+        reports each chunk to ``progress`` and calls ``checkpoint`` before
+        handling the next chunk so the host can pause or cancel. ``offset``
+        starts reading at that byte offset so a remote-to-remote copy can
+        resume an interrupted destination partial file.
+        """
+        raise RemoteFileSystemError(
+            "This remote file system does not support streamed downloads."
+        )
+
+    def upload_stream(
+        self,
+        readable,
+        remote_path: str,
+        progress: Optional[Callable[[int], None]] = None,
+        checkpoint: Optional[Callable[[], None]] = None,
+        offset: int = 0,
+    ) -> int:
+        """Uploads data from a readable object to one remote file.
+
+        ``readable`` is a file-like object with ``read(size)`` returning
+        ``b""`` at end of file. When ``offset`` is greater than zero, the
+        existing ``remote_path`` is written to starting at that byte offset;
+        ``readable`` itself must already start at the first byte to write.
+        """
+        raise RemoteFileSystemError(
+            "This remote file system does not support streamed uploads."
+        )
+
+    def copy_file(
+        self,
+        source_path: str,
+        destination_path: str,
+        progress: Optional[Callable[[int], None]] = None,
+        checkpoint: Optional[Callable[[], None]] = None,
+        offset: int = 0,
+    ) -> int:
+        """Copies one file within this remote file system.
+
+        Used when both panels use the same provider instance, where a single
+        control connection cannot run a download and an upload at the same
+        time. ``offset`` applies to both the source read and the destination
+        write so an interrupted copy can resume from its partial file.
+        """
+        raise RemoteFileSystemError(
+            "This remote file system does not support remote copies."
+        )
+
     def set_modified_time(self, path: str, timestamp: float) -> None:
         """Best-effort update of a remote entry's modification time.
 

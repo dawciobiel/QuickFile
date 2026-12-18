@@ -41,6 +41,8 @@ class RemoteTransferDialog(CopyDialog):
         self.task_type = TaskType.REMOTE_TRANSFER
         if move:
             self.action_name = "remote_move"
+        elif direction == "remote":
+            self.action_name = "remote_copy"
         else:
             self.action_name = f"remote_{direction}"
         self.plugin_id = None
@@ -51,7 +53,11 @@ class RemoteTransferDialog(CopyDialog):
             return translation_manager.translate("RemoteTransferDialog", "Move")
         if self.direction == "download":
             return translation_manager.translate("RemoteTransferDialog", "Download")
-        return translation_manager.translate("RemoteTransferDialog", "Upload")
+        if self.direction == "upload":
+            return translation_manager.translate("RemoteTransferDialog", "Upload")
+        return translation_manager.translate(
+            "RemoteTransferDialog", "Remote Copy"
+        )
 
     def get_options(self):
         options = super().get_options()

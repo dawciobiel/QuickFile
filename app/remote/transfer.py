@@ -2,12 +2,14 @@
 # This file is part of QuickFile and is licensed under the GPLv3.
 # See LICENSE file for details.
 
-"""Downloads and uploads between browser panels and a remote server.
+"""Downloads, uploads and remote-to-remote copies between browser panels.
 
 The transfer manager is the host half of the remote file system contract: it
 walks local or remote trees, creates the missing directories, skips or
 overwrites colliding files according to the user's choice, and streams each
-file through the provider. The provider only transfers one file at a time.
+file through the provider. Remote-to-remote transfers stream through a bounded
+in-memory pipe and never touch the local disk. The provider only transfers one
+file at a time.
 
 Specification: ``docs/architecture/plugins/ftp-filesystem.md``.
 """
@@ -28,6 +30,7 @@ from app.plugin_system.api import (
     RemoteTransferCancelled,
 )
 from app.remote.paths import parse_remote_path
+from app.remote.streaming import copy_remote_stream
 from app.translation_manager import translation_manager
 
 
@@ -37,12 +40,12 @@ class RemoteTransferError(RuntimeError):
 
 @dataclass(frozen=True)
 class _FilePlan:
-    source: str
-    destination: str
+    source_path: str
+    destination_path: str
     size: int
-    download: bool
-    remote_url: str
-    remote_path: str
+    direction: str
+    source_url: str = ""
+    destination_url: str = ""
     modified_epoch: float = 0.0
 
 
@@ -156,6 +159,10 @@ class RemoteTransferManager:
                 files, directories, source_dirs = self._plan_upload(
                     task.source_paths, task.destination_path, overwrite, move
                 )
+            elif direction == "remote":
+                files, directories, source_dirs = self._plan_remote_copy(
+                    task.source_paths, task.destination_path, overwrite, move
+                )
             else:
                 raise RemoteTransferError(
                     translation_manager.translate(
@@ -172,7 +179,7 @@ class RemoteTransferManager:
             )
             remote_provider = (
                 self._provider_for(task.destination_path)
-                if direction == "upload"
+                if direction in ("upload", "remote")
                 else None
             )
             for directory in directories:
@@ -186,9 +193,9 @@ class RemoteTransferManager:
                 tracker.check()
                 if task is not None:
                     name = (
-                        posixpath.basename(item.remote_path)
-                        if item.download
-                        else os.path.basename(item.source)
+                        os.path.basename(item.source_path)
+                        if item.direction == "upload"
+                        else posixpath.basename(item.source_path)
                     )
                     task.set_details(f"{index}/{len(files)} {name}")
                 self._transfer_file(
@@ -222,8 +229,6 @@ class RemoteTransferManager:
     def _transfer_file(
         self, task_context, tracker, item: _FilePlan, preserve_timestamp=True
     ):
-        provider = self._provider_for(item.remote_url)
-
         def checkpoint():
             self._checkpoint(task_context)
 
@@ -233,8 +238,9 @@ class RemoteTransferManager:
             written[0] += int(count)
             tracker.advance(count)
 
-        if item.download:
-            partial_path = _local_partial_path(item.destination)
+        if item.direction == "download":
+            provider = self._provider_for(item.source_url)
+            partial_path = _local_partial_path(item.destination_path)
             offset = 0
             try:
                 if os.path.isfile(partial_path):
@@ -252,19 +258,20 @@ class RemoteTransferManager:
                 options["offset"] = offset
             try:
                 provider.download_file(
-                    item.remote_path, partial_path, **options
+                    item.source_path, partial_path, **options
                 )
                 self._restore_local_timestamp(
                     partial_path, item.modified_epoch, preserve_timestamp
                 )
-                os.replace(partial_path, item.destination)
+                os.replace(partial_path, item.destination_path)
             except Exception:
                 if offset == 0 and written[0] == 0:
                     self._remove_local(partial_path)
                 raise
             return
 
-        partial_path = _remote_partial_path(item.destination)
+        provider = self._provider_for(item.destination_url)
+        partial_path = _remote_partial_path(item.destination_path)
         offset = 0
         existing = self._remote_entry(provider, partial_path)
         if existing is not None:
@@ -283,13 +290,32 @@ class RemoteTransferManager:
         if offset:
             options["offset"] = offset
         try:
-            provider.upload_file(item.source, partial_path, **options)
-            if self._remote_entry(provider, item.destination) is not None:
-                provider.remove(item.destination)
-            provider.rename(partial_path, item.destination)
-            self._forget_listing(provider, posixpath.dirname(item.destination))
+            if item.direction == "upload":
+                provider.upload_file(
+                    item.source_path, partial_path, **options
+                )
+            else:
+                source_provider = self._provider_for(item.source_url)
+                copy_remote_stream(
+                    source_provider,
+                    item.source_path,
+                    provider,
+                    partial_path,
+                    progress=progress,
+                    checkpoint=checkpoint,
+                    offset=offset,
+                )
+            if (
+                self._remote_entry(provider, item.destination_path)
+                is not None
+            ):
+                provider.remove(item.destination_path)
+            provider.rename(partial_path, item.destination_path)
+            self._forget_listing(
+                provider, posixpath.dirname(item.destination_path)
+            )
             self._apply_remote_timestamp(
-                provider, item.destination, item.modified_epoch,
+                provider, item.destination_path, item.modified_epoch,
                 preserve_timestamp,
             )
         except Exception:
@@ -393,12 +419,12 @@ class RemoteTransferManager:
                     continue
                 files.append(
                     _FilePlan(
-                        url,
+                        parsed.path,
                         target,
                         entry.size,
-                        True,
+                        "download",
                         url,
-                        parsed.path,
+                        "",
                         entry.modified_epoch,
                     )
                 )
@@ -449,9 +475,9 @@ class RemoteTransferManager:
                     entry.path,
                     target,
                     entry.size,
-                    True,
+                    "download",
                     remote_url,
-                    entry.path,
+                    "",
                     entry.modified_epoch,
                 )
             )
@@ -536,7 +562,7 @@ class RemoteTransferManager:
             )
         if existing is None:
             directories.append(remote_path)
-            self._known_dirs.add(remote_path)
+            self._known_dirs.add((provider, remote_path))
 
         for name in sorted(os.listdir(local_path)):
             source = os.path.join(local_path, name)
@@ -573,12 +599,243 @@ class RemoteTransferManager:
                 local_path,
                 remote_path,
                 os.path.getsize(local_path),
-                False,
+                "upload",
+                "",
                 remote_url,
-                remote_path,
                 _local_mtime(local_path),
             )
         )
+
+    @staticmethod
+    def _remote_path_within(path, ancestor):
+        if ancestor == "/":
+            return path.startswith("/")
+        return path == ancestor or path.startswith(ancestor + "/")
+
+    def _plan_remote_copy(
+        self, remote_urls, destination_url, overwrite, move=False
+    ):
+        destination = parse_remote_path(destination_url)
+        if destination is None or destination.profile == "":
+            raise RemoteTransferError(
+                translation_manager.translate(
+                    "RemoteTransfer", "Invalid remote location: {path}"
+                ).format(path=destination_url)
+            )
+
+        destination_provider = self._provider_for(destination_url)
+        destination_dir = destination.path
+        destination_key = (
+            destination.scheme,
+            destination.profile.casefold(),
+        )
+        sources = []
+        for url in remote_urls:
+            parsed = parse_remote_path(url)
+            if parsed is None or parsed.profile == "":
+                raise RemoteTransferError(
+                    translation_manager.translate(
+                        "RemoteTransfer", "Invalid remote location: {path}"
+                    ).format(path=url)
+                )
+            same_connection = (
+                parsed.scheme == destination_key[0]
+                and parsed.profile.casefold() == destination_key[1]
+            )
+            if parsed.path == "/" and move:
+                raise RemoteTransferError(
+                    translation_manager.translate(
+                        "RemoteTransfer",
+                        "The remote root cannot be moved.",
+                    )
+                )
+            if same_connection and self._remote_path_within(
+                destination_dir, parsed.path
+            ):
+                raise self._remote_folder_into_itself_error()
+            sources.append((url, parsed, same_connection))
+
+        try:
+            self._entries(destination_provider, destination_dir)
+        except RemoteAuthenticationError:
+            raise
+        except RemoteFileSystemError as error:
+            raise RemoteTransferError(str(error)) from error
+
+        files = []
+        directories = []
+        source_dirs = []
+        for url, parsed, same_connection in sources:
+            source_provider = self._provider_for(url)
+            if parsed.path == "/":
+                self._walk_remote_copy(
+                    source_provider,
+                    "/",
+                    destination_dir,
+                    files,
+                    directories,
+                    source_dirs,
+                    overwrite,
+                    url,
+                    destination_url,
+                    destination_provider,
+                    same_connection,
+                )
+                continue
+
+            parent, name = posixpath.split(parsed.path)
+            entry = self._remote_entry_for(source_provider, parent, name)
+            if entry is None:
+                raise RemoteTransferError(
+                    translation_manager.translate(
+                        "RemoteTransfer", "Remote entry not found: {path}"
+                    ).format(path=url)
+                )
+
+            target = posixpath.join(destination_dir, name)
+            if entry.is_dir:
+                if (
+                    same_connection
+                    and self._remote_path_within(target, parsed.path)
+                ):
+                    raise self._remote_folder_into_itself_error()
+                existing = self._remote_entry(destination_provider, target)
+                if existing is not None and not existing.is_dir:
+                    raise RemoteTransferError(
+                        translation_manager.translate(
+                            "RemoteTransfer",
+                            "A remote file already uses the name '{name}'.",
+                        ).format(name=name)
+                    )
+                if existing is None:
+                    directories.append(target)
+                    self._known_dirs.add((destination_provider, target))
+                source_dirs.append((url, parsed.path))
+                self._walk_remote_copy(
+                    source_provider,
+                    parsed.path,
+                    target,
+                    files,
+                    directories,
+                    source_dirs,
+                    overwrite,
+                    url,
+                    destination_url,
+                    destination_provider,
+                    same_connection,
+                )
+            else:
+                existing = self._remote_entry(destination_provider, target)
+                if existing is not None:
+                    if existing.is_dir:
+                        raise RemoteTransferError(
+                            translation_manager.translate(
+                                "RemoteTransfer",
+                                "A remote folder already uses the name '{name}'.",
+                            ).format(name=name)
+                        )
+                    if not overwrite:
+                        continue
+                if same_connection and target == parsed.path:
+                    continue
+                files.append(
+                    _FilePlan(
+                        parsed.path,
+                        target,
+                        entry.size,
+                        "remote",
+                        url,
+                        destination_url,
+                        entry.modified_epoch,
+                    )
+                )
+
+        return files, list(dict.fromkeys(directories)), source_dirs
+
+    @staticmethod
+    def _remote_folder_into_itself_error():
+        return RemoteTransferError(
+            translation_manager.translate(
+                "RemoteTransfer",
+                "Cannot copy or move a remote folder into itself.",
+            )
+        )
+
+    def _walk_remote_copy(
+        self,
+        source_provider,
+        source_path,
+        destination_path,
+        files,
+        directories,
+        source_dirs,
+        overwrite,
+        source_url,
+        destination_url,
+        destination_provider,
+        same_connection,
+    ):
+        for entry in self._entries(source_provider, source_path):
+            if (
+                entry.name in ("", ".", "..")
+                or "/" in entry.name
+                or "\\" in entry.name
+            ):
+                logging.warning("Skipping unsafe remote name: %r", entry.name)
+                continue
+            target = posixpath.join(destination_path, entry.name)
+            if entry.is_dir:
+                existing = self._remote_entry(destination_provider, target)
+                if existing is not None and not existing.is_dir:
+                    raise RemoteTransferError(
+                        translation_manager.translate(
+                            "RemoteTransfer",
+                            "A remote file already uses the name '{name}'.",
+                        ).format(name=entry.name)
+                    )
+                if existing is None:
+                    directories.append(target)
+                    self._known_dirs.add((destination_provider, target))
+                source_dirs.append((source_url, entry.path))
+                self._walk_remote_copy(
+                    source_provider,
+                    entry.path,
+                    target,
+                    files,
+                    directories,
+                    source_dirs,
+                    overwrite,
+                    source_url,
+                    destination_url,
+                    destination_provider,
+                    same_connection,
+                )
+                continue
+
+            existing = self._remote_entry(destination_provider, target)
+            if existing is not None:
+                if existing.is_dir:
+                    raise RemoteTransferError(
+                        translation_manager.translate(
+                            "RemoteTransfer",
+                            "A remote folder already uses the name '{name}'.",
+                        ).format(name=entry.name)
+                    )
+                if not overwrite:
+                    continue
+            if same_connection and target == entry.path:
+                continue
+            files.append(
+                _FilePlan(
+                    entry.path,
+                    target,
+                    entry.size,
+                    "remote",
+                    source_url,
+                    destination_url,
+                    entry.modified_epoch,
+                )
+            )
 
     def _remove_moved_sources(
         self, direction, files, source_dirs, task, task_context
@@ -596,26 +853,36 @@ class RemoteTransferManager:
         total = len(files)
         for index, item in enumerate(files, start=1):
             self._checkpoint(task_context)
-            if direction == "download":
-                source = item.remote_path
-                name = posixpath.basename(item.remote_path)
+            if direction == "upload":
+                source = item.source_path
+                source_key = ("local", source)
+                name = os.path.basename(source)
             else:
-                source = item.source
-                name = os.path.basename(item.source)
-            if source in seen_sources:
+                source = item.source_path
+                parsed = parse_remote_path(item.source_url)
+                if parsed is None:
+                    source_key = (item.source_url, source)
+                else:
+                    source_key = (
+                        parsed.scheme,
+                        parsed.profile.casefold(),
+                        source,
+                    )
+                name = posixpath.basename(source)
+            if source_key in seen_sources:
                 continue
-            seen_sources.add(source)
+            seen_sources.add(source_key)
             if task is not None:
                 task.set_details(f"{index}/{total} {name}")
             try:
-                if direction == "download":
-                    provider = self._provider_for(item.remote_url)
-                    provider.remove(item.remote_path)
-                    self._forget_listing(
-                        provider, posixpath.dirname(item.remote_path)
-                    )
+                if direction == "upload":
+                    os.remove(item.source_path)
                 else:
-                    os.remove(item.source)
+                    provider = self._provider_for(item.source_url)
+                    provider.remove(item.source_path)
+                    self._forget_listing(
+                        provider, posixpath.dirname(item.source_path)
+                    )
             except RemoteAuthenticationError:
                 self._close_targets()
                 raise
@@ -663,11 +930,11 @@ class RemoteTransferManager:
         if self._remote_entry(provider, path) is not None:
             return
         provider.mkdir(path)
-        self._known_dirs.add(path)
+        self._known_dirs.add((provider, path))
         self._forget_listing(provider, posixpath.dirname(path))
 
     def _remote_entry_for(self, provider, parent, name):
-        if parent in self._known_dirs:
+        if (provider, parent or "/") in self._known_dirs:
             return None
         for entry in self._entries(provider, parent or "/"):
             if entry.name == name:
@@ -680,7 +947,7 @@ class RemoteTransferManager:
                 name="/", path="/", is_dir=True
             )
         parent, name = posixpath.split(path)
-        if parent in self._known_dirs:
+        if (provider, parent or "/") in self._known_dirs:
             return None
         for entry in self._entries(provider, parent or "/"):
             if entry.name == name:

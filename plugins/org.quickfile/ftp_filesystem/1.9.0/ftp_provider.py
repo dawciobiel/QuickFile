@@ -17,6 +17,7 @@ import logging
 import posixpath
 import re
 import ssl
+import threading
 import time
 
 from cryptography import x509
@@ -36,6 +37,7 @@ from app.remote.known_certificates import (
     save_trusted_certificate,
     trusted_certificate,
 )
+from app.remote.streaming import StreamPipe
 
 DEFAULT_TIMEOUT = 20
 
@@ -216,10 +218,7 @@ class FtpFileSystem(RemoteFileSystem):
         context.verify_mode = ssl.CERT_NONE
         return context
 
-    def _ensure_connected(self):
-        if self._client is not None:
-            return self._client
-
+    def _open_client(self):
         host = self.profile.get("host", "")
         port = int(self.profile.get("port") or 21)
         username = self.profile.get("username") or "anonymous"
@@ -229,9 +228,8 @@ class FtpFileSystem(RemoteFileSystem):
 
         try:
             if self.profile.get("protocol") == "ftps":
-                client = self._connect_ftps(host, port, username, password)
-            else:
-                client = self._connect_ftp(host, port, username, password)
+                return self._connect_ftps(host, port, username, password)
+            return self._connect_ftp(host, port, username, password)
         except RemoteFileSystemError:
             raise
         except ftplib.error_perm as error:
@@ -251,8 +249,11 @@ class FtpFileSystem(RemoteFileSystem):
                 f"Could not connect to '{host}:{port}': {error}"
             ) from error
 
-        self._client = client
-        return client
+    def _ensure_connected(self):
+        if self._client is not None:
+            return self._client
+        self._client = self._open_client()
+        return self._client
 
     def _connect_ftp(self, host, port, username, password):
         client = self._create_client()
@@ -535,6 +536,124 @@ class FtpFileSystem(RemoteFileSystem):
                 return reader.total
 
         return self._transfer(f"Could not upload '{remote_path}'", operation)
+
+    def download_stream(
+        self, remote_path, writable, progress=None, checkpoint=None, offset=0
+    ):
+        offset = max(0, int(offset or 0))
+
+        def operation(client):
+            written = 0
+
+            def write(chunk):
+                nonlocal written
+                if checkpoint is not None:
+                    checkpoint()
+                writable.write(chunk)
+                written += len(chunk)
+                if progress is not None:
+                    progress(len(chunk))
+
+            client.retrbinary(
+                f"RETR {remote_path}", write, rest=offset or None
+            )
+            return written
+
+        return self._transfer(
+            f"Could not download '{remote_path}'", operation
+        )
+
+    def upload_stream(
+        self, readable, remote_path, progress=None, checkpoint=None, offset=0
+    ):
+        offset = max(0, int(offset or 0))
+
+        def operation(client):
+            reader = _ProgressReader(readable, progress, checkpoint)
+            client.storbinary(
+                f"STOR {remote_path}", reader, rest=offset or None
+            )
+            return reader.total
+
+        return self._transfer(f"Could not upload '{remote_path}'", operation)
+
+    def copy_file(
+        self, source_path, destination_path, progress=None, checkpoint=None,
+        offset=0,
+    ):
+        offset = max(0, int(offset or 0))
+
+        def operation(client):
+            secondary = self._open_client()
+            pipe = StreamPipe()
+            errors = []
+            completed = False
+
+            def pump():
+                try:
+                    def write(chunk):
+                        if checkpoint is not None:
+                            checkpoint()
+                        pipe.write(chunk)
+
+                    secondary.retrbinary(
+                        f"RETR {source_path}", write, rest=offset or None
+                    )
+                except RemoteTransferCancelled as error:
+                    errors.append(error)
+                    pipe.fail(error)
+                except RemoteAuthenticationError as error:
+                    errors.append(error)
+                    pipe.fail(error)
+                except RemoteFileSystemError as error:
+                    errors.append(error)
+                    pipe.fail(error)
+                except Exception as error:
+                    wrapped = RemoteFileSystemError(
+                        f"Could not read '{source_path}' for copying: {error}"
+                    )
+                    errors.append(wrapped)
+                    pipe.fail(wrapped)
+                else:
+                    pipe.finish()
+                finally:
+                    self._safe_close(secondary)
+
+            worker = threading.Thread(
+                target=pump,
+                name="quickfile-ftp-copy",
+                daemon=True,
+            )
+            worker.start()
+            try:
+                reader = _ProgressReader(pipe, progress, checkpoint)
+                try:
+                    client.storbinary(
+                        f"STOR {destination_path}",
+                        reader,
+                        rest=offset or None,
+                    )
+                except Exception:
+                    # The shared control connection may still be waiting for
+                    # the final reply of an interrupted STOR.
+                    self._reset_client()
+                    raise
+                copied = reader.total
+                completed = True
+            finally:
+                if not completed:
+                    pipe.abort()
+                    self._safe_close(secondary)
+                worker.join(timeout=5)
+                self._safe_close(secondary)
+            if errors:
+                raise errors[0]
+            return copied
+
+        return self._transfer(
+            f"Could not copy '{source_path}' to '{destination_path}'",
+            operation,
+        )
 
     def set_modified_time(self, path, timestamp):
         try:
