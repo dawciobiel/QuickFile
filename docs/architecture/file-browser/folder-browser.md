@@ -199,6 +199,21 @@ aktywnym panelu nie zmienia stanu.
 
 Kontrakt pilnuje `tests/unit/test_panel_activation.py`.
 
+## Szerokości kolumn
+
+Szerokości kolumn list plików (lokalnego `FlatFileView` i zdalnego
+`RemoteFileView`) są zapisywane w `settings.json` pod kluczem
+`file_list_column_widths` przez `app.column_widths.ColumnWidthPersistence`.
+Klucze mapowania to nazwy kolumn (`name`, `size`, `type`, `modified`,
+`permissions`, `owner`, `group`), a nie indeksy — przełączenie kolumn
+uprawnień/właściciela/grupy nie przypisze zapisanej szerokości do innej
+kolumny. Zapis następuje dopiero po rzeczywistym przeciągnięciu nagłówka
+(debounce), a programowe ustawianie szerokości przy budowie widoku ani
+nawigacji nie nadpisuje zapisanych wartości. Brak wpisu lub uszkodzone
+wartości wracają do domyślnych szerokości widoku. Kontrakt pilnuje
+`tests/unit/test_file_view_column_widths.py` i
+`tests/unit/test_remote_view.py`.
+
 ## Katalogi bez dostępu
 
 `FlatFileSystemModel` zgłasza błąd tylko wtedy, gdy `os.listdir()` naprawdę
