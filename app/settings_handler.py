@@ -57,6 +57,7 @@ class SettingsHandler:
             self.main_window.folder_browser.refresh_all_views()
 
         if "file_permissions_display_mode" in new_settings or \
+                "show_permissions_column" in new_settings or \
                 "show_uid_column" in new_settings or \
                 "show_gid_column" in new_settings:
             # These settings affect how file details are displayed.

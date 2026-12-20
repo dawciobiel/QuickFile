@@ -51,6 +51,35 @@ def test_settings_dialog_exposes_the_update_channel(
         dialog.deleteLater()
 
 
+def test_settings_dialog_exposes_column_visibility_options(
+    qapp, tmp_path, monkeypatch
+):
+    monkeypatch.setenv("HOME", str(tmp_path))
+    from app.settings_manager import SettingsManager
+    from app.theme_manager import ThemeManager
+    from utils.settings_dialog import SettingsDialog
+
+    settings = SettingsManager()
+    dialog = SettingsDialog(None, settings, ThemeManager(settings))
+    try:
+        assert dialog.show_permissions_checkbox.isChecked() is True
+        assert dialog.show_uid_checkbox.isChecked() is True
+        assert dialog.show_gid_checkbox.isChecked() is True
+
+        dialog.show_permissions_checkbox.setChecked(False)
+
+        assert dialog.get_settings()["show_permissions_column"] is False
+    finally:
+        dialog.deleteLater()
+
+    settings.set_setting("show_permissions_column", False)
+    dialog = SettingsDialog(None, settings, ThemeManager(settings))
+    try:
+        assert dialog.show_permissions_checkbox.isChecked() is False
+    finally:
+        dialog.deleteLater()
+
+
 def test_settings_dialog_exposes_system_notifications(
     qapp, tmp_path, monkeypatch
 ):

@@ -144,6 +144,13 @@
           </property>
           <layout class="QVBoxLayout" name="verticalLayout_8">
            <item>
+            <widget class="QCheckBox" name="show_permissions_checkbox">
+             <property name="text">
+              <string>Show Permissions Column</string>
+             </property>
+            </widget>
+           </item>
+           <item>
             <widget class="QCheckBox" name="show_uid_checkbox">
              <property name="text">
               <string>Show UID Column</string>
