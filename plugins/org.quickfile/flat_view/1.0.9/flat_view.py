@@ -10,8 +10,9 @@ import pwd
 
 from PyQt6.QtCore import pyqtSignal, Qt, QModelIndex, QDir
 from PyQt6.QtGui import QColor, QFont, QAction
-from PyQt6.QtWidgets import QTableView, QHeaderView, QAbstractItemView, QMenu
+from PyQt6.QtWidgets import QTableView, QAbstractItemView, QMenu
 
+from app.column_widths import ColumnWidthPersistence
 from app.settings_manager import SettingsManager
 from file_icons import FileTypeIconProvider
 from app.translation_manager import translation_manager
@@ -153,6 +154,31 @@ class FlatFileSystemModel(AbstractFileSystemModel):
         if self._show_gid_column:
             extra_columns += 1
         return base_columns + extra_columns + 1
+
+    def column_key(self, section):
+        if section == 0:
+            return "name"
+        if section == 1:
+            return "size"
+        if section == 2:
+            return "type"
+        if section == 3:
+            return "modified"
+
+        current_col = 4
+        if self._show_uid_column or self._show_gid_column:
+            if section == current_col:
+                return "permissions"
+            current_col += 1
+        if self._show_uid_column:
+            if section == current_col:
+                return "owner"
+            current_col += 1
+        if self._show_gid_column:
+            if section == current_col:
+                return "group"
+            current_col += 1
+        return None
 
     def flags(self, index):
         default_flags = super().flags(index)
@@ -446,6 +472,9 @@ class FlatFileView(AbstractFileView):
         self.view.doubleClicked.connect(self.on_item_double_clicked)
         
         self.theme_manager.theme_changed.connect(self.model.on_theme_changed)
+        self._column_widths = ColumnWidthPersistence(
+            self.view.horizontalHeader(), self.settings_manager
+        )
 
     def update_view_settings(self):
         self.model.set_show_dot_files(self.settings_manager.get_setting("showDotFiles", True))
@@ -455,10 +484,11 @@ class FlatFileView(AbstractFileView):
         self.configure_columns()
 
     def configure_columns(self):
-        header = self.view.horizontalHeader()
-        for i in range(self.model.columnCount()):
-            header.setSectionResizeMode(i, QHeaderView.ResizeMode.Interactive)
-        header.resizeSection(0, 300)
+        column_keys = [
+            self.model.column_key(column)
+            for column in range(self.model.columnCount())
+        ]
+        self._column_widths.configure(column_keys, defaults={"name": 300})
 
     def set_path(self, path, select_item_name=None):
         self.model.set_current_path(path)

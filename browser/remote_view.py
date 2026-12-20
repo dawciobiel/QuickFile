@@ -29,7 +29,6 @@ from PyQt6.QtGui import QAction
 from PyQt6.QtWidgets import (
     QAbstractItemView,
     QApplication,
-    QHeaderView,
     QInputDialog,
     QLineEdit,
     QMenu,
@@ -37,6 +36,7 @@ from PyQt6.QtWidgets import (
     QTableView,
 )
 
+from app.column_widths import ColumnWidthPersistence
 from app.plugin_system.api import RemoteAuthenticationError
 from app.remote.paths import (
     build_remote_path,
@@ -125,6 +125,9 @@ class RemoteFileSystemModel(AbstractFileSystemModel):
         if parent.isValid():
             return 0
         return 4
+
+    def column_key(self, section):
+        return ("name", "size", "type", "modified")[section] if 0 <= section < 4 else None
 
     def flags(self, index):
         flags = super().flags(index)
@@ -339,16 +342,20 @@ class RemoteFileView(AbstractFileView):
         self.view.customContextMenuRequested.connect(self.show_context_menu)
         self.view.doubleClicked.connect(self.on_item_double_clicked)
         self.layout.addWidget(self.view)
+        self._column_widths = ColumnWidthPersistence(
+            self.view.horizontalHeader(), self.settings_manager
+        )
         self.configure_columns()
 
     def configure_columns(self):
-        header = self.view.horizontalHeader()
-        for column in range(self.model.columnCount()):
-            header.setSectionResizeMode(column, QHeaderView.ResizeMode.Interactive)
-        header.resizeSection(0, 300)
-        header.resizeSection(1, 100)
-        header.resizeSection(2, 100)
-        header.resizeSection(3, 170)
+        column_keys = [
+            self.model.column_key(column)
+            for column in range(self.model.columnCount())
+        ]
+        self._column_widths.configure(
+            column_keys,
+            defaults={"name": 300, "size": 100, "type": 100, "modified": 170},
+        )
 
     def set_path(self, path, prompt=True):
         parsed = parse_remote_path(path)

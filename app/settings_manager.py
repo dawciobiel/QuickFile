@@ -33,6 +33,7 @@ class SettingsManager:
             "file_permissions_display_mode": "symbolic",
             "show_uid_column": True,
             "show_gid_column": True,
+            "file_list_column_widths": {},
             "language_mode": "auto",
             "manual_language": "en_US",
             "insert_selection_text_color": "#FFFFFF",

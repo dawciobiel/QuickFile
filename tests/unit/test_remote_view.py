@@ -96,6 +96,34 @@ def test_model_shows_parent_entry_and_remote_columns(qapp):
     assert model.filePath(model.index(0, 0)) == "ftp://Work/"
 
 
+def test_remote_column_widths_are_saved_and_restored(
+    qapp, qtbot, view, remote_setup
+):
+    settings, _store, _profile, manager, _plugins = remote_setup
+    header = view.view.horizontalHeader()
+
+    header.resizeSection(1, 148)
+    qtbot.waitUntil(
+        lambda: "file_list_column_widths" in settings.settings, timeout=1000
+    )
+
+    saved = settings.settings["file_list_column_widths"]
+    assert saved == {
+        "name": 300,
+        "size": 148,
+        "type": 100,
+        "modified": 170,
+    }
+
+    restored = remote_view.RemoteFileView(settings, manager)
+    restored_header = restored.view.horizontalHeader()
+    assert restored_header.sectionSize(0) == 300
+    assert restored_header.sectionSize(1) == 148
+    assert restored_header.sectionSize(2) == 100
+    assert restored_header.sectionSize(3) == 170
+    restored.deleteLater()
+
+
 def test_view_lists_a_remote_directory_in_the_background(
     qtbot, view, remote_setup
 ):
