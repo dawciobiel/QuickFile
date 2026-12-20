@@ -5,19 +5,6 @@ Current known issues, notes and recent fixes. Older fixed bugs are in
 
 ## Known Issues
 
-- **Error message on launch under Garuda (to verify)**:
-  The application was launched from a NixOS partition mounted under
-  `/run/media/...` and reported:
-
-  ```
-  Permission denied to access directory: /home/dawciobiel/PycharmProjects/QuickFile/resources/icons
-  ```
-
-  Since the invalid-tab-path handling changed, a missing saved path should show
-  an inline error in the panel (red path field, disabled listing) instead of a
-  startup popup. If the message still appears, the path exists but cannot be
-  listed, which is a separate permission problem. Re-check on 0.21.100 or newer
-  before closing or removing this entry.
 - **UI freeze during long operations (to verify)**:
   An older note claimed that copy, move and delete can freeze the UI. Those
   operations now run through the background task queue and sandboxed plugins, so
@@ -41,6 +28,10 @@ Current known issues, notes and recent fixes. Older fixed bugs are in
   (such a key never matches JSON). No known untranslated visible string remains.
 
 ## Recent fixes
+
+### Flat view path errors (2026-12-20)
+
+- **An unreadable saved folder still opened a startup dialog**: `FlatFileSystemModel` caught `OSError` from `os.listdir()` and showed a blocking `Permission Error` message. It now records the failed path in `last_error`; `FlatFileView` emits the new `path_error` signal after `path_changed`, and `PanelWidget` switches to its inline error state (red path field, disabled listing) without opening a dialog. This covers both missing saved tabs and existing directories the process cannot read, including the Garuda/NixOS report. Plugin `flat_view` **1.0.7**; covered by `tests/unit/test_flat_view_permissions.py` and `tests/unit/test_path_edit.py`.
 
 ### Release publishing (2026-12-04)
 

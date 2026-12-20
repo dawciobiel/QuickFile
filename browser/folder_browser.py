@@ -1,7 +1,6 @@
 import logging
 import os
 import re
-import shutil
 
 import psutil
 from PyQt6 import uic
@@ -212,6 +211,7 @@ class PanelWidget(QWidget):
         """Wires a local or remote view into this panel exactly once."""
         view.path_changed.connect(self.path_changed.emit)
         view.path_changed.connect(self._on_path_changed)
+        view.path_error.connect(self._on_path_error)
         view.file_selected.connect(self.file_selected.emit)
         view.file_open_requested.connect(self.file_open_requested.emit)
         view.insert_selection_changed.connect(self.update_summary_panel)
@@ -345,6 +345,9 @@ class PanelWidget(QWidget):
             selected_drive_path = self.drive_combo.itemText(index)
             self.set_path(selected_drive_path)
             self.file_view.view.setFocus()
+
+    def _on_path_error(self, path):
+        self.set_error_state(path)
 
     def _on_path_changed(self, new_path):
         self.clear_error_state()
@@ -503,7 +506,6 @@ class PanelWidget(QWidget):
 
         current_index = self.file_view.view.currentIndex()
         if current_index.isValid():
-            path = self.file_view.model.filePath(current_index)
             name = self.file_view.model.fileName(current_index)
             size = self.file_view.model.data(
                 self.file_view.model.index(current_index.row(), 1),

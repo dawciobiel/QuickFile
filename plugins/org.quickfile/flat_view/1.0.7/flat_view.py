@@ -16,7 +16,6 @@ from app.settings_manager import SettingsManager
 from file_icons import FileTypeIconProvider
 from app.translation_manager import translation_manager
 from plugins.base import AbstractFileSystemModel, AbstractFileView, FileStyleDelegate, FileStyleRole
-from utils.dialogs import show_error_message
 
 
 class FlatFileSystemModel(AbstractFileSystemModel):
@@ -37,6 +36,9 @@ class FlatFileSystemModel(AbstractFileSystemModel):
         self.settings_manager = settings_manager
         self.theme_manager = theme_manager
         self._directory_sizes = {}
+        # Path reported when os.listdir() fails; FlatFileView turns it into
+        # the panel's inline error state instead of a startup dialog.
+        self.last_error = None
         
         if self.theme_manager:
             self.on_theme_changed()
@@ -83,6 +85,7 @@ class FlatFileSystemModel(AbstractFileSystemModel):
         self.endResetModel()
 
     def _populate_items(self):
+        self.last_error = None
         dot_dot_item = []
         other_items = []
 
@@ -102,12 +105,11 @@ class FlatFileSystemModel(AbstractFileSystemModel):
             
             other_items.sort(key=lambda x: (not x[2], x[0].lower()))
 
-        except OSError:
-            msg = translation_manager.translate(
-                "FlatFileSystemModel",
-                "Permission denied to access directory: {path}",
-            ).format(path=self._current_path)
-            show_error_message(self.parent_widget.notification_manager, translation_manager.translate("FlatFileSystemModel", "Permission Error"), msg)
+        except OSError as error:
+            logging.warning(
+                "Cannot list directory %s: %s", self._current_path, error
+            )
+            self.last_error = self._current_path
             other_items = []
 
         self._items = dot_dot_item + other_items
@@ -476,6 +478,9 @@ class FlatFileView(AbstractFileView):
             if self.model.rowCount() > 0:
                 self.view.setCurrentIndex(self.model.index(0, 0))
 
+        if self.model.last_error:
+            self.path_error.emit(self.model.last_error)
+
     def get_current_path(self):
         return self.model._current_path
 
@@ -503,6 +508,8 @@ class FlatFileView(AbstractFileView):
 
     def refresh(self):
         self.model.refresh()
+        if self.model.last_error:
+            self.path_error.emit(self.model.last_error)
 
     def toggle_selection(self):
         current_index = self.view.currentIndex()

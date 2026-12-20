@@ -281,6 +281,7 @@ class StandardOperationsPlugin(FileOperationPlugin):
 
 class AbstractFileView(QWidget):
     path_changed = pyqtSignal(str)
+    path_error = pyqtSignal(str)
     file_selected = pyqtSignal(str)
     # Enter on a file asks the host to open it with the OS association.
     file_open_requested = pyqtSignal(str)
