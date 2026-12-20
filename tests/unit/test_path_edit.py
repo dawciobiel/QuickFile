@@ -91,3 +91,28 @@ def test_normalize_collapses_repeated_separators():
     assert normalize_path_text("/tmp/example") == "/tmp/example"
     assert normalize_path_text("relative//path") == "relative/path"
     assert normalize_path_text("   ") == ""
+
+
+def test_an_unreadable_tab_path_shows_an_inline_error_without_a_dialog(
+    main_window, qapp, monkeypatch, tmp_path
+):
+    window, _env = main_window
+    browser = window.folder_browser
+    blocked = tmp_path / "blocked"
+    blocked.mkdir()
+    real_listdir = os.listdir
+
+    def listdir(path):
+        if os.path.abspath(str(path)) == str(blocked):
+            raise PermissionError("denied")
+        return real_listdir(path)
+
+    monkeypatch.setattr(os, "listdir", listdir)
+
+    browser.add_new_tab(browser.leftTabWidget, str(blocked), prompt_remote=False)
+    panel = browser.leftTabWidget.currentWidget()
+    qapp.processEvents()
+
+    assert panel.path_edit.text() == str(blocked)
+    assert "border: 2px solid red" in panel.path_edit.styleSheet()
+    assert panel.file_view.isEnabled() is False

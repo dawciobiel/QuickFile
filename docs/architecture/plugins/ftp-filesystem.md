@@ -629,8 +629,10 @@ na podstawie prefiksu adresu.
   (`path_changed`, `file_selected`, `file_open_requested`), a nie sygnały
   konkretnego widoku.
 * Dwuklik na katalogu wchodzi do niego; dwuklik na pliku nie przekazuje adresu
-  URL do systemu operacyjnego — otwieranie zdalnych plików lokalną aplikacją
-  należy do kolejnego etapu.
+  URL do systemu operacyjnego. Pliki zdalne są otwierane w podglądzie lub
+  edytorze przez prywatną kopię tymczasową (`RemoteDocumentManager`); adres
+  `ftp://...`/`sftp://...` nigdy nie trafia do `os`, `shutil` ani lokalnych
+  wtyczek.
 * `go_up`, `go_home` i `go_root` poruszają się po ścieżce zdalnej i zatrzymują
   się na `/`.
 
@@ -642,14 +644,15 @@ panelu oraz — dla operacji dwupanelowych — panel nieaktywny. Gdy którakolwi
 „Ta operacja nie jest jeszcze obsługiwana dla plików zdalnych.”
 
 Dotyczy to m.in. terminala, wyszukiwania, właściwości, tworzenia plików,
-przenoszenia, archiwizacji, sum kontrolnych, rozmiaru katalogu, dowiązań,
-ulubionych i synchronizacji. Dzięki temu `ftp://...` nigdy nie trafia do `os`,
-`shutil` ani lokalnych wtyczek.
+archiwizacji, sum kontrolnych, rozmiaru katalogu, dowiązań, ulubionych
+i synchronizacji. Dzięki temu `ftp://...` nigdy nie trafia do `os`, `shutil`
+ani lokalnych wtyczek.
 
 Kopiowanie i przenoszenie są wyjątkami: `copy_selected_item()` i
 `move_selected_item()` nie są już blokowane, ale zamiast lokalnej wtyczki
-uruchamiają `RemoteTransferManager`. Dzięki temu F5 i F6 obsługują oba
-kierunki, a pozostałe operacje nadal nie trafiają do kodu lokalnego.
+uruchamiają `RemoteTransferManager`. Dzięki temu F5 i F6 obsługują wszystkie
+kierunki — lokalny↔zdalny oraz zdalny↔zdalny — a pozostałe operacje nadal nie
+trafiają do kodu lokalnego.
 
 Tworzenie katalogu, zmiana nazwy i usuwanie również mają osobne gałęzie
 zdalne (`RemoteOperationManager`). Ich lokalne odpowiedniki pozostają bez zmian,

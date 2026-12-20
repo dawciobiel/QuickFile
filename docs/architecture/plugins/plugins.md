@@ -459,8 +459,11 @@ obiekt połączenia, a nie zadanie IPC.
 * `get_schemes() -> list[str]`: Schematy URL obsługiwane przez wtyczkę, np. `["ftp", "ftps"]`.
 * `create_filesystem(profile: dict, password: str) -> RemoteFileSystem`: Tworzy providera dla profilu; hasło jest przekazywane tylko w pamięci.
 
-Provider implementuje `listdir(path)`, `home()` i `close()`; szczegóły
-kontraktu i zachowanie wbudowanego klienta FTP/FTPS:
+Provider implementuje `listdir(path)`, `home()` i `close()`, transfery
+`download_file()`/`upload_file()` oraz strumieniowe
+`download_stream()`/`upload_stream()`/`copy_file()`, opcjonalne
+`set_modified_time()` i mutacje `mkdir()`/`rename()`/`remove()`. Pełny
+kontrakt i zachowanie wbudowanego klienta FTP/FTPS/SFTP:
 `docs/architecture/plugins/ftp-filesystem.md`.
 
 ### `DiskUtilsPlugin` (Typ: `disk_utils`)

@@ -6,7 +6,9 @@
 
 The model used to special-case ``/root`` and show a blocking error even when
 the process was root and could read the directory. That made the elevated
-instance pop a dialog on every refresh and theme change.
+instance pop a dialog on every refresh and theme change. A real failure is now
+reported through ``last_error`` so PanelWidget can show its inline error state
+instead of blocking startup with a dialog.
 """
 
 import importlib
@@ -45,24 +47,21 @@ def test_root_is_listed_without_an_error_when_it_is_readable(
     mocker.patch.object(
         flat_view_module.os, "listdir", return_value=["secret.txt"]
     )
-    error = mocker.patch.object(flat_view_module, "show_error_message")
 
     model.set_current_path("/root")
 
-    error.assert_not_called()
+    assert model.last_error is None
     assert [item[0] for item in model._items] == ["..", "secret.txt"]
 
 
-def test_a_denied_directory_still_shows_the_error(
+def test_a_denied_directory_is_recorded_for_the_panel_error_state(
     flat_view_module, model, mocker
 ):
     mocker.patch.object(
         flat_view_module.os, "listdir", side_effect=PermissionError
     )
-    error = mocker.patch.object(flat_view_module, "show_error_message")
 
     model.set_current_path("/root")
 
-    error.assert_called_once()
-    assert "/root" in error.call_args.args[2]
+    assert model.last_error == "/root"
     assert [item[0] for item in model._items] == [".."]
