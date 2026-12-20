@@ -5,11 +5,7 @@ Current known issues, notes and recent fixes. Older fixed bugs are in
 
 ## Known Issues
 
-- **UI freeze during long operations (to verify)**:
-  An older note claimed that copy, move and delete can freeze the UI. Those
-  operations now run through the background task queue and sandboxed plugins, so
-  the report is probably stale. Re-check on 0.21.100 or newer before removing
-  this entry.
+None.
 
 ## Notes
 
@@ -28,6 +24,17 @@ Current known issues, notes and recent fixes. Older fixed bugs are in
   (such a key never matches JSON). No known untranslated visible string remains.
 
 ## Recent fixes
+
+### UI responsiveness (2026-12-20)
+
+- **The old "UI freezes during long operations" report is stale**: verified on
+  `0.21.123` with the real sandboxed plugins and the Qt event loop. During a
+  throttled copy the event-loop timer keeps firing, and Cancel marks the task
+  `CANCELLED` in under 1.5 s; the cross-device move fallback behaves the same.
+  Delete checks cancellation between entries and is covered by a deterministic
+  unit test, and the remaining skipped move/delete cancellation tests were
+  replaced by active ones. Coverage: `tests/e2e/test_ui_responsiveness.py`,
+  `tests/unit/test_move_options.py` and `tests/unit/test_delete_operation_trash.py`.
 
 ### Flat view path errors (2026-12-20)
 

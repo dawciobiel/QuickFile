@@ -10,6 +10,9 @@ overwrite the destination file is replaced and a source directory is merged
 into the existing one before the source directory is removed.
 """
 
+import pytest
+
+from app.plugin_system.api import TaskCancelled
 from tests.plugin_helpers import load_plugin_modules
 
 
@@ -25,6 +28,18 @@ class FakeContext:
 
     def progress(self, percentage):
         self.progress_values.append(percentage)
+
+
+class CancellingContext(FakeContext):
+    def __init__(self, cancel_after):
+        super().__init__()
+        self.checks = 0
+        self.cancel_after = cancel_after
+
+    def check_cancelled(self):
+        self.checks += 1
+        if self.checks >= self.cancel_after:
+            raise TaskCancelled("Task was cancelled")
 
 
 def run_move(tasks, sources, destination, options):
@@ -115,3 +130,27 @@ def test_existing_directory_is_merged_with_overwrite(tmp_path):
         assert not source.exists()
         assert (copied_root / "existing.txt").read_text() == "new"
         assert (copied_root / "new.txt").read_text() == "new"
+
+
+def test_cross_device_move_can_be_cancelled(tmp_path, monkeypatch):
+    """The copy+delete fallback checks cancellation between chunks."""
+    with load_plugin_modules("move_operation") as tasks:
+        source = tmp_path / "large.bin"
+        source.write_bytes(b"x" * (512 * 1024))
+        destination = tmp_path / "destination"
+        destination.mkdir()
+
+        def cross_device(_src, _dst):
+            raise OSError(18, "Invalid cross-device link")
+
+        monkeypatch.setattr(tasks.os, "rename", cross_device)
+        context = CancellingContext(cancel_after=3)
+
+        task = tasks.MoveTask(
+            [str(source)], str(destination), {"overwrite": True}
+        )
+        with pytest.raises(TaskCancelled):
+            task.run(context)
+
+        assert context.checks == 3
+        assert source.read_bytes() == b"x" * (512 * 1024)
