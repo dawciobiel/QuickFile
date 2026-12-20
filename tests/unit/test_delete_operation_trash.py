@@ -23,7 +23,7 @@ import sys
 
 import pytest
 
-from app.plugin_system.api import TaskContext
+from app.plugin_system.api import TaskCancelled, TaskContext
 from tests.plugin_helpers import get_latest_plugin_path
 
 PLUGIN_GROUP = "org.quickfile"
@@ -52,6 +52,18 @@ class RecordingContext(TaskContext):
 
     def log(self, level, message):
         self.logs.append((level, message))
+
+
+class CancellingContext(RecordingContext):
+    def __init__(self, cancel_after):
+        super().__init__()
+        self.checks = 0
+        self.cancel_after = cancel_after
+
+    def check_cancelled(self):
+        self.checks += 1
+        if self.checks >= self.cancel_after:
+            raise TaskCancelled("Task was cancelled")
 
 
 @pytest.fixture(scope="module")
@@ -189,3 +201,24 @@ def test_permanent_delete_removes_a_broken_symlink(plugin_modules, tmp_path):
     run_task(plugin_modules, [link], move_to_trash=False)
 
     assert not os.path.lexists(link)
+
+
+def test_permanent_delete_can_be_cancelled_between_entries(
+    plugin_modules, tmp_path
+):
+    _plugin, tasks = plugin_modules
+    tree = tmp_path / "tree"
+    tree.mkdir()
+    for index in range(10):
+        (tree / f"file_{index}.txt").write_text("delete me")
+
+    # Two checks count the tree, one starts deletion, then each entry is
+    # checked before it is removed.
+    context = CancellingContext(cancel_after=5)
+    task = tasks.DeleteTask([str(tree)], {"move_to_trash": False})
+
+    with pytest.raises(TaskCancelled):
+        task.run(context)
+
+    assert context.checks == 5
+    assert len(list(tree.iterdir())) > 0
