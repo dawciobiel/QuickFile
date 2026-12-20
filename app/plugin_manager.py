@@ -367,14 +367,10 @@ class PluginManager:
         return None
 
     def get_view_mode_plugin(self, view_id: str) -> ViewModePlugin | None:
-        logging.debug(f"Searching for view mode plugin with id: {view_id}")
-        logging.debug(f"Available view_mode plugins: {self.plugins['view_mode']}")
         for plugin in self.plugins["view_mode"]:
             try:
                 plugin_view_id = plugin.get_view_mode_name()
-                logging.debug(f"Checking plugin: {plugin.get_name()}, view_id: {plugin_view_id}")
                 if plugin_view_id == view_id:
-                    logging.debug(f"Found matching plugin: {plugin.get_name()}")
                     return plugin
             except Exception as e:
                 logging.error(f"Error getting view_mode_name from plugin {plugin}: {e}")
