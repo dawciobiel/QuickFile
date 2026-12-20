@@ -339,6 +339,7 @@ class SettingsDialog(QDialog):
     def _load_current_settings(self):
         self.current_show_dot_files = self.settings_manager.get_setting("showDotFiles")
         self.current_file_permissions_display_mode = self.settings_manager.get_setting("file_permissions_display_mode")
+        self.current_show_permissions_column = self.settings_manager.get_setting("show_permissions_column", True)
         self.current_show_uid_column = self.settings_manager.get_setting("show_uid_column")
         self.current_show_gid_column = self.settings_manager.get_setting("show_gid_column")
         self.current_language_mode = self.settings_manager.get_setting("language_mode")
@@ -385,6 +386,7 @@ class SettingsDialog(QDialog):
             self.symbolic_permissions_radio.setChecked(True)
         else:
             self.numeric_permissions_radio.setChecked(True)
+        self.show_permissions_checkbox.setChecked(self.current_show_permissions_column)
         self.show_uid_checkbox.setChecked(self.current_show_uid_column)
         self.show_gid_checkbox.setChecked(self.current_show_gid_column)
         
@@ -578,6 +580,7 @@ class SettingsDialog(QDialog):
         self.numeric_permissions_radio.setText(translation_manager.translate("SettingsDialog", "Numeric (755)"))
 
         self.columns_group.setTitle(translation_manager.translate("SettingsDialog", "Column Visibility"))
+        self.show_permissions_checkbox.setText(translation_manager.translate("SettingsDialog", "Show Permissions Column"))
         self.show_uid_checkbox.setText(translation_manager.translate("SettingsDialog", "Show UID Column"))
         self.show_gid_checkbox.setText(translation_manager.translate("SettingsDialog", "Show GID Column"))
 
@@ -784,6 +787,7 @@ class SettingsDialog(QDialog):
         settings = {
             "showDotFiles": self.show_dot_files_checkbox.isChecked(),
             "file_permissions_display_mode": "symbolic" if self.symbolic_permissions_radio.isChecked() else "numeric",
+            "show_permissions_column": self.show_permissions_checkbox.isChecked(),
             "show_uid_column": self.show_uid_checkbox.isChecked(),
             "show_gid_column": self.show_gid_checkbox.isChecked(),
             "language_mode": "auto" if self.auto_language_radio.isChecked() else "manual",

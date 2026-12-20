@@ -31,6 +31,7 @@ class SettingsManager:
             "active_selection_color": "#336699",
             "inactive_selection_color": "#606060",
             "file_permissions_display_mode": "symbolic",
+            "show_permissions_column": True,
             "show_uid_column": True,
             "show_gid_column": True,
             "file_list_column_widths": {},

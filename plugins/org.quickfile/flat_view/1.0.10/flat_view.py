@@ -21,7 +21,8 @@ from plugins.base import AbstractFileSystemModel, AbstractFileView, FileStyleDel
 
 class FlatFileSystemModel(AbstractFileSystemModel):
     def __init__(self, parent=None, show_dot_files=True, file_permissions_display_mode="symbolic", show_uid_column=True,
-                 show_gid_column=True, insert_selected_items=None, settings_manager: SettingsManager = None, theme_manager=None):
+                 show_gid_column=True, show_permissions_column=True, insert_selected_items=None,
+                 settings_manager: SettingsManager = None, theme_manager=None):
         super().__init__(parent)
         self.parent_widget = parent
         self._current_path = os.path.expanduser("~")
@@ -29,6 +30,7 @@ class FlatFileSystemModel(AbstractFileSystemModel):
         self._icon_provider = FileTypeIconProvider()
         self._show_dot_files = show_dot_files
         self._file_permissions_display_mode = file_permissions_display_mode
+        self._show_permissions_column = show_permissions_column
         self._show_uid_column = show_uid_column
         self._show_gid_column = show_gid_column
         self._file_styles = {}
@@ -131,6 +133,11 @@ class FlatFileSystemModel(AbstractFileSystemModel):
             self._file_permissions_display_mode = mode
             self.layoutChanged.emit()
 
+    def set_show_permissions_column(self, show):
+        if self._show_permissions_column != show:
+            self._show_permissions_column = show
+            self.layoutChanged.emit()
+
     def set_show_uid_column(self, show):
         if self._show_uid_column != show:
             self._show_uid_column = show
@@ -147,7 +154,7 @@ class FlatFileSystemModel(AbstractFileSystemModel):
     def columnCount(self, parent=QModelIndex()):
         base_columns = 4
         extra_columns = 0
-        if self._show_uid_column or self._show_gid_column:
+        if self._show_permissions_column:
             extra_columns += 1
         if self._show_uid_column:
             extra_columns += 1
@@ -166,7 +173,7 @@ class FlatFileSystemModel(AbstractFileSystemModel):
             return "modified"
 
         current_col = 4
-        if self._show_uid_column or self._show_gid_column:
+        if self._show_permissions_column:
             if section == current_col:
                 return "permissions"
             current_col += 1
@@ -283,7 +290,7 @@ class FlatFileSystemModel(AbstractFileSystemModel):
             base_columns = 4
             current_col = base_columns
 
-            if self._show_uid_column or self._show_gid_column:
+            if self._show_permissions_column:
                 if index.column() == current_col:
                     try:
                         stat_info = os.stat(item_path)
@@ -351,7 +358,7 @@ class FlatFileSystemModel(AbstractFileSystemModel):
                 return base_headers[section]
             
             current_col = 4
-            if self._show_uid_column or self._show_gid_column:
+            if self._show_permissions_column:
                 if section == current_col:
                     return translation_manager.translate("FlatFileSystemModel", "Permissions")
                 current_col += 1
@@ -450,6 +457,7 @@ class FlatFileView(AbstractFileView):
             parent=self.parent(), # Pass PanelWidget as parent
             show_dot_files=self.settings_manager.get_setting("showDotFiles", True),
             file_permissions_display_mode=self.settings_manager.get_setting("file_permissions_display_mode", "symbolic"),
+            show_permissions_column=self.settings_manager.get_setting("show_permissions_column", True),
             show_uid_column=self.settings_manager.get_setting("show_uid_column", True),
             show_gid_column=self.settings_manager.get_setting("show_gid_column", True),
             insert_selected_items=self.insert_selected_items,
@@ -479,6 +487,7 @@ class FlatFileView(AbstractFileView):
     def update_view_settings(self):
         self.model.set_show_dot_files(self.settings_manager.get_setting("showDotFiles", True))
         self.model.set_file_permissions_display_mode(self.settings_manager.get_setting("file_permissions_display_mode", "symbolic"))
+        self.model.set_show_permissions_column(self.settings_manager.get_setting("show_permissions_column", True))
         self.model.set_show_uid_column(self.settings_manager.get_setting("show_uid_column", True))
         self.model.set_show_gid_column(self.settings_manager.get_setting("show_gid_column", True))
         self.configure_columns()

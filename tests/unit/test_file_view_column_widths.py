@@ -44,6 +44,7 @@ def make_settings(**overrides):
     values = {
         "showDotFiles": False,
         "file_permissions_display_mode": "symbolic",
+        "show_permissions_column": False,
         "show_uid_column": False,
         "show_gid_column": False,
     }
@@ -117,6 +118,7 @@ def test_saved_widths_follow_column_names_when_columns_shift(
     flat_view_module, qapp, tmp_path
 ):
     settings = make_settings(
+        show_permissions_column=True,
         show_uid_column=True,
         show_gid_column=True,
         file_list_column_widths={
@@ -146,6 +148,24 @@ def test_saved_widths_follow_column_names_when_columns_shift(
     assert compact_header.sectionSize(0) == 400
     assert compact_header.sectionSize(1) != 222
     compact.deleteLater()
+    view.deleteLater()
+
+
+def test_permissions_width_is_kept_without_owner_and_group(
+    flat_view_module, qapp, tmp_path
+):
+    settings = make_settings(
+        show_permissions_column=True,
+        file_list_column_widths={"name": 380, "permissions": 175},
+    )
+    view = make_view(flat_view_module, settings, tmp_path)
+    header = view.view.horizontalHeader()
+
+    assert view.model.column_key(0) == "name"
+    assert view.model.column_key(4) == "permissions"
+    assert view.model.column_key(5) is None
+    assert header.sectionSize(0) == 380
+    assert header.sectionSize(4) == 175
     view.deleteLater()
 
 
