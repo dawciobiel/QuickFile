@@ -130,7 +130,14 @@ class RemoteOperationManager:
             entry = self._entry(provider, parent, name)
             if entry is None:
                 raise self._missing_error(str(parsed))
-            self._collect(provider, parsed.path, entry.is_dir, plan, seen)
+            self._collect(
+                provider,
+                parsed.path,
+                entry.is_dir,
+                plan,
+                seen,
+                entry.is_symlink,
+            )
 
         total = len(plan)
         for index, (provider, path, is_dir) in enumerate(plan, start=1):
@@ -141,10 +148,17 @@ class RemoteOperationManager:
                 progress_callback(int(index * 100 / total))
         return {"action": "delete", "entries": total}
 
-    def _collect(self, provider, path, is_dir, plan, seen):
+    def _collect(
+        self, provider, path, is_dir, plan, seen, is_symlink=False
+    ):
         if path in seen:
             return
         seen.add(path)
+        if is_symlink:
+            # A symlink is removed as a leaf: its target's contents must
+            # never be walked or deleted through the link.
+            plan.append((provider, path, False))
+            return
         if is_dir:
             parent, name = posixpath.split(path)
             entry = self._entry(provider, parent, name)
@@ -156,6 +170,7 @@ class RemoteOperationManager:
                         child.is_dir,
                         plan,
                         seen,
+                        child.is_symlink,
                     )
         plan.append((provider, path, is_dir))
 

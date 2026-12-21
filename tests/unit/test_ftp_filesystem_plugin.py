@@ -254,7 +254,7 @@ def test_plugin_metadata_declares_the_schemes_it_handles(plugin_dir):
     with open(os.path.join(plugin_dir, "metadata.json"), encoding="utf-8") as handle:
         metadata = json.load(handle)
 
-    assert metadata["version"] == "1.9.0"
+    assert metadata["version"] == "1.10.0"
     assert metadata["type"] == "remote_filesystem"
     assert metadata["schemes"] == ["ftp", "ftps", "sftp"]
     assert metadata["sandboxed"] is False
@@ -693,6 +693,42 @@ def test_list_fallback_parses_unix_output(provider_module, ftp_server):
     assert entries["hello.txt"].is_dir is False
     assert entries["subdir"].is_dir is True
     assert entries["subdir"].modified == "2025-01-02 00:00:00"
+
+
+def test_list_and_mlsd_expose_symlink_metadata(provider_module, ftp_server):
+    entry = provider_module.parse_list_line(
+        "lrwxrwxrwx 1 user group 11 Jan 02 12:30 link.txt -> target.txt"
+    )
+
+    assert entry.name == "link.txt"
+    assert entry.is_dir is False
+    assert entry.is_symlink is True
+    assert entry.link_target == "target.txt"
+
+    class FakeClient:
+        def mlsd(self, path, facts=None):
+            yield (
+                "dir_link",
+                {
+                    "type": "OS.unix=slink:subdir",
+                    "size": "0",
+                    "modify": "20260102030405",
+                    "perm": "el",
+                },
+            )
+
+    filesystem = provider_module.FtpFileSystem(_profile(ftp_server), "pass")
+    filesystem._ensure_connected = lambda: FakeClient()
+    try:
+        entries = filesystem.listdir("/")
+    finally:
+        filesystem.close()
+
+    assert len(entries) == 1
+    assert entries[0].name == "dir_link"
+    assert entries[0].is_symlink is True
+    assert entries[0].is_dir is False
+    assert entries[0].link_target == "subdir"
 
 
 def test_broken_connection_is_dropped_for_the_next_refresh(provider_module):

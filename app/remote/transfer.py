@@ -69,6 +69,16 @@ def _remote_partial_path(destination):
     return f"{destination}.qfpart"
 
 
+def _is_symlinked_directory(entry):
+    """Whether an entry is a directory symlink rather than a real folder."""
+    return bool(entry.is_dir and entry.is_symlink)
+
+
+def _is_broken_symlink(entry):
+    """Whether an entry is a symbolic link with no resolvable target."""
+    return bool(entry.is_symlink and entry.is_broken_symlink)
+
+
 class _ProgressTracker:
     """Converts chunk callbacks into task percentages and speed."""
 
@@ -274,6 +284,11 @@ class RemoteTransferManager:
         partial_path = _remote_partial_path(item.destination_path)
         offset = 0
         existing = self._remote_entry(provider, partial_path)
+        if existing is not None and existing.is_symlink:
+            # Never resume an upload into a pre-existing symbolic link.
+            provider.remove(partial_path)
+            self._forget_listing(provider, posixpath.dirname(partial_path))
+            existing = None
         if existing is not None:
             if existing.is_dir:
                 raise RemoteTransferError(
@@ -393,7 +408,18 @@ class RemoteTransferManager:
                 )
 
             target = os.path.join(local_dir, name)
+            if _is_broken_symlink(entry):
+                logging.info(
+                    "Skipping broken remote symlink %s", parsed.path
+                )
+                continue
             if entry.is_dir:
+                if _is_symlinked_directory(entry):
+                    logging.info(
+                        "Skipping symlinked remote directory %s",
+                        parsed.path,
+                    )
+                    continue
                 if os.path.lexists(target) and not os.path.isdir(target):
                     raise RemoteTransferError(
                         translation_manager.translate(
@@ -445,7 +471,18 @@ class RemoteTransferManager:
                 logging.warning("Skipping unsafe remote name: %r", entry.name)
                 continue
             target = os.path.join(local_path, entry.name)
+            if _is_broken_symlink(entry):
+                logging.info(
+                    "Skipping broken remote symlink %s", entry.path
+                )
+                continue
             if entry.is_dir:
+                if _is_symlinked_directory(entry):
+                    logging.info(
+                        "Skipping symlinked remote directory %s",
+                        entry.path,
+                    )
+                    continue
                 if os.path.lexists(target) and not os.path.isdir(target):
                     raise RemoteTransferError(
                         translation_manager.translate(
@@ -541,6 +578,8 @@ class RemoteTransferManager:
                 )
             elif os.path.islink(path) and os.path.isdir(path):
                 logging.info("Skipping symlinked directory %s", path)
+            elif os.path.islink(path) and not os.path.exists(path):
+                logging.info("Skipping broken symlink %s", path)
             else:
                 self._plan_upload_file(
                     provider, path, target, files, overwrite, remote_url
@@ -553,13 +592,18 @@ class RemoteTransferManager:
         overwrite, remote_url,
     ):
         existing = self._remote_entry(provider, remote_path)
-        if existing is not None and not existing.is_dir:
-            raise RemoteTransferError(
-                translation_manager.translate(
-                    "RemoteTransfer",
-                    "A remote file already uses the name '{name}'.",
-                ).format(name=posixpath.basename(remote_path))
-            )
+        if existing is not None:
+            if existing.is_symlink and existing.is_dir:
+                raise self._remote_symlink_folder_error(
+                    posixpath.basename(remote_path)
+                )
+            if not existing.is_dir:
+                raise RemoteTransferError(
+                    translation_manager.translate(
+                        "RemoteTransfer",
+                        "A remote file already uses the name '{name}'.",
+                    ).format(name=posixpath.basename(remote_path))
+                )
         if existing is None:
             directories.append(remote_path)
             self._known_dirs.add((provider, remote_path))
@@ -575,6 +619,8 @@ class RemoteTransferManager:
                 )
             elif os.path.islink(source) and os.path.isdir(source):
                 logging.info("Skipping symlinked directory %s", source)
+            elif os.path.islink(source) and not os.path.exists(source):
+                logging.info("Skipping broken symlink %s", source)
             else:
                 self._plan_upload_file(
                     provider, source, target, files, overwrite, remote_url
@@ -693,20 +739,34 @@ class RemoteTransferManager:
                 )
 
             target = posixpath.join(destination_dir, name)
+            if _is_broken_symlink(entry):
+                logging.info(
+                    "Skipping broken remote symlink %s", parsed.path
+                )
+                continue
             if entry.is_dir:
+                if _is_symlinked_directory(entry):
+                    logging.info(
+                        "Skipping symlinked remote directory %s",
+                        parsed.path,
+                    )
+                    continue
                 if (
                     same_connection
                     and self._remote_path_within(target, parsed.path)
                 ):
                     raise self._remote_folder_into_itself_error()
                 existing = self._remote_entry(destination_provider, target)
-                if existing is not None and not existing.is_dir:
-                    raise RemoteTransferError(
-                        translation_manager.translate(
-                            "RemoteTransfer",
-                            "A remote file already uses the name '{name}'.",
-                        ).format(name=name)
-                    )
+                if existing is not None:
+                    if existing.is_symlink and existing.is_dir:
+                        raise self._remote_symlink_folder_error(name)
+                    if not existing.is_dir:
+                        raise RemoteTransferError(
+                            translation_manager.translate(
+                                "RemoteTransfer",
+                                "A remote file already uses the name '{name}'.",
+                            ).format(name=name)
+                        )
                 if existing is None:
                     directories.append(target)
                     self._known_dirs.add((destination_provider, target))
@@ -761,6 +821,15 @@ class RemoteTransferManager:
             )
         )
 
+    @staticmethod
+    def _remote_symlink_folder_error(name):
+        return RemoteTransferError(
+            translation_manager.translate(
+                "RemoteTransfer",
+                "A remote symbolic link already uses the name '{name}'.",
+            ).format(name=name)
+        )
+
     def _walk_remote_copy(
         self,
         source_provider,
@@ -784,15 +853,29 @@ class RemoteTransferManager:
                 logging.warning("Skipping unsafe remote name: %r", entry.name)
                 continue
             target = posixpath.join(destination_path, entry.name)
+            if _is_broken_symlink(entry):
+                logging.info(
+                    "Skipping broken remote symlink %s", entry.path
+                )
+                continue
             if entry.is_dir:
-                existing = self._remote_entry(destination_provider, target)
-                if existing is not None and not existing.is_dir:
-                    raise RemoteTransferError(
-                        translation_manager.translate(
-                            "RemoteTransfer",
-                            "A remote file already uses the name '{name}'.",
-                        ).format(name=entry.name)
+                if _is_symlinked_directory(entry):
+                    logging.info(
+                        "Skipping symlinked remote directory %s",
+                        entry.path,
                     )
+                    continue
+                existing = self._remote_entry(destination_provider, target)
+                if existing is not None:
+                    if existing.is_symlink and existing.is_dir:
+                        raise self._remote_symlink_folder_error(entry.name)
+                    if not existing.is_dir:
+                        raise RemoteTransferError(
+                            translation_manager.translate(
+                                "RemoteTransfer",
+                                "A remote file already uses the name '{name}'.",
+                            ).format(name=entry.name)
+                        )
                 if existing is None:
                     directories.append(target)
                     self._known_dirs.add((destination_provider, target))
@@ -927,7 +1010,20 @@ class RemoteTransferManager:
     def _ensure_remote_dir(self, provider, path):
         if path in ("", "/"):
             return
-        if self._remote_entry(provider, path) is not None:
+        existing = self._remote_entry(provider, path)
+        if existing is not None:
+            if existing.is_symlink:
+                # Never create files through a remote directory symlink.
+                raise self._remote_symlink_folder_error(
+                    posixpath.basename(path)
+                )
+            if not existing.is_dir:
+                raise RemoteTransferError(
+                    translation_manager.translate(
+                        "RemoteTransfer",
+                        "A remote file already uses the name '{name}'.",
+                    ).format(name=posixpath.basename(path))
+                )
             return
         provider.mkdir(path)
         self._known_dirs.add((provider, path))

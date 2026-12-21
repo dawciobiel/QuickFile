@@ -419,6 +419,13 @@ class RemoteDocumentManager(QObject):
                     "RemoteDocument", "The remote location is a folder: {path}"
                 ).format(path=parsed)
             )
+        if getattr(entry, "is_broken_symlink", False):
+            raise RemoteDocumentError(
+                translation_manager.translate(
+                    "RemoteDocument",
+                    "The remote symbolic link is broken: {path}",
+                ).format(path=parsed)
+            )
 
         provider = self._provider(parsed)
         temp_dir = tempfile.mkdtemp(

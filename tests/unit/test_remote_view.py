@@ -96,6 +96,94 @@ def test_model_shows_parent_entry_and_remote_columns(qapp):
     assert model.filePath(model.index(0, 0)) == "ftp://Work/"
 
 
+def test_model_marks_symlink_targets_and_broken_links(
+    qapp, qtbot, monkeypatch, view
+):
+    view.model.set_directory(
+        "ftp://Work/pub",
+        [
+            RemoteEntry("folder", "ftp://Work/pub/folder", True),
+            RemoteEntry(
+                "dir_link",
+                "ftp://Work/pub/dir_link",
+                True,
+                is_symlink=True,
+                link_target="folder",
+            ),
+            RemoteEntry(
+                "file_link",
+                "ftp://Work/pub/file_link",
+                False,
+                4,
+                is_symlink=True,
+                link_target="folder/file.txt",
+            ),
+            RemoteEntry(
+                "broken_link",
+                "ftp://Work/pub/broken_link",
+                False,
+                is_symlink=True,
+                link_target="missing",
+                is_broken_symlink=True,
+            ),
+        ],
+    )
+    rows = {
+        view.model.fileName(view.model.index(row, 0)): row
+        for row in range(view.model.rowCount())
+    }
+
+    def type_text(name):
+        return view.model.data(
+            view.model.index(rows[name], 2),
+            Qt.ItemDataRole.DisplayRole,
+        )
+
+    def tooltip(name):
+        return view.model.data(
+            view.model.index(rows[name], 0),
+            Qt.ItemDataRole.ToolTipRole,
+        )
+
+    assert type_text("folder") == translation_manager.translate(
+        "RemoteFileSystemModel", "Folder"
+    )
+    assert type_text("dir_link") == translation_manager.translate(
+        "RemoteFileSystemModel", "Link to Folder"
+    )
+    assert type_text("file_link") == translation_manager.translate(
+        "RemoteFileSystemModel", "Link to File"
+    )
+    assert type_text("broken_link") == translation_manager.translate(
+        "RemoteFileSystemModel", "Broken Link"
+    )
+    assert tooltip("dir_link") == translation_manager.translate(
+        "RemoteFileSystemModel", "Link target: {target}"
+    ).format(target="folder")
+    assert tooltip("broken_link") == translation_manager.translate(
+        "RemoteFileSystemModel", "Link target: {target}"
+    ).format(target="missing")
+
+    dir_link = view.model.index(rows["dir_link"], 0)
+    file_link = view.model.index(rows["file_link"], 0)
+    broken_link = view.model.index(rows["broken_link"], 0)
+    assert view.model.isDir(dir_link) is True
+    assert view.model.isDir(file_link) is False
+    assert view.model.isDir(broken_link) is False
+    assert view.model.data(
+        dir_link, Qt.ItemDataRole.DecorationRole
+    ).isNull() is False
+
+    opened = []
+    monkeypatch.setattr(view, "set_path", lambda path: opened.append(path))
+    view.on_item_double_clicked(dir_link)
+    assert opened == ["ftp://Work/pub/dir_link"]
+
+    with qtbot.waitSignal(view.file_open_requested, timeout=1000) as blocker:
+        view.on_item_double_clicked(file_link)
+    assert blocker.args == ["ftp://Work/pub/file_link"]
+
+
 def test_remote_column_widths_are_saved_and_restored(
     qapp, qtbot, view, remote_setup
 ):
