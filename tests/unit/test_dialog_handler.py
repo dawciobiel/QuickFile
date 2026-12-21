@@ -720,7 +720,7 @@ def test_viewing_a_remote_file_uses_the_document_manager(dialog_handler, mocker)
 
     dialog_handler.show_file_viewer_dialog()
 
-    manager.return_value.open.assert_called_once_with(
+    manager.return_value.open_with_progress.assert_called_once_with(
         "ftp://Work/pub/readme.txt", edit=False
     )
 
@@ -735,7 +735,7 @@ def test_editing_a_remote_file_uses_the_document_manager(dialog_handler, mocker)
 
     dialog_handler.show_file_editor_dialog()
 
-    manager.return_value.open.assert_called_once_with(
+    manager.return_value.open_with_progress.assert_called_once_with(
         "ftp://Work/pub/readme.txt", edit=True
     )
 
@@ -746,9 +746,32 @@ def test_remote_document_errors_are_reported_to_the_user(dialog_handler, mocker)
     manager = mocker.patch.object(
         dialog_handler, "_get_remote_document_manager"
     )
-    manager.return_value.open.side_effect = RemoteDocumentError("boom")
+    manager.return_value.open_with_progress.side_effect = RemoteDocumentError(
+        "boom"
+    )
     warning = mocker.patch("app.dialog_handler.QMessageBox.warning")
 
     dialog_handler.open_remote_file("ftp://Work/pub/readme.txt")
 
     warning.assert_called_once()
+
+
+def test_cancelled_remote_open_is_reported_without_an_error_dialog(
+    dialog_handler, mocker
+):
+    from app.remote.documents import RemoteDocumentCancelled
+
+    manager = mocker.patch.object(
+        dialog_handler, "_get_remote_document_manager"
+    )
+    manager.return_value.open_with_progress.side_effect = (
+        RemoteDocumentCancelled("Opening the remote file was cancelled.")
+    )
+    warning = mocker.patch("app.dialog_handler.QMessageBox.warning")
+
+    dialog_handler.open_remote_file("ftp://Work/pub/readme.txt")
+
+    warning.assert_not_called()
+    dialog_handler.main_window.statusBar.return_value.showMessage.assert_called_once_with(
+        "Opening the remote file was cancelled."
+    )

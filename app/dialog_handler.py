@@ -16,7 +16,11 @@ from app.plugin_ids import (
     SEARCH_PLUGIN_ID,
 )
 from app.plugin_system.api import Capability
-from app.remote.documents import RemoteDocumentError, RemoteDocumentManager
+from app.remote.documents import (
+    RemoteDocumentCancelled,
+    RemoteDocumentError,
+    RemoteDocumentManager,
+)
 from app.remote.paths import build_remote_path, is_remote_path, parse_remote_path
 from app.remote.session import RemoteSessionError
 from app.remote.vault import RemoteVaultError
@@ -129,7 +133,9 @@ class DialogHandler:
         )
         try:
             manager = self._get_remote_document_manager()
-            manager.open(remote_url, edit=edit)
+            manager.open_with_progress(remote_url, edit=edit)
+        except RemoteDocumentCancelled as error:
+            self._show_remote_document_status(str(error))
         except RemoteDocumentError as error:
             QMessageBox.warning(
                 self.main_window,

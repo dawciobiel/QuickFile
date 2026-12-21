@@ -196,6 +196,15 @@ Wejścia:
 Podgląd jest read-only. Edytor dostaje lokalną kopię i może ją zapisywać jak
 zwykły plik; menedżer wysyła zmiany z powrotem na serwer.
 
+Pobieranie do otwarcia działa w wątku roboczym `QThreadPool`, więc pętla
+zdarzeń Qt pozostaje responsywna. `open_with_progress()` pokazuje modalne okno
+`RemoteDownloadDialog` z nazwą pliku, paskiem postępu (znanym lub w trybie
+nieokreślonym) i przyciskiem `Cancel`. Zamknięcie okna lub `Cancel` ustawia
+żądanie anulowania i zostawia okno widoczne do chwili, gdy provider przerwie
+transfer na najbliższym punkcie kontrolnym; podgląd lub edytor otwierają się
+w wątku GUI dopiero po udanym pobraniu. Już pobrana kopia jest ponownie
+używana bez pokazywania okna.
+
 ### Kopia tymczasowa
 
 * Każdy adres zdalny ma własny katalog `quickfile-remote-*` w katalogu
@@ -240,6 +249,9 @@ modyfikacji, wykrywany jest tylko konflikt rozmiaru.
 ### Błędy i anulowanie
 
 * Anulowanie pytania o hasło nie tworzy kopii tymczasowej.
+* Anulowanie okna postępu zatrzymuje pobieranie na najbliższym punkcie
+  kontrolnym, usuwa katalog tymczasowy i nie otwiera podglądu ani edytora;
+  użytkownik widzi komunikat w pasku stanu zamiast okna błędu.
 * Błąd pobrania, brak wtyczki podglądu/edytora i błąd otwarcia okna usuwają
   właśnie utworzony katalog tymczasowy.
 * Błąd wysłania pokazuje komunikat i zostawia lokalną kopię; kolejny zapis
@@ -249,8 +261,6 @@ modyfikacji, wykrywany jest tylko konflikt rozmiaru.
 
 ### Ograniczenia
 
-* Pobieranie do otwarcia nie ma jeszcze okna postępu ani przycisku anulowania;
-  przy bardzo dużych plikach okno aplikacji czeka na zakończenie transferu.
 * `Save As...` w edytorze zapisuje lokalny plik pod nową ścieżką; zdalny
   oryginał nie jest wtedy aktualizowany.
 * Podgląd otwarty równocześnie z edytorem pokazuje treść z chwili otwarcia i
@@ -782,6 +792,13 @@ a mieszane zaznaczenie lokalno-zdalne jest odrzucane z komunikatem.
   i fallback po odrzuceniu.
 * `tests/unit/test_remote_panel_integration.py` — przełączanie panelu między
   widokiem lokalnym i zdalnym.
+* `tests/unit/test_remote_documents.py` — prywatna kopia tymczasowa, wspólne
+  otwarcie w podglądzie i edytorze, wysyłanie zapisu, wykrywanie konfliktów,
+  sprzątanie po zamknięciu oraz asynchroniczne pobieranie z postępem,
+  anulowaniem i błędem bez blokowania pętli zdarzeń.
+* `tests/unit/test_remote_download_dialog.py` — tytuł, komunikat, pasek
+  postępu znany/nieokreślony, przycisk `Cancel` i opóźnione zamknięcie okna
+  do zakończenia transferu.
 * `tests/unit/test_remote_connection_dialog.py` — profile, porty, pole klucza
   tylko dla SFTP, wybór pliku klucza, checkboxy `Use ~/.ssh/config` i
   `Use SSH agent` (widoczność tylko dla SFTP, ukrywanie hasła i klucza przy
