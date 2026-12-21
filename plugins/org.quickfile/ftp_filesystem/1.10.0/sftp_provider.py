@@ -330,23 +330,58 @@ class SftpFileSystem(RemoteFileSystem):
                 mode = int(getattr(attribute, "st_mode", 0) or 0)
             except (TypeError, ValueError):
                 mode = 0
+            is_symlink = stat.S_ISLNK(mode)
             is_dir = stat.S_ISDIR(mode)
+            is_broken_symlink = False
+            link_target = ""
+            metadata = attribute
+            if is_symlink:
+                full_path = _join(path, name)
+                try:
+                    link_target = str(sftp.readlink(full_path) or "")
+                except Exception as error:  # noqa: BLE001 - optional metadata
+                    logging.debug(
+                        "Could not read the SFTP symlink %s: %s",
+                        full_path,
+                        error,
+                    )
+                try:
+                    target = sftp.stat(full_path)
+                except Exception as error:  # noqa: BLE001 - broken or looped
+                    is_broken_symlink = True
+                    logging.debug(
+                        "Could not resolve the SFTP symlink %s: %s",
+                        full_path,
+                        error,
+                    )
+                else:
+                    metadata = target
+                    try:
+                        target_mode = int(getattr(target, "st_mode", 0) or 0)
+                    except (TypeError, ValueError):
+                        target_mode = 0
+                    is_dir = stat.S_ISDIR(target_mode)
+
             try:
-                size = 0 if is_dir else int(attribute.st_size or 0)
+                size = 0 if is_dir else int(
+                    getattr(metadata, "st_size", 0) or 0
+                )
             except (TypeError, ValueError):
                 size = 0
 
+            modified_value = getattr(metadata, "st_mtime", None)
             entries.append(
                 RemoteEntry(
                     name=name,
                     path=_join(path, name),
                     is_dir=is_dir,
                     size=size,
-                    modified=_format_mtime(getattr(attribute, "st_mtime", None)),
+                    modified=_format_mtime(modified_value),
                     permissions=_format_permissions(mode),
-                    modified_epoch=_mtime_epoch(
-                        getattr(attribute, "st_mtime", None)
-                    ),
+                    modified_epoch=_mtime_epoch(modified_value),
+                    is_symlink=is_symlink,
+                    link_target=link_target,
+                    is_broken_symlink=is_broken_symlink,
                 )
             )
         return entries

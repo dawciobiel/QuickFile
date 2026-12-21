@@ -171,7 +171,11 @@ class RemoteEntry:
     formatted for display (``YYYY-MM-DD HH:MM:SS``) or empty when unknown.
     ``modified_epoch`` is the same modification time as an epoch timestamp
     (``0`` when unknown), so timestamps can be preserved without re-parsing
-    the display string.
+    the display string. ``is_symlink`` tells the host not to follow symbolic
+    links recursively during transfers and deletion; ``link_target`` is the
+    raw target reported by the server (empty when the protocol does not
+    expose it). ``is_broken_symlink`` marks a link whose target could not be
+    resolved (or points outside the provider root).
     """
 
     __slots__ = (
@@ -182,6 +186,9 @@ class RemoteEntry:
         "modified",
         "modified_epoch",
         "permissions",
+        "is_symlink",
+        "link_target",
+        "is_broken_symlink",
     )
 
     def __init__(
@@ -193,6 +200,9 @@ class RemoteEntry:
         modified: str = "",
         permissions: str = "",
         modified_epoch: float = 0.0,
+        is_symlink: bool = False,
+        link_target: str = "",
+        is_broken_symlink: bool = False,
     ):
         self.name = name
         self.path = path
@@ -204,6 +214,9 @@ class RemoteEntry:
             self.modified_epoch = max(0.0, float(modified_epoch or 0.0))
         except (TypeError, ValueError):
             self.modified_epoch = 0.0
+        self.is_symlink = bool(is_symlink)
+        self.link_target = str(link_target or "")
+        self.is_broken_symlink = bool(is_broken_symlink)
 
     def to_dict(self) -> Dict[str, Any]:
         return {
@@ -214,12 +227,17 @@ class RemoteEntry:
             "modified": self.modified,
             "modified_epoch": self.modified_epoch,
             "permissions": self.permissions,
+            "is_symlink": self.is_symlink,
+            "link_target": self.link_target,
+            "is_broken_symlink": self.is_broken_symlink,
         }
 
     def __repr__(self) -> str:
         return (
             f"RemoteEntry(name={self.name!r}, path={self.path!r}, "
-            f"is_dir={self.is_dir!r}, size={self.size!r})"
+            f"is_dir={self.is_dir!r}, size={self.size!r}, "
+            f"is_symlink={self.is_symlink!r}, "
+            f"is_broken_symlink={self.is_broken_symlink!r})"
         )
 
 

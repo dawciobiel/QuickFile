@@ -92,7 +92,7 @@ class RemoteFileSystemModel(AbstractFileSystemModel):
                 remote_parent(parsed.path),
             )
             if parent != path:
-                items.append(("..", parent, True, 0, "", ""))
+                items.append(("..", parent, True, 0, "", "", False, "", False))
 
         for entry in sorted(entries, key=lambda item: (not item.is_dir, item.name.lower())):
             items.append(
@@ -103,6 +103,9 @@ class RemoteFileSystemModel(AbstractFileSystemModel):
                     entry.size,
                     entry.modified,
                     entry.permissions,
+                    entry.is_symlink,
+                    entry.link_target,
+                    entry.is_broken_symlink,
                 )
             )
         self._items = items
@@ -139,7 +142,22 @@ class RemoteFileSystemModel(AbstractFileSystemModel):
         if not index.isValid() or not (0 <= index.row() < len(self._items)):
             return None
 
-        name, path, is_dir, size, modified, _permissions = self._items[index.row()]
+        (
+            name,
+            path,
+            is_dir,
+            size,
+            modified,
+            _permissions,
+            is_symlink,
+            link_target,
+            is_broken_symlink,
+        ) = self._items[index.row()]
+
+        if role == Qt.ItemDataRole.ToolTipRole and is_symlink and link_target:
+            return translation_manager.translate(
+                "RemoteFileSystemModel", "Link target: {target}"
+            ).format(target=link_target)
 
         if role == Qt.ItemDataRole.CheckStateRole and index.column() == 0:
             if name == "..":
@@ -153,11 +171,18 @@ class RemoteFileSystemModel(AbstractFileSystemModel):
         if role == Qt.ItemDataRole.DecorationRole and index.column() == 0:
             style = QApplication.style()
             if style is not None:
-                pixmap = (
-                    QStyle.StandardPixmap.SP_DirIcon
-                    if is_dir
-                    else QStyle.StandardPixmap.SP_FileIcon
-                )
+                if is_symlink:
+                    pixmap = (
+                        QStyle.StandardPixmap.SP_DirLinkIcon
+                        if is_dir and not is_broken_symlink
+                        else QStyle.StandardPixmap.SP_FileLinkIcon
+                    )
+                else:
+                    pixmap = (
+                        QStyle.StandardPixmap.SP_DirIcon
+                        if is_dir
+                        else QStyle.StandardPixmap.SP_FileIcon
+                    )
                 return style.standardIcon(pixmap)
             return None
 
@@ -170,6 +195,18 @@ class RemoteFileSystemModel(AbstractFileSystemModel):
             if index.column() == 1:
                 return "" if is_dir else _format_size(size)
             if index.column() == 2:
+                if is_symlink:
+                    if is_broken_symlink:
+                        return translation_manager.translate(
+                            "RemoteFileSystemModel", "Broken Link"
+                        )
+                    if is_dir:
+                        return translation_manager.translate(
+                            "RemoteFileSystemModel", "Link to Folder"
+                        )
+                    return translation_manager.translate(
+                        "RemoteFileSystemModel", "Link to File"
+                    )
                 return (
                     translation_manager.translate("RemoteFileSystemModel", "Folder")
                     if is_dir

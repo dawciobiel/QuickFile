@@ -125,11 +125,17 @@ class _TestSftpServerInterface(paramiko.SFTPServerInterface):
         super().__init__(server)
         self.root = os.path.realpath(root)
 
-    def _path(self, path):
+    def _raw_path(self, path):
         normalized = posixpath.normpath("/" + str(path).lstrip("/"))
-        local = os.path.realpath(
+        local = os.path.abspath(
             os.path.join(self.root, normalized.lstrip("/"))
         )
+        if local != self.root and not local.startswith(self.root + os.sep):
+            raise OSError(errno.EACCES, "outside the test root")
+        return local
+
+    def _path(self, path):
+        local = os.path.realpath(self._raw_path(path))
         if local != self.root and not local.startswith(self.root + os.sep):
             raise OSError(errno.EACCES, "outside the test root")
         return local
@@ -157,7 +163,22 @@ class _TestSftpServerInterface(paramiko.SFTPServerInterface):
 
     def lstat(self, path):
         try:
-            return paramiko.SFTPAttributes.from_stat(os.lstat(self._path(path)))
+            return paramiko.SFTPAttributes.from_stat(
+                os.lstat(self._raw_path(path))
+            )
+        except OSError as error:
+            return paramiko.SFTPServer.convert_errno(error.errno)
+
+    def readlink(self, path):
+        try:
+            return os.readlink(self._raw_path(path))
+        except OSError as error:
+            return paramiko.SFTPServer.convert_errno(error.errno)
+
+    def symlink(self, target_path, path):
+        try:
+            os.symlink(target_path, self._raw_path(path))
+            return paramiko.SFTP_OK
         except OSError as error:
             return paramiko.SFTPServer.convert_errno(error.errno)
 
@@ -192,28 +213,28 @@ class _TestSftpServerInterface(paramiko.SFTPServerInterface):
             mode = 0o777
             if attr is not None and getattr(attr, "st_mode", None):
                 mode = attr.st_mode
-            os.mkdir(self._path(path), mode)
+            os.mkdir(self._raw_path(path), mode)
             return paramiko.SFTP_OK
         except OSError as error:
             return paramiko.SFTPServer.convert_errno(error.errno)
 
     def rmdir(self, path):
         try:
-            os.rmdir(self._path(path))
+            os.rmdir(self._raw_path(path))
             return paramiko.SFTP_OK
         except OSError as error:
             return paramiko.SFTPServer.convert_errno(error.errno)
 
     def remove(self, path):
         try:
-            os.unlink(self._path(path))
+            os.unlink(self._raw_path(path))
             return paramiko.SFTP_OK
         except OSError as error:
             return paramiko.SFTPServer.convert_errno(error.errno)
 
     def rename(self, oldpath, newpath):
         try:
-            os.rename(self._path(oldpath), self._path(newpath))
+            os.rename(self._raw_path(oldpath), self._raw_path(newpath))
             return paramiko.SFTP_OK
         except OSError as error:
             return paramiko.SFTPServer.convert_errno(error.errno)
@@ -1426,3 +1447,140 @@ def test_listing_exposes_the_modification_time_as_an_epoch(
         filesystem.close()
 
     assert abs(entries["hello.txt"].modified_epoch - fixed) < 1
+
+
+def test_listing_reports_symlink_targets_and_types(
+    provider_module, sftp_server
+):
+    root = sftp_server["root"]
+    (root.parent / "outside.txt").write_text("outside", encoding="utf-8")
+    os.symlink("hello.txt", root / "file_link")
+    os.symlink("subdir", root / "dir_link")
+    os.symlink(str(root / "hello.txt"), root / "absolute_link")
+    os.symlink("missing.txt", root / "broken_link")
+    os.symlink("../outside.txt", root / "escape_link")
+    os.symlink("loop_link", root / "loop_link")
+
+    filesystem = _trusted(provider_module, _profile(sftp_server), "pass")
+    try:
+        entries = {entry.name: entry for entry in filesystem.listdir("/")}
+    finally:
+        filesystem.close()
+
+    assert entries["hello.txt"].is_symlink is False
+    assert entries["hello.txt"].is_broken_symlink is False
+
+    file_link = entries["file_link"]
+    assert file_link.is_symlink is True
+    assert file_link.is_dir is False
+    assert file_link.is_broken_symlink is False
+    assert file_link.link_target == "hello.txt"
+    assert file_link.size == 5
+
+    dir_link = entries["dir_link"]
+    assert dir_link.is_symlink is True
+    assert dir_link.is_dir is True
+    assert dir_link.is_broken_symlink is False
+    assert dir_link.link_target == "subdir"
+    assert dir_link.size == 0
+
+    absolute_link = entries["absolute_link"]
+    assert absolute_link.is_symlink is True
+    assert absolute_link.is_dir is False
+    assert absolute_link.is_broken_symlink is False
+    assert absolute_link.link_target == str(root / "hello.txt")
+    assert absolute_link.size == 5
+
+    broken = entries["broken_link"]
+    assert broken.is_symlink is True
+    assert broken.is_dir is False
+    assert broken.is_broken_symlink is True
+    assert broken.link_target == "missing.txt"
+
+    escape = entries["escape_link"]
+    assert escape.is_symlink is True
+    assert escape.is_dir is False
+    assert escape.is_broken_symlink is True
+    assert escape.link_target == "../outside.txt"
+
+    loop = entries["loop_link"]
+    assert loop.is_symlink is True
+    assert loop.is_broken_symlink is True
+
+
+def test_opening_and_removing_symlinks_does_not_touch_the_target(
+    provider_module, sftp_server, tmp_path
+):
+    root = sftp_server["root"]
+    os.symlink("hello.txt", root / "file_link")
+    os.symlink("subdir", root / "dir_link")
+    target = tmp_path / "opened.txt"
+
+    filesystem = _trusted(provider_module, _profile(sftp_server), "pass")
+    try:
+        written = filesystem.download_file("/file_link", str(target))
+        filesystem.remove("/file_link")
+        filesystem.remove("/dir_link")
+        names = {entry.name for entry in filesystem.listdir("/")}
+    finally:
+        filesystem.close()
+
+    assert written == 5
+    assert target.read_text(encoding="utf-8") == "hello"
+    assert (root / "hello.txt").read_text(encoding="utf-8") == "hello"
+    assert (root / "subdir" / "nested.txt").read_text(
+        encoding="utf-8"
+    ) == "nested"
+    assert "file_link" not in names
+    assert "dir_link" not in names
+    assert "hello.txt" in names
+    assert "subdir" in names
+
+
+def test_listing_falls_back_when_readlink_is_not_supported(provider_module):
+    link_attr = paramiko.SFTPAttributes()
+    link_attr.filename = "link"
+    link_attr.st_mode = stat.S_IFLNK | 0o777
+    link_attr.st_size = 7
+    link_attr.st_mtime = 1_700_000_000.0
+
+    target_attr = paramiko.SFTPAttributes()
+    target_attr.st_mode = stat.S_IFREG | 0o644
+    target_attr.st_size = 5
+    target_attr.st_mtime = 1_700_000_000.0
+
+    class FakeSftp:
+        def listdir_attr(self, path):
+            return [link_attr]
+
+        def readlink(self, path):
+            raise OSError("readlink unsupported")
+
+        def stat(self, path):
+            return target_attr
+
+    filesystem = provider_module.SftpFileSystem(
+        {
+            "name": "Test",
+            "protocol": "sftp",
+            "host": "example.com",
+            "port": 22,
+            "username": "user",
+            "start_path": "/",
+        },
+        "pass",
+    )
+    filesystem._ensure_connected = lambda: FakeSftp()
+    try:
+        entries = filesystem.listdir("/")
+    finally:
+        filesystem.close()
+
+    assert len(entries) == 1
+    entry = entries[0]
+    assert entry.name == "link"
+    assert entry.is_symlink is True
+    assert entry.link_target == ""
+    assert entry.is_broken_symlink is False
+    assert entry.is_dir is False
+    assert entry.size == 5

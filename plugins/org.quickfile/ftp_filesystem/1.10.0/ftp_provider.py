@@ -136,8 +136,16 @@ def parse_list_line(line):
     if kind not in ("d", "l", "-"):
         return None
 
-    # A symlink is listed as "name -> target"; show the link name only.
-    name = name.split(" -> ", 1)[0].strip()
+    is_symlink = kind == "l"
+    link_target = ""
+    if is_symlink:
+        # Symlinks are listed as "name -> target"; keep both values.
+        if " -> " in name:
+            name, link_target = name.split(" -> ", 1)
+        name = name.strip()
+        link_target = link_target.strip()
+    else:
+        name = name.strip()
     if not name or name in (".", ".."):
         return None
     if "/" in name or "\\" in name:
@@ -160,6 +168,8 @@ def parse_list_line(line):
         modified=modified,
         permissions=permissions,
         modified_epoch=modified_epoch,
+        is_symlink=is_symlink,
+        link_target=link_target,
     )
 
 
@@ -439,6 +449,13 @@ class FtpFileSystem(RemoteFileSystem):
                 # A name with a separator cannot be represented in the panel.
                 continue
 
+            is_symlink = entry_type.startswith("OS.unix=slink") or entry_type in (
+                "OS.unix=symlink",
+                "link",
+            )
+            link_target = ""
+            if is_symlink and ":" in entry_type:
+                link_target = entry_type.split(":", 1)[1]
             is_dir = entry_type == "dir"
             try:
                 size = 0 if is_dir else int(facts.get("size", 0))
@@ -457,6 +474,8 @@ class FtpFileSystem(RemoteFileSystem):
                     modified=modified,
                     permissions=facts.get("perm", ""),
                     modified_epoch=modified_epoch,
+                    is_symlink=is_symlink,
+                    link_target=link_target,
                 )
             )
         return entries

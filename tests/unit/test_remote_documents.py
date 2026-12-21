@@ -87,6 +87,10 @@ class FakeFileSystem(RemoteFileSystem):
                 entry.size,
                 entry.modified,
                 entry.permissions,
+                entry.modified_epoch,
+                entry.is_symlink,
+                entry.link_target,
+                entry.is_broken_symlink,
             )
             for entry_path, entry in sorted(self.entries.items())
             if (posixpath.split(entry_path)[0] or "/") == normalized
@@ -616,3 +620,46 @@ def test_open_with_progress_reuses_an_already_downloaded_copy(
 
     editor.windows[local_path].emit_closed()
     viewer.windows[local_path].emit_closed()
+
+
+def test_opening_a_broken_remote_symlink_reports_it_without_a_copy(
+    document_setup, tmp_path
+):
+    documents, provider, viewer, _editor, _sessions, _profile = document_setup
+    provider.entries[REMOTE_PATH] = RemoteEntry(
+        "readme.txt",
+        REMOTE_PATH,
+        False,
+        is_symlink=True,
+        link_target="missing.txt",
+        is_broken_symlink=True,
+    )
+
+    with pytest.raises(RemoteDocumentError, match="broken"):
+        documents.open_with_progress(REMOTE_URL)
+
+    assert viewer.paths == []
+    assert documents.has_document(REMOTE_URL) is False
+    assert list(tmp_path.iterdir()) == []
+
+
+def test_opening_a_symlink_to_a_file_downloads_its_target(
+    document_setup
+):
+    documents, provider, viewer, _editor, _sessions, _profile = document_setup
+    provider.add_file(REMOTE_PATH, b"hello")
+    entry = provider.entries[REMOTE_PATH]
+    provider.entries[REMOTE_PATH] = RemoteEntry(
+        entry.name,
+        entry.path,
+        False,
+        entry.size,
+        entry.modified,
+        is_symlink=True,
+        link_target="target.txt",
+    )
+
+    local_path = documents.open(REMOTE_URL)
+
+    assert Path(local_path).read_bytes() == b"hello"
+    assert viewer.paths == [local_path]

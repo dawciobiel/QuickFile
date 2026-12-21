@@ -22,6 +22,7 @@ from pyftpdlib.servers import FTPServer
 
 from app.plugin_system.api import (
     RemoteAuthenticationError,
+    RemoteEntry,
     RemoteOperationCancelled,
 )
 from app.remote.operations import RemoteOperationError, RemoteOperationManager
@@ -310,3 +311,67 @@ def test_authentication_failure_evicts_the_session():
 
     assert sessions.closed == [("ftp", "test")]
     assert provider.closed is True
+
+
+class _SymlinkDeleteProvider:
+    def __init__(self):
+        self.listings = []
+        self.removed = []
+        self.entries = {
+            "/": [
+                RemoteEntry(
+                    "linked_dir",
+                    "/linked_dir",
+                    True,
+                    is_symlink=True,
+                    link_target="target",
+                ),
+                RemoteEntry("tree", "/tree", True),
+            ],
+            "/tree": [
+                RemoteEntry(
+                    "nested_link",
+                    "/tree/nested_link",
+                    True,
+                    is_symlink=True,
+                    link_target="../target",
+                ),
+                RemoteEntry("plain.txt", "/tree/plain.txt", False, 4),
+            ],
+            "/target": [
+                RemoteEntry("keep.txt", "/target/keep.txt", False, 4),
+            ],
+        }
+
+    def listdir(self, path):
+        self.listings.append(path)
+        return list(self.entries[path])
+
+    def remove(self, path, is_dir=False):
+        self.removed.append((path, is_dir))
+
+    def close(self):
+        pass
+
+
+def test_delete_removes_symlinks_as_leaves_without_walking_their_targets():
+    provider = _SymlinkDeleteProvider()
+    manager = RemoteOperationManager(_SessionManager(provider))
+
+    result = manager.execute(
+        _Task(
+            ["ftp://Test/linked_dir", "ftp://Test/tree"],
+            None,
+            {"action": "delete"},
+        )
+    )
+
+    assert result == {"action": "delete", "entries": 4}
+    assert provider.removed == [
+        ("/linked_dir", False),
+        ("/tree/nested_link", False),
+        ("/tree/plain.txt", False),
+        ("/tree", True),
+    ]
+    assert "/target" not in provider.listings
+    assert "/tree/nested_link" not in provider.listings
