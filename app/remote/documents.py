@@ -25,19 +25,31 @@ import os
 import posixpath
 import shutil
 import tempfile
+import threading
+import time
 import uuid
 from dataclasses import dataclass, field
 
-from PyQt6.QtCore import QFileSystemWatcher, QObject, QTimer
+from PyQt6.QtCore import (
+    QFileSystemWatcher,
+    QObject,
+    QRunnable,
+    QThreadPool,
+    QTimer,
+    pyqtSignal,
+    pyqtSlot,
+)
 from PyQt6.QtWidgets import QApplication, QMessageBox, QWidget
 
 from app.plugin_system.api import (
     RemoteAuthenticationError,
     RemoteFileSystemError,
+    RemoteTransferCancelled,
 )
 from app.remote.paths import RemotePath, parse_remote_path
 from app.remote.session import RemoteSessionError
 from app.translation_manager import translation_manager
+from ui.remote_download_dialog import RemoteDownloadDialog
 from utils.win_paths import display_path
 
 #: Editors may write a file in several steps; wait before uploading.
@@ -76,6 +88,18 @@ _RESERVED_WINDOWS_NAMES = frozenset(
 
 class RemoteDocumentError(RuntimeError):
     """A remote file cannot be downloaded, opened or uploaded."""
+
+
+class RemoteDocumentCancelled(RemoteDocumentError):
+    """The user cancelled opening the remote file."""
+
+
+def _cancellation_error() -> RemoteDocumentCancelled:
+    return RemoteDocumentCancelled(
+        translation_manager.translate(
+            "RemoteDocument", "Opening the remote file was cancelled."
+        )
+    )
 
 
 @dataclass
@@ -120,12 +144,103 @@ def _safe_local_name(name: str) -> str:
     return cleaned
 
 
-def _file_hash(path: str) -> str:
+def _file_hash(path: str, checkpoint=None) -> str:
     digest = hashlib.sha256()
     with open(path, "rb") as handle:
         for chunk in iter(lambda: handle.read(1024 * 1024), b""):
+            if checkpoint is not None:
+                checkpoint()
             digest.update(chunk)
     return digest.hexdigest()
+
+
+class _DownloadSignals(QObject):
+    progress = pyqtSignal(int, int)
+    completed = pyqtSignal(object, object)
+
+
+class _DownloadJob(QRunnable):
+    """Downloads one file off the GUI thread and reports its progress."""
+
+    def __init__(self, download, signals, cancel_event):
+        super().__init__()
+        self._download = download
+        self._signals = signals
+        self._cancel_event = cancel_event
+        self._last_percent = -1
+        self._last_emit = None
+
+    def run(self):
+        def progress(received, total):
+            if total and total > 0:
+                percent = int(received * 100 / total)
+                if percent == self._last_percent:
+                    return
+                self._last_percent = percent
+            else:
+                now = time.monotonic()
+                if (
+                    self._last_emit is not None
+                    and now - self._last_emit < 0.1
+                ):
+                    return
+                self._last_emit = now
+            self._safe_emit(self._signals.progress, received, total)
+
+        def checkpoint():
+            if self._cancel_event.is_set():
+                raise RemoteTransferCancelled()
+
+        try:
+            document = self._download(progress, checkpoint)
+        except Exception as error:  # noqa: BLE001 - delivered to the GUI
+            self._safe_emit(self._signals.completed, None, error)
+            return
+
+        if self._cancel_event.is_set():
+            shutil.rmtree(document.temp_dir, ignore_errors=True)
+            self._safe_emit(
+                self._signals.completed, None, _cancellation_error()
+            )
+            return
+        self._safe_emit(self._signals.completed, document, None)
+
+    @staticmethod
+    def _safe_emit(signal, *args):
+        try:
+            signal.emit(*args)
+        except RuntimeError:
+            pass
+
+
+class _DownloadState(QObject):
+    """Receives worker results on the GUI thread and drives the dialog."""
+
+    def __init__(self, parent, dialog, cancel_event):
+        super().__init__(parent)
+        self._dialog = dialog
+        self._cancel_event = cancel_event
+        self.document = None
+        self.error = None
+
+    @pyqtSlot(int, int)
+    def on_progress(self, received, total):
+        self._dialog.set_progress(received, total)
+
+    @pyqtSlot()
+    def request_cancel(self):
+        self._cancel_event.set()
+
+    @pyqtSlot(object, object)
+    def on_completed(self, document, error):
+        if error is None and self._cancel_event.is_set():
+            if document is not None:
+                shutil.rmtree(document.temp_dir, ignore_errors=True)
+            document = None
+            error = _cancellation_error()
+        self.document = document
+        self.error = error
+        self._dialog.finish(error is None)
 
 
 class RemoteDocumentManager(QObject):
@@ -160,8 +275,8 @@ class RemoteDocumentManager(QObject):
 
     # -- public API -----------------------------------------------------
 
-    def open(self, remote_url: str, edit: bool = False) -> str:
-        """Opens ``remote_url`` and returns the local path used by the plugin."""
+    @staticmethod
+    def _parse_file_url(remote_url: str) -> RemotePath:
         parsed = parse_remote_path(remote_url)
         if parsed is None:
             raise RemoteDocumentError(
@@ -177,8 +292,9 @@ class RemoteDocumentManager(QObject):
                     "The remote location must point to a file.",
                 )
             )
+        return parsed
 
-        self._ensure_session(parsed)
+    def _get_or_download(self, parsed: RemotePath) -> _RemoteDocument:
         key = str(parsed)
         document = self._documents.get(key)
         if document is None or not os.path.isfile(document.local_path):
@@ -186,11 +302,35 @@ class RemoteDocumentManager(QObject):
                 self._discard(document)
             document = self._download(parsed)
             self._documents[key] = document
+        return document
 
+    def _open_document(self, document: _RemoteDocument, edit: bool):
         if edit:
             self._open_editor(document)
         else:
             self._open_viewer(document)
+
+    def open(self, remote_url: str, edit: bool = False) -> str:
+        """Opens ``remote_url`` and returns the local path used by the plugin."""
+        parsed = self._parse_file_url(remote_url)
+        self._ensure_session(parsed)
+        document = self._get_or_download(parsed)
+        self._open_document(document, edit)
+        return document.local_path
+
+    def open_with_progress(self, remote_url: str, edit: bool = False) -> str:
+        """Opens ``remote_url`` while showing a cancellable download dialog."""
+        parsed = self._parse_file_url(remote_url)
+        self._ensure_session(parsed)
+        key = str(parsed)
+        document = self._documents.get(key)
+        if document is not None and not os.path.isfile(document.local_path):
+            self._discard(document)
+            document = None
+        if document is None:
+            document = self._download_with_progress(parsed)
+            self._documents[key] = document
+        self._open_document(document, edit)
         return document.local_path
 
     def flush_pending_uploads(self) -> None:
@@ -233,13 +373,39 @@ class RemoteDocumentManager(QObject):
         except Exception as error:  # noqa: BLE001 - report host prompt failures
             raise RemoteDocumentError(str(error)) from error
         if not ready:
-            raise RemoteDocumentError(
-                translation_manager.translate(
-                    "RemoteDocument", "Opening the remote file was cancelled."
-                )
-            )
+            raise _cancellation_error()
 
-    def _download(self, parsed: RemotePath) -> _RemoteDocument:
+    def _download_with_progress(self, parsed: RemotePath) -> _RemoteDocument:
+        cancel_event = threading.Event()
+        signals = _DownloadSignals()
+        dialog = RemoteDownloadDialog(
+            self._parent, posixpath.basename(parsed.path)
+        )
+        state = _DownloadState(self, dialog, cancel_event)
+        signals.progress.connect(state.on_progress)
+        signals.completed.connect(state.on_completed)
+        dialog.cancel_requested.connect(state.request_cancel)
+
+        job = _DownloadJob(
+            lambda progress, checkpoint: self._download(
+                parsed, progress=progress, checkpoint=checkpoint
+            ),
+            signals,
+            cancel_event,
+        )
+        QThreadPool.globalInstance().start(job)
+        dialog.exec()
+
+        if state.error is not None:
+            raise state.error
+        if state.document is None:
+            cancel_event.set()
+            raise _cancellation_error()
+        return state.document
+
+    def _download(
+        self, parsed: RemotePath, progress=None, checkpoint=None
+    ) -> _RemoteDocument:
         entry = self._entry_for(parsed)
         if entry is None:
             raise RemoteDocumentError(
@@ -265,8 +431,29 @@ class RemoteDocumentManager(QObject):
 
         name = _safe_local_name(posixpath.basename(parsed.path))
         local_path = os.path.join(temp_dir, name)
+        received = 0
+
+        def report_chunk(amount):
+            nonlocal received
+            try:
+                received += max(0, int(amount or 0))
+            except (TypeError, ValueError):
+                return
+            if progress is not None:
+                progress(received, entry.size)
+
         try:
-            provider.download_file(parsed.path, local_path)
+            provider.download_file(
+                parsed.path,
+                local_path,
+                progress=report_chunk if progress is not None else None,
+                checkpoint=checkpoint,
+            )
+            if checkpoint is not None:
+                checkpoint()
+        except RemoteTransferCancelled as error:
+            shutil.rmtree(temp_dir, ignore_errors=True)
+            raise _cancellation_error() from error
         except RemoteAuthenticationError as error:
             self._session_manager.close(parsed.scheme, parsed.profile)
             shutil.rmtree(temp_dir, ignore_errors=True)
@@ -286,7 +473,10 @@ class RemoteDocumentManager(QObject):
             ) from error
 
         try:
-            uploaded_hash = _file_hash(local_path)
+            uploaded_hash = _file_hash(local_path, checkpoint=checkpoint)
+        except RemoteTransferCancelled as error:
+            shutil.rmtree(temp_dir, ignore_errors=True)
+            raise _cancellation_error() from error
         except OSError:
             shutil.rmtree(temp_dir, ignore_errors=True)
             raise

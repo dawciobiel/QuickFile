@@ -9,20 +9,27 @@ Specification: ``docs/architecture/plugins/ftp-filesystem.md``.
 
 import os
 import posixpath
+import threading
+import time
 from pathlib import Path
 
 import pytest
-from PyQt6.QtCore import pyqtSignal
-from PyQt6.QtWidgets import QMessageBox, QWidget
+from PyQt6.QtCore import QTimer, pyqtSignal
+from PyQt6.QtWidgets import QApplication, QLabel, QMessageBox, QWidget
 
 from app.plugin_system.api import (
     RemoteEntry,
     RemoteFileSystem,
     RemoteFileSystemError,
 )
-from app.remote.documents import RemoteDocumentError, RemoteDocumentManager
+from app.remote.documents import (
+    RemoteDocumentCancelled,
+    RemoteDocumentError,
+    RemoteDocumentManager,
+)
 from app.remote.profiles import RemoteProfile, RemoteProfileStore
 from app.remote.session import RemoteSessionManager
+from ui.remote_download_dialog import RemoteDownloadDialog
 
 REMOTE_URL = "ftp://Work/pub/readme.txt"
 REMOTE_PATH = "/pub/readme.txt"
@@ -213,6 +220,14 @@ def document_setup(qapp, tmp_path):
 
 def _add_readme(provider, content=b"hello"):
     provider.add_file(REMOTE_PATH, content)
+
+
+def _warm_up_text_rendering():
+    """Initializes Qt's font database before timing the event loop."""
+    warmup = QLabel("warmup")
+    warmup.show()
+    QApplication.processEvents()
+    warmup.close()
 
 
 def test_open_viewer_uses_a_private_local_copy(
@@ -441,3 +456,163 @@ def test_close_all_removes_temporary_copies(document_setup):
 
     assert not Path(local_path).exists()
     assert documents.has_document(REMOTE_URL) is False
+
+
+def test_open_with_progress_downloads_off_the_gui_thread(
+    document_setup, monkeypatch
+):
+    documents, provider, viewer, _editor, _sessions, _profile = document_setup
+    data = b"x" * (12 * 512)
+    provider.add_file(REMOTE_PATH, data)
+
+    def slow_download(remote_path, local_path, progress=None, checkpoint=None):
+        with open(local_path, "wb") as handle:
+            for offset in range(0, len(data), 512):
+                if checkpoint is not None:
+                    checkpoint()
+                chunk = data[offset : offset + 512]
+                handle.write(chunk)
+                if progress is not None:
+                    progress(len(chunk))
+                time.sleep(0.01)
+        return len(data)
+
+    monkeypatch.setattr(provider, "download_file", slow_download)
+
+    # The first text widget initializes the font database in Qt, which can
+    # block the event loop before the timer starts producing ticks.
+    _warm_up_text_rendering()
+
+    ticks = []
+    heartbeat = QTimer()
+    heartbeat.setInterval(10)
+    heartbeat.timeout.connect(lambda: ticks.append(1))
+    heartbeat.start()
+
+    seen_progress = []
+
+    def inspect_dialog():
+        for widget in QApplication.topLevelWidgets():
+            if (
+                isinstance(widget, RemoteDownloadDialog)
+                and widget.isVisible()
+            ):
+                seen_progress.append(
+                    (widget.progress_bar.maximum(), widget.progress_bar.value())
+                )
+
+    poll = QTimer()
+    poll.setInterval(5)
+    poll.timeout.connect(inspect_dialog)
+    poll.start()
+    try:
+        local_path = documents.open_with_progress(REMOTE_URL)
+    finally:
+        heartbeat.stop()
+        poll.stop()
+
+    assert Path(local_path).read_bytes() == data
+    assert viewer.paths == [local_path]
+    assert len(ticks) >= 3
+    assert any(maximum == 100 for maximum, _value in seen_progress)
+    assert any(
+        maximum == 100 and value > 0 for maximum, value in seen_progress
+    )
+
+
+def test_open_with_progress_can_be_cancelled(
+    document_setup, monkeypatch, tmp_path
+):
+    documents, provider, viewer, _editor, _sessions, _profile = document_setup
+    provider.add_file(REMOTE_PATH, b"y" * (200 * 1024))
+    started = threading.Event()
+
+    def slow_download(remote_path, local_path, progress=None, checkpoint=None):
+        started.set()
+        with open(local_path, "wb") as handle:
+            for _index in range(200):
+                if checkpoint is not None:
+                    checkpoint()
+                handle.write(b"y" * 1024)
+                if progress is not None:
+                    progress(1024)
+                time.sleep(0.01)
+        return 200 * 1024
+
+    monkeypatch.setattr(provider, "download_file", slow_download)
+
+    _warm_up_text_rendering()
+
+    ticks = []
+    heartbeat = QTimer()
+    heartbeat.setInterval(10)
+    heartbeat.timeout.connect(lambda: ticks.append(1))
+    heartbeat.start()
+
+    clicked = []
+
+    def cancel_dialog():
+        for widget in QApplication.topLevelWidgets():
+            if (
+                isinstance(widget, RemoteDownloadDialog)
+                and widget.isVisible()
+                and widget.cancel_button.isEnabled()
+            ):
+                widget.cancel_button.click()
+                clicked.append(True)
+
+    poll = QTimer()
+    poll.setInterval(10)
+
+    def poll_dialog():
+        if started.is_set() and len(ticks) >= 3:
+            cancel_dialog()
+
+    poll.timeout.connect(poll_dialog)
+    poll.start()
+    try:
+        with pytest.raises(RemoteDocumentCancelled):
+            documents.open_with_progress(REMOTE_URL)
+    finally:
+        heartbeat.stop()
+        poll.stop()
+
+    assert clicked == [True]
+    assert viewer.paths == []
+    assert documents.has_document(REMOTE_URL) is False
+    assert list(tmp_path.iterdir()) == []
+    assert len(ticks) >= 3
+
+
+def test_open_with_progress_reports_download_failure(
+    document_setup, tmp_path
+):
+    documents, provider, viewer, _editor, _sessions, _profile = document_setup
+    _add_readme(provider)
+    provider.fail_download = True
+
+    with pytest.raises(RemoteDocumentError) as error:
+        documents.open_with_progress(REMOTE_URL)
+
+    assert not isinstance(error.value, RemoteDocumentCancelled)
+    assert viewer.paths == []
+    assert documents.has_document(REMOTE_URL) is False
+    assert list(tmp_path.iterdir()) == []
+
+
+def test_open_with_progress_reuses_an_already_downloaded_copy(
+    document_setup
+):
+    documents, provider, viewer, editor, _sessions, _profile = document_setup
+    _add_readme(provider)
+
+    local_path = documents.open(REMOTE_URL)
+    same_path = documents.open_with_progress(REMOTE_URL, edit=True)
+
+    assert same_path == local_path
+    assert len(provider.downloads) == 1
+    assert viewer.paths == [local_path]
+    assert editor.paths == [local_path]
+
+    editor.windows[local_path].emit_closed()
+    viewer.windows[local_path].emit_closed()

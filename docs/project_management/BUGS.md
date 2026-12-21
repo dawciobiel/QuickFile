@@ -25,6 +25,19 @@ None.
 
 ## Recent fixes
 
+### Remote file opening (2026-12-21)
+
+- **Large remote files blocked the window while downloading**: opening a file
+  in the remote viewer or editor downloaded it synchronously on the GUI thread
+  without a progress dialog or a way to cancel. `RemoteDocumentManager` now
+  downloads in a `QThreadPool` worker behind `RemoteDownloadDialog`, which
+  shows determinate progress (or an indeterminate bar when the size is
+  unknown) and a `Cancel` button. Cancelling stops the provider at its next
+  checkpoint, removes the temporary copy and leaves the viewer/editor closed;
+  the preview or editor opens on the GUI thread only after the download
+  succeeds. Covered by `tests/unit/test_remote_documents.py` and
+  `tests/unit/test_remote_download_dialog.py`.
+
 ### UI responsiveness (2026-12-20)
 
 - **The old "UI freezes during long operations" report is stale**: verified on
