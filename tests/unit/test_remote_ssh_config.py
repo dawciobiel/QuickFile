@@ -14,6 +14,8 @@ import pytest
 from app.remote.ssh_config import (
     ResolvedSshConnection,
     SshConfigError,
+    SshProxyJump,
+    expand_proxy_tokens,
     profile_identity_file,
     resolve_ssh_connection,
     user_ssh_config_path,
@@ -107,13 +109,216 @@ Host *.example.com
     assert resolved.username == "wildcard"
 
 
-def test_proxy_options_are_rejected_instead_of_being_ignored(tmp_path):
+def test_proxy_jump_resolves_the_jump_host_with_its_own_config(tmp_path):
     path = _config(
         tmp_path,
         """
 Host production
     HostName prod.example.com
+    User deploy
+    Port 2222
     ProxyJump bastion
+Host bastion
+    HostName jump.example.com
+    User jumper
+    Port 2200
+    IdentityFile ~/.ssh/id_jump
+""",
+    )
+
+    resolved = resolve_ssh_connection("production", 22, "", config_path=path)
+
+    assert resolved.proxy_command == ""
+    assert resolved.proxy_jumps == (
+        SshProxyJump(
+            host="bastion",
+            hostname="jump.example.com",
+            port=2200,
+            username="jumper",
+            identity_files=(os.path.expanduser("~/.ssh/id_jump"),),
+        ),
+    )
+
+
+def test_proxy_jump_parses_multiple_hosts_and_explicit_user_and_port(
+    tmp_path,
+):
+    path = _config(
+        tmp_path,
+        """
+Host production
+    HostName prod.example.com
+    ProxyJump ops@bastion:2222,second
+Host bastion
+    HostName jump.example.com
+    User config-user
+    Port 2200
+Host second
+    HostName second.example.com
+    User second-user
+""",
+    )
+
+    resolved = resolve_ssh_connection("production", 22, "", config_path=path)
+
+    assert [
+        (jump.host, jump.hostname, jump.port, jump.username)
+        for jump in resolved.proxy_jumps
+    ] == [
+        ("bastion", "jump.example.com", 2222, "ops"),
+        ("second", "second.example.com", 22, "second-user"),
+    ]
+
+
+def test_proxy_jump_expands_tokens_and_accepts_bracketed_ipv6(tmp_path):
+    path = _config(
+        tmp_path,
+        """
+Host production
+    HostName prod.example.com
+    User deploy
+    Port 2222
+    ProxyJump ops@[2001:db8::1]:2200,%r@jump-%p
+Host jump-2222
+    HostName jump.example.com
+""",
+    )
+
+    resolved = resolve_ssh_connection("production", 22, "", config_path=path)
+
+    assert [
+        (jump.host, jump.hostname, jump.port, jump.username)
+        for jump in resolved.proxy_jumps
+    ] == [
+        ("2001:db8::1", "2001:db8::1", 2200, "ops"),
+        ("jump-2222", "jump.example.com", 22, "deploy"),
+    ]
+
+
+def test_proxy_jump_accepts_an_ssh_uri_and_ignores_nested_proxy_options(
+    tmp_path,
+):
+    path = _config(
+        tmp_path,
+        """
+Host production
+    HostName prod.example.com
+    ProxyJump ssh://ops@bastion:2201
+Host bastion
+    HostName jump.example.com
+    ProxyJump other-bastion
+Host other-bastion
+    HostName other.example.com
+""",
+    )
+
+    resolved = resolve_ssh_connection("production", 22, "", config_path=path)
+
+    assert len(resolved.proxy_jumps) == 1
+    jump = resolved.proxy_jumps[0]
+    assert jump.host == "bastion"
+    assert jump.hostname == "jump.example.com"
+    assert jump.port == 2201
+    assert jump.username == "ops"
+
+
+def test_proxy_jump_none_disables_the_proxy(tmp_path):
+    path = _config(
+        tmp_path,
+        """
+Host production
+    HostName prod.example.com
+    ProxyJump none
+""",
+    )
+
+    resolved = resolve_ssh_connection("production", 22, "", config_path=path)
+
+    assert resolved.proxy_jumps == ()
+    assert resolved.proxy_command == ""
+
+
+def test_proxy_command_is_resolved_with_tokens_preserved(tmp_path):
+    path = _config(
+        tmp_path,
+        """
+Host production
+    HostName prod.example.com
+    User deploy
+    Port 2222
+    ProxyCommand ssh -W %h:%p %r
+""",
+    )
+
+    resolved = resolve_ssh_connection("production", 22, "", config_path=path)
+
+    assert resolved.proxy_command == "ssh -W %h:%p %r"
+    assert resolved.proxy_jumps == ()
+    assert expand_proxy_tokens(
+        resolved.proxy_command,
+        resolved.host_alias,
+        resolved.hostname,
+        resolved.port,
+        resolved.username,
+    ) == "ssh -W prod.example.com:2222 deploy"
+
+
+def test_proxy_tokens_expand_literal_percent_and_original_host():
+    assert expand_proxy_tokens(
+        "%h %n %p %r %%h", "alias", "resolved.example.com", 2200, "bob"
+    ) == "resolved.example.com alias 2200 bob %h"
+
+
+def test_first_proxy_directive_wins_when_both_are_configured(tmp_path):
+    path = _config(
+        tmp_path,
+        """
+Host command-first
+    ProxyCommand nc %h %p
+    ProxyJump bastion
+Host jump-first
+    ProxyJump bastion
+    ProxyCommand nc %h %p
+Host bastion
+    HostName jump.example.com
+""",
+    )
+
+    command_first = resolve_ssh_connection(
+        "command-first", 22, "", config_path=path
+    )
+    jump_first = resolve_ssh_connection(
+        "jump-first", 22, "", config_path=path
+    )
+
+    assert command_first.proxy_command == "nc %h %p"
+    assert command_first.proxy_jumps == ()
+    assert jump_first.proxy_command == ""
+    assert len(jump_first.proxy_jumps) == 1
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        "bastion:not-a-port",
+        "bastion:70000",
+        "bastion:0",
+        ",bastion",
+        "bastion,,other",
+        "ssh://user@bastion:bad-port",
+        "ssh://bastion?query=1",
+        "ssh://bastion#fragment",
+        "2001:db8::1",
+        "[2001:db8::1",
+    ],
+)
+def test_invalid_proxy_jump_is_rejected(tmp_path, value):
+    path = _config(
+        tmp_path,
+        f"""
+Host production
+    HostName prod.example.com
+    ProxyJump {value}
 """,
     )
 

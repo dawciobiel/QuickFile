@@ -1277,6 +1277,7 @@
     "RemoteSshConfig.Could not read SSH config '{path}': {error}": "Nie można odczytać konfiguracji SSH '{path}': {error}",
     "RemoteSshConfig.SSH config option '{option}' is not supported for '{host}'.": "Opcja konfiguracji SSH '{option}' nie jest obsługiwana dla '{host}'.",
     "RemoteSshConfig.SSH config port for '{host}' is invalid.": "Nieprawidłowy port w konfiguracji SSH dla '{host}'.",
+    "RemoteSshConfig.SSH config ProxyJump for '{host}' is invalid: '{value}'.": "Nieprawidłowy ProxyJump w konfiguracji SSH dla '{host}': '{value}'.",
     "RemoteConnectionDialog.Use ~/.ssh/config": "Użyj ~/.ssh/config",
     "RemoteConnectionDialog.Use SSH agent": "Użyj agenta SSH",
     "RemoteConnectionDialog.The connection authenticates with keys loaded in the SSH agent.": "Połączenie uwierzytelnia się kluczami wczytanymi w agencie SSH.",
