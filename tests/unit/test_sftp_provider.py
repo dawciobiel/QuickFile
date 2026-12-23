@@ -12,6 +12,7 @@ import importlib.util
 import io
 import os
 import posixpath
+import shlex
 import socket
 import stat
 import sys
@@ -88,6 +89,11 @@ class _TestSshServer(paramiko.ServerInterface):
         self.record_auth = record_auth
         self.authorized_key = authorized_key
         self.record_method = record_method
+        self.direct_destinations = {}
+
+    def check_channel_direct_tcpip_request(self, chanid, origin, destination):
+        self.direct_destinations[chanid] = destination
+        return paramiko.OPEN_SUCCEEDED
 
     def check_auth_password(self, username, password):
         self.record_auth()
@@ -320,6 +326,11 @@ class _SftpTestServer:
         )
         try:
             transport.start_server(server=interface)
+            threading.Thread(
+                target=self._accept_forwarded,
+                args=(transport, interface),
+                daemon=True,
+            ).start()
             while transport.is_active() and not self._stop.wait(0.05):
                 pass
         except Exception:
@@ -328,6 +339,77 @@ class _SftpTestServer:
             try:
                 transport.close()
             except Exception:
+                pass
+
+    def _accept_forwarded(self, transport, interface):
+        while transport.is_active() and not self._stop.is_set():
+            try:
+                channel = transport.accept(0.05)
+            except Exception:
+                break
+            if channel is None:
+                continue
+            destination = interface.direct_destinations.pop(
+                channel.get_id(), None
+            )
+            if destination is None:
+                continue
+            thread = threading.Thread(
+                target=self._bridge_channel,
+                args=(channel, destination),
+                daemon=True,
+            )
+            self._threads.append(thread)
+            thread.start()
+
+    def _bridge_channel(self, channel, destination):
+        try:
+            sock = socket.create_connection(destination, timeout=5)
+        except OSError:
+            try:
+                channel.close()
+            except Exception:
+                pass
+            return
+        sender = threading.Thread(
+            target=self._bridge_channel_to_socket,
+            args=(channel, sock),
+            daemon=True,
+        )
+        sender.start()
+        try:
+            while True:
+                data = sock.recv(32768)
+                if not data:
+                    break
+                channel.sendall(data)
+        except Exception:
+            pass
+        finally:
+            try:
+                sock.close()
+            except OSError:
+                pass
+            try:
+                channel.close()
+            except Exception:
+                pass
+            sender.join(timeout=2)
+
+    @staticmethod
+    def _bridge_channel_to_socket(channel, sock):
+        try:
+            while True:
+                data = channel.recv(32768)
+                if not data:
+                    break
+                sock.sendall(data)
+        except Exception:
+            pass
+        finally:
+            try:
+                sock.shutdown(socket.SHUT_WR)
+            except OSError:
                 pass
 
     def close(self):
@@ -426,6 +508,50 @@ def _ssh_config(server, text):
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(text, encoding="utf-8")
     return path
+
+
+def _write_proxy_command_script(tmp_path):
+    script = tmp_path / "proxy_command.py"
+    script.write_text(
+        """
+import os
+import select
+import socket
+import sys
+
+host = sys.argv[1]
+port = int(sys.argv[2])
+log = sys.argv[3]
+original = sys.argv[4]
+username = sys.argv[5]
+with open(log, "w", encoding="utf-8") as handle:
+    handle.write(f"{host}\\n{port}\\n{original}\\n{username}\\n")
+sock = socket.create_connection((host, port), timeout=5)
+stdin = sys.stdin.buffer
+stdout = sys.stdout.buffer
+inputs = [stdin, sock]
+while inputs:
+    readable, _, _ = select.select(inputs, [], [])
+    for source in readable:
+        data = os.read(source.fileno(), 4096)
+        if not data:
+            inputs.remove(source)
+            if source is stdin:
+                try:
+                    sock.shutdown(socket.SHUT_WR)
+                except OSError:
+                    pass
+            continue
+        if source is stdin:
+            sock.sendall(data)
+        else:
+            stdout.write(data)
+            stdout.flush()
+sock.close()
+""".lstrip(),
+        encoding="utf-8",
+    )
+    return script, tmp_path / "proxy.log"
 
 
 def test_ssh_agent_authentication_uses_the_agent_key_without_a_password(
@@ -639,17 +765,552 @@ Host missingkey
     assert "password" in sftp_server["server"].auth_methods
 
 
-def test_ssh_config_proxy_options_are_rejected_before_connecting(
-    provider_module, sftp_server
+def test_ssh_config_proxy_jump_connects_through_the_jump_host(
+    provider_module, sftp_server, host_key, user_key, tmp_path
 ):
-    _ssh_config(
-        sftp_server,
-        f"""
-Host proxied
+    jump_root = tmp_path / "jump_root"
+    jump_root.mkdir()
+    jump_server = _SftpTestServer(
+        str(jump_root),
+        host_key,
+        username="jumper",
+        password="unused",
+        authorized_key=user_key,
+    )
+    try:
+        key_path = _write_private_key(tmp_path, user_key)
+        _ssh_config(
+            sftp_server,
+            f"""
+Host targetalias
     HostName {sftp_server['host']}
     Port {sftp_server['port']}
     User user
     ProxyJump bastion
+Host bastion
+    HostName 127.0.0.1
+    Port {jump_server.port}
+    User jumper
+    IdentityFile {key_path}
+""",
+        )
+        prompts = []
+
+        filesystem = _trusted(
+            provider_module,
+            _profile(
+                sftp_server,
+                host="targetalias",
+                port=22,
+                username="",
+                use_ssh_config=True,
+            ),
+            "pass",
+            prompt=lambda info: prompts.append(info) or True,
+        )
+        try:
+            names = {entry.name for entry in filesystem.listdir("/")}
+        finally:
+            filesystem.close()
+
+        assert "hello.txt" in names
+        assert "publickey" in jump_server.auth_methods
+        assert "password" not in jump_server.auth_methods
+        assert "password" in sftp_server["server"].auth_methods
+        assert [
+            (prompt["hostname"], prompt["port"]) for prompt in prompts
+        ] == [
+            ("127.0.0.1", jump_server.port),
+            (sftp_server["host"], sftp_server["port"]),
+        ]
+        content = _known_hosts(sftp_server).read_text(encoding="utf-8")
+        assert f"[127.0.0.1]:{jump_server.port}" in content
+        assert (
+            f"[{sftp_server['host']}]:{sftp_server['port']}" in content
+        )
+    finally:
+        jump_server.close()
+
+
+def test_ssh_config_proxy_jump_supports_multiple_jump_hosts(
+    provider_module, sftp_server, host_key, user_key, tmp_path
+):
+    servers = []
+    try:
+        for name in ("first", "second"):
+            root = tmp_path / f"{name}_root"
+            root.mkdir()
+            servers.append(
+                _SftpTestServer(
+                    str(root),
+                    host_key,
+                    username=name,
+                    password="unused",
+                    authorized_key=user_key,
+                )
+            )
+        first, second = servers
+        key_path = _write_private_key(tmp_path, user_key)
+        _ssh_config(
+            sftp_server,
+            f"""
+Host targetalias
+    HostName {sftp_server['host']}
+    Port {sftp_server['port']}
+    User user
+    ProxyJump first,second
+Host first
+    HostName 127.0.0.1
+    Port {first.port}
+    User first
+    IdentityFile {key_path}
+Host second
+    HostName 127.0.0.1
+    Port {second.port}
+    User second
+    IdentityFile {key_path}
+""",
+        )
+
+        filesystem = _trusted(
+            provider_module,
+            _profile(
+                sftp_server,
+                host="targetalias",
+                port=22,
+                username="",
+                use_ssh_config=True,
+            ),
+            "pass",
+        )
+        try:
+            names = {entry.name for entry in filesystem.listdir("/")}
+        finally:
+            filesystem.close()
+
+        assert "hello.txt" in names
+        assert "publickey" in first.auth_methods
+        assert "publickey" in second.auth_methods
+        assert "password" not in first.auth_methods
+        assert "password" not in second.auth_methods
+    finally:
+        for server in servers:
+            server.close()
+
+
+def test_ssh_config_proxy_jump_uses_the_ssh_agent(
+    provider_module, sftp_server, host_key, user_key, tmp_path, monkeypatch
+):
+    jump_root = tmp_path / "jump_root"
+    jump_root.mkdir()
+    jump_server = _SftpTestServer(
+        str(jump_root),
+        host_key,
+        username="jumper",
+        password="unused",
+        authorized_key=user_key,
+    )
+    try:
+        _ssh_config(
+            sftp_server,
+            f"""
+Host targetalias
+    HostName {sftp_server['host']}
+    Port {sftp_server['port']}
+    User user
+    ProxyJump bastion
+Host bastion
+    HostName 127.0.0.1
+    Port {jump_server.port}
+    User jumper
+""",
+        )
+        _use_agent(monkeypatch, [user_key])
+
+        filesystem = _trusted(
+            provider_module,
+            _profile(
+                sftp_server,
+                host="targetalias",
+                port=22,
+                username="",
+                use_agent=True,
+                use_ssh_config=True,
+            ),
+            "ignored-password",
+        )
+        try:
+            names = {entry.name for entry in filesystem.listdir("/")}
+        finally:
+            filesystem.close()
+
+        assert "hello.txt" in names
+        assert "publickey" in jump_server.auth_methods
+        assert "password" not in jump_server.auth_methods
+        assert "publickey" in sftp_server["server"].auth_methods
+        assert "password" not in sftp_server["server"].auth_methods
+    finally:
+        jump_server.close()
+
+
+def test_ssh_config_proxy_jump_closes_all_jump_resources(
+    provider_module, sftp_server, host_key, user_key, tmp_path, monkeypatch
+):
+    jump_root = tmp_path / "jump_root"
+    jump_root.mkdir()
+    jump_server = _SftpTestServer(
+        str(jump_root),
+        host_key,
+        username="jumper",
+        password="unused",
+        authorized_key=user_key,
+    )
+    opened_clients = []
+    opened_channels = []
+    open_client = provider_module.SftpFileSystem._open_ssh_client
+    open_channel = provider_module.SftpFileSystem._open_jump_channel
+
+    def tracking_client(self, *args, **kwargs):
+        ssh, policy = open_client(self, *args, **kwargs)
+        opened_clients.append(ssh)
+        return ssh, policy
+
+    def tracking_channel(self, jump_ssh, host, port):
+        channel = open_channel(self, jump_ssh, host, port)
+        opened_channels.append(channel)
+        return channel
+
+    monkeypatch.setattr(
+        provider_module.SftpFileSystem,
+        "_open_ssh_client",
+        tracking_client,
+    )
+    monkeypatch.setattr(
+        provider_module.SftpFileSystem,
+        "_open_jump_channel",
+        tracking_channel,
+    )
+    try:
+        key_path = _write_private_key(tmp_path, user_key)
+        _ssh_config(
+            sftp_server,
+            f"""
+Host targetalias
+    HostName {sftp_server['host']}
+    Port {sftp_server['port']}
+    User user
+    ProxyJump bastion
+Host bastion
+    HostName 127.0.0.1
+    Port {jump_server.port}
+    User jumper
+    IdentityFile {key_path}
+""",
+        )
+        filesystem = _trusted(
+            provider_module,
+            _profile(
+                sftp_server,
+                host="targetalias",
+                port=22,
+                username="",
+                use_ssh_config=True,
+            ),
+            "pass",
+        )
+        try:
+            filesystem.listdir("/")
+        finally:
+            filesystem.close()
+
+        assert len(opened_clients) == 2
+        assert len(opened_channels) == 1
+        assert all(client.get_transport() is None for client in opened_clients)
+        assert opened_channels[0].closed
+    finally:
+        jump_server.close()
+
+
+def test_ssh_config_proxy_jump_does_not_send_the_profile_password_to_jump_host(
+    provider_module, sftp_server, host_key, tmp_path
+):
+    jump_root = tmp_path / "jump_root"
+    jump_root.mkdir()
+    jump_server = _SftpTestServer(
+        str(jump_root), host_key, username="jumper", password="jump-pass"
+    )
+    try:
+        _ssh_config(
+            sftp_server,
+            f"""
+Host targetalias
+    HostName {sftp_server['host']}
+    Port {sftp_server['port']}
+    User user
+    ProxyJump bastion
+Host bastion
+    HostName 127.0.0.1
+    Port {jump_server.port}
+    User jumper
+""",
+        )
+        prompts = []
+        attempts_before = sftp_server["server"].auth_attempts
+
+        filesystem = _trusted(
+            provider_module,
+            _profile(
+                sftp_server,
+                host="targetalias",
+                port=22,
+                username="",
+                use_ssh_config=True,
+            ),
+            "pass",
+            prompt=lambda info: prompts.append(info) or True,
+        )
+        with pytest.raises(RemoteAuthenticationError):
+            filesystem.listdir("/")
+        filesystem.close()
+
+        assert prompts == []
+        assert jump_server.auth_attempts == 0
+        assert sftp_server["server"].auth_attempts == attempts_before
+        assert not _known_hosts(sftp_server).exists()
+    finally:
+        jump_server.close()
+
+
+def test_ssh_config_declining_the_jump_host_key_rejects_before_auth(
+    provider_module, sftp_server, host_key, user_key, tmp_path
+):
+    jump_root = tmp_path / "jump_root"
+    jump_root.mkdir()
+    jump_server = _SftpTestServer(
+        str(jump_root),
+        host_key,
+        username="jumper",
+        password="unused",
+        authorized_key=user_key,
+    )
+    try:
+        key_path = _write_private_key(tmp_path, user_key)
+        _ssh_config(
+            sftp_server,
+            f"""
+Host targetalias
+    HostName {sftp_server['host']}
+    Port {sftp_server['port']}
+    User user
+    ProxyJump bastion
+Host bastion
+    HostName 127.0.0.1
+    Port {jump_server.port}
+    User jumper
+    IdentityFile {key_path}
+""",
+        )
+        prompts = []
+        target_attempts = sftp_server["server"].auth_attempts
+
+        filesystem = _trusted(
+            provider_module,
+            _profile(
+                sftp_server,
+                host="targetalias",
+                port=22,
+                username="",
+                use_ssh_config=True,
+            ),
+            "pass",
+            prompt=lambda info: prompts.append(info) or False,
+        )
+        with pytest.raises(RemoteAuthenticationError):
+            filesystem.listdir("/")
+        filesystem.close()
+
+        assert len(prompts) == 1
+        assert prompts[0]["port"] == jump_server.port
+        assert jump_server.auth_attempts == 0
+        assert sftp_server["server"].auth_attempts == target_attempts
+        assert not _known_hosts(sftp_server).exists()
+    finally:
+        jump_server.close()
+
+
+def test_ssh_config_failed_target_login_does_not_save_jump_host_key(
+    provider_module, sftp_server, host_key, user_key, tmp_path
+):
+    jump_root = tmp_path / "jump_root"
+    jump_root.mkdir()
+    jump_server = _SftpTestServer(
+        str(jump_root),
+        host_key,
+        username="jumper",
+        password="unused",
+        authorized_key=user_key,
+    )
+    try:
+        key_path = _write_private_key(tmp_path, user_key)
+        _ssh_config(
+            sftp_server,
+            f"""
+Host targetalias
+    HostName {sftp_server['host']}
+    Port {sftp_server['port']}
+    User user
+    ProxyJump bastion
+Host bastion
+    HostName 127.0.0.1
+    Port {jump_server.port}
+    User jumper
+    IdentityFile {key_path}
+""",
+        )
+
+        filesystem = _trusted(
+            provider_module,
+            _profile(
+                sftp_server,
+                host="targetalias",
+                port=22,
+                username="",
+                use_ssh_config=True,
+            ),
+            "wrong",
+        )
+        with pytest.raises(RemoteAuthenticationError):
+            filesystem.listdir("/")
+        filesystem.close()
+
+        assert "publickey" in jump_server.auth_methods
+        assert not _known_hosts(sftp_server).exists()
+    finally:
+        jump_server.close()
+
+
+def test_ssh_config_proxy_command_connects_and_expands_tokens(
+    provider_module, sftp_server, tmp_path
+):
+    script, log_path = _write_proxy_command_script(tmp_path)
+    command = " ".join(
+        [
+            shlex.quote(sys.executable),
+            shlex.quote(str(script)),
+            "%h",
+            "%p",
+            shlex.quote(str(log_path)),
+            "%n",
+            "%r",
+        ]
+    )
+    _ssh_config(
+        sftp_server,
+        f"""
+Host targetalias
+    HostName {sftp_server['host']}
+    Port {sftp_server['port']}
+    User user
+    ProxyCommand {command}
+""",
+    )
+    prompts = []
+
+    filesystem = _trusted(
+        provider_module,
+        _profile(
+            sftp_server,
+            host="targetalias",
+            port=22,
+            username="",
+            use_ssh_config=True,
+        ),
+        "pass",
+        prompt=lambda info: prompts.append(info) or True,
+    )
+    try:
+        names = {entry.name for entry in filesystem.listdir("/")}
+    finally:
+        filesystem.close()
+
+    assert "hello.txt" in names
+    assert log_path.read_text(encoding="utf-8").splitlines() == [
+        sftp_server["host"],
+        str(sftp_server["port"]),
+        "targetalias",
+        "user",
+    ]
+    assert len(prompts) == 1
+    assert prompts[0]["hostname"] == sftp_server["host"]
+    assert prompts[0]["port"] == sftp_server["port"]
+
+
+def test_ssh_config_proxy_command_is_closed_with_the_session(
+    provider_module, sftp_server, tmp_path, monkeypatch
+):
+    script, log_path = _write_proxy_command_script(tmp_path)
+    command = " ".join(
+        [
+            shlex.quote(sys.executable),
+            shlex.quote(str(script)),
+            "%h",
+            "%p",
+            shlex.quote(str(log_path)),
+            shlex.quote("targetalias"),
+            "%r",
+        ]
+    )
+    _ssh_config(
+        sftp_server,
+        f"""
+Host targetalias
+    HostName {sftp_server['host']}
+    Port {sftp_server['port']}
+    User user
+    ProxyCommand {command}
+""",
+    )
+    opened = []
+    start_proxy = provider_module._shell_proxy_command
+
+    def tracking_proxy(proxy_command):
+        sock = start_proxy(proxy_command)
+        opened.append(sock)
+        return sock
+
+    monkeypatch.setattr(provider_module, "_shell_proxy_command", tracking_proxy)
+    filesystem = _trusted(
+        provider_module,
+        _profile(
+            sftp_server,
+            host="targetalias",
+            port=22,
+            username="",
+            use_ssh_config=True,
+        ),
+        "pass",
+    )
+    try:
+        names = {entry.name for entry in filesystem.listdir("/")}
+    finally:
+        filesystem.close()
+
+    assert "hello.txt" in names
+    assert len(opened) == 1
+    assert opened[0].closed
+
+
+def test_ssh_config_proxy_command_that_cannot_start_is_reported(
+    provider_module, sftp_server, tmp_path
+):
+    _ssh_config(
+        sftp_server,
+        f"""
+Host targetalias
+    HostName {sftp_server['host']}
+    Port {sftp_server['port']}
+    User user
+    ProxyCommand {tmp_path / 'missing-proxy-command'} %h %p
 """,
     )
     attempts_before = sftp_server["server"].auth_attempts
@@ -659,7 +1320,7 @@ Host proxied
         provider_module,
         _profile(
             sftp_server,
-            host="proxied",
+            host="targetalias",
             port=22,
             username="",
             use_ssh_config=True,

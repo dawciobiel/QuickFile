@@ -358,7 +358,7 @@ Kontrakt połączenia (`app/plugin_system/api.py`):
 
 ## Zachowanie providera FTP/FTPS
 
-`plugins/org.quickfile/ftp_filesystem/1.10.0/ftp_provider.py` używa
+`plugins/org.quickfile/ftp_filesystem/1.11.0/ftp_provider.py` używa
 `ftplib` ze standardowej biblioteki Pythona.
 
 * FTP: `ftplib.FTP`, FTPS: `ftplib.FTP_TLS` z `prot_p()` po zalogowaniu;
@@ -433,7 +433,7 @@ Kontrakt połączenia (`app/plugin_system/api.py`):
 
 ## Zachowanie providera SFTP
 
-`plugins/org.quickfile/ftp_filesystem/1.10.0/sftp_provider.py` używa `paramiko`
+`plugins/org.quickfile/ftp_filesystem/1.11.0/sftp_provider.py` używa `paramiko`
 do połączenia SSH i sesji SFTP. `FtpFileSystemPlugin.create_filesystem()`
 wybiera ten provider, gdy profil ma protokół `sftp`; dla `ftp` i `ftps`
 pozostaje `FtpFileSystem`.
@@ -445,16 +445,38 @@ pozostaje `FtpFileSystem`.
   hasło. `look_for_keys=False` zawsze wyłącza automatyczne wyszukiwanie kluczy
   w `~/.ssh`; `allow_agent=True` jest włączane wyłącznie przez `use_agent`.
 * **Konfiguracja `~/.ssh/config`.** Dla profilu z `use_ssh_config` provider
-  rozwiązuje przez `app/remote/ssh_config.py` opcje `HostName`, `User`, `Port`
-  i `IdentityFile`. `HostName` zastępuje alias z profilu, niepusta nazwa
-  użytkownika z profilu ma pierwszeństwo przed `User`, a port inny niż
-  domyślny (22) przed `Port`. Z wielu `IdentityFile` używany jest pierwszy
-  istniejący plik; jawny `private_key` zawsze wygrywa, a przy `use_agent`
-  pliki z configu są pomijane. `ProxyJump` i `ProxyCommand` są odrzucane
-  błędem `SshConfigError` (provider zgłasza `RemoteFileSystemError`) zamiast
-  być po cichu ignorowane, podobnie jak błąd składni lub nieprawidłowy port w
-  configu — wszystko przed próbą połączenia. Brak pliku configu oznacza
+  rozwiązuje przez `app/remote/ssh_config.py` opcje `HostName`, `User`, `Port`,
+  `IdentityFile`, `ProxyJump` i `ProxyCommand`. `HostName` zastępuje alias z
+  profilu, niepusta nazwa użytkownika z profilu ma pierwszeństwo przed `User`,
+  a port inny niż domyślny (22) przed `Port`. Z wielu `IdentityFile` używany
+  jest pierwszy istniejący plik; jawny `private_key` zawsze wygrywa, a przy
+  `use_agent` pliki z configu są pomijane. Błąd składni, nieprawidłowy port lub
+  nieprawidłowy `ProxyJump` kończą się `SshConfigError` (provider zgłasza
+  `RemoteFileSystemError`) przed próbą połączenia. Brak pliku configu oznacza
   pozostawienie wartości z profilu.
+* **`ProxyJump`.** Łańcuch hostów pośrednich jest rozdzielany przecinkami;
+  każdy wpis ma postać `[user@]host[:port]` (IPv6 w nawiasach) albo
+  `ssh://[user@]host[:port]/` bez hasła, zapytania i fragmentu. `none` wyłącza
+  proxy. Dla każdego hosta pośredniego rozwiązywane są jego własne `HostName`,
+  `User`, `Port` i `IdentityFile`; zagnieżdżone `ProxyJump` i `ProxyCommand` w
+  bloku hosta pośredniego nie są rozwijane. Tokeny `%%`, `%h`, `%n`, `%p` i
+  `%r` są rozwijane przed parsowaniem listy. Połączenia powstają przez kanały
+  `direct-tcpip` kolejnych połączeń SSH, a klucze hostów pośrednich podlegają
+  tej samej weryfikacji i oknie `HostKeyDialog` co serwer docelowy. Host
+  pośredni loguje się kluczem z agenta SSH, gdy profil ma `use_agent`, w
+  przeciwnym razie pierwszym istniejącym `IdentityFile` (z frazą hasła z
+  sesji, jeśli klucz jest zaszyfrowany); hasło profilu nigdy nie jest
+  wysyłane do hosta pośredniego. Nowe klucze hostów pośrednich są zapisywane
+  dopiero po udanym połączeniu z serwerem docelowym. Zamknięcie sesji zamyka
+  kanały i połączenia wszystkich hostów pośrednich.
+* **`ProxyCommand`.** Gdy skonfigurowano `ProxyCommand`, provider rozwija
+  tokeny `%%`, `%h`, `%n`, `%p` i `%r` i uruchamia polecenie lokalnie przez
+  powłokę (`paramiko.ProxyCommand` na Windows) jako gniazdo połączenia SSH.
+  Polecenie może pochodzić z `~/.ssh/config`; nie jest uruchamiane, gdy
+  aktywny jest `ProxyJump`. Błąd uruchomienia lub zamknięcie procesu przed
+  negocjacją kończy się `RemoteFileSystemError`; proces jest zamykany razem z
+  sesją. Gdy w bloku są oba dyrektywy, wygrywa pierwsza w kolejności configu;
+  `none` wyłącza daną dyrektywę.
 * **Agent SSH.** Gdy profil ma `use_agent`, provider sprawdza
   `paramiko.Agent().get_keys()` i zamyka sondę; pusty agent kończy się
   `RemoteAuthenticationError` jeszcze przed nawiązaniem połączenia i bez
@@ -721,12 +743,17 @@ a mieszane zaznaczenie lokalno-zdalne jest odrzucane z komunikatem.
   sprawdza jeszcze unieważnienia certyfikatu (CRL/OCSP).
 * SFTP obsługuje hasło, jawnie wskazany klucz prywatny z profilu (z opcjonalną
   frazą hasła), agenta SSH (`use_agent`) oraz `~/.ssh/config` (`use_ssh_config`)
-  z opcjami `HostName`, `User`, `Port` i `IdentityFile`. Opcje `ProxyJump` i
-  `ProxyCommand` nie są obsługiwane i kończą się błędem zamiast być ignorowane;
-  automatyczne wyszukiwanie kluczy w `~/.ssh` pozostaje wyłączone. Nowy klucz
-  hosta wymaga potwierdzenia w oknie `HostKeyDialog` z hostem, typem klucza i
-  odciskiem `SHA256:...` (dla rozwiązanej nazwy hosta i portu); zmieniony klucz
-  jest odrzucany bez okna. Zaufanymi wpisami QuickFile można zarządzać w
+  z opcjami `HostName`, `User`, `Port`, `IdentityFile`, `ProxyJump`
+  i `ProxyCommand`. `ProxyJump` obsługuje łańcuch hostów pośrednich przez
+  kanały `direct-tcpip`, weryfikuje ich klucze hostów i loguje je kluczem
+  z agenta albo `IdentityFile` bez fallbacku do hasła docelowego;
+  `ProxyCommand` rozwija tokeny `%%`, `%h`, `%n`, `%p` i `%r` i uruchamia
+  lokalne polecenie przez powłokę. Zagnieżdżone opcje proxy w blokach hostów
+  pośrednich nie są rozwijane. Automatyczne wyszukiwanie kluczy w `~/.ssh`
+  pozostaje wyłączone. Nowy klucz hosta wymaga potwierdzenia w oknie
+  `HostKeyDialog` z hostem, typem klucza i odciskiem `SHA256:...` (dla
+  rozwiązanej nazwy hosta i portu); zmieniony klucz jest odrzucany bez okna.
+  Zaufanymi wpisami QuickFile można zarządzać w
   `Options → Manage SSH Host Keys...`, natomiast systemowy `~/.ssh/known_hosts`
   pozostaje tylko do odczytu.
 * Dowiązania symboliczne: SFTP rozwiązuje cel przez `readlink`/`stat` i
@@ -746,8 +773,10 @@ a mieszane zaznaczenie lokalno-zdalne jest odrzucane z komunikatem.
   serwer SSH/SFTP z Paramiko: logowanie hasłem, kluczem publicznym (klucz
   jawny i zaszyfrowany frazą) oraz kluczem z agenta SSH (także pusty agent i
   brak fallbacku do hasła), rozwiązywanie aliasu, portu, użytkownika i
-  `IdentityFile` z `~/.ssh/config`, odrzucanie `ProxyJump`/`ProxyCommand` przed
-  połączeniem, brak/błędna fraza i uszkodzony plik klucza, potwierdzanie i
+  `IdentityFile` z `~/.ssh/config`, łańcuch `ProxyJump` z weryfikacją kluczy
+  hostów pośrednich, agentem SSH i brakiem fallbacku do hasła oraz
+  `ProxyCommand` z rozwinięciem tokenów i zamykaniem procesu, brak/błędna
+  fraza i uszkodzony plik klucza, potwierdzanie i
   odrzucanie nieznanego klucza hosta (Trust/Cancel/brak callbacku, bez
   wysłania poświadczeń), zapis i ochrona klucza hosta (także pod rozwiązaną
   nazwą hosta i portem) po udanym logowaniu, odrzucenie zmienionego klucza bez
@@ -761,8 +790,10 @@ a mieszane zaznaczenie lokalno-zdalne jest odrzucane z komunikatem.
   celu.
 * `tests/unit/test_remote_ssh_config.py` — brak pliku configu, dopasowanie
   bloków `Host` i wildcardów, pierwszeństwo użytkownika i portu z profilu,
-  rozwinięcie `IdentityFile`, odrzucanie `ProxyJump`/`ProxyCommand`, błędnego
-  portu i uszkodzonego pliku oraz wybór klucza w `profile_identity_file`
+  rozwinięcie `IdentityFile`, parsowanie i rozwinięcie tokenów `ProxyJump`
+  (wiele hostów, `ssh://`, IPv6, `none`, pierwszeństwo pierwszej dyrektywy
+  proxy), zachowanie surowych tokenów `ProxyCommand`, błędny port, nieprawidłowy
+  `ProxyJump` i uszkodzony plik oraz wybór klucza w `profile_identity_file`
   (jawny klucz, pierwszy istniejący z configu, pomijanie przy agencie).
 * `tests/unit/test_host_key_dialog.py` — treść okna potwierdzenia (host, typ
   klucza, odcisk `SHA256:...`), domyślny `Cancel`, przyciski `Trust`/`Cancel`

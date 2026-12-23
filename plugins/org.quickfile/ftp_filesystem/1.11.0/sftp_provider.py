@@ -26,7 +26,12 @@ import getpass
 import logging
 import os
 import posixpath
+import select
+import shlex
+import socket
 import stat
+import subprocess
+import time
 
 import paramiko
 
@@ -46,6 +51,7 @@ from app.remote.known_hosts import (
 )
 from app.remote.ssh_config import (
     SshConfigError,
+    expand_proxy_tokens,
     resolve_ssh_connection,
 )
 from app.remote.ssh_keys import (
@@ -74,6 +80,7 @@ class _ConfirmHostKeyPolicy(paramiko.MissingHostKeyPolicy):
         self._hostname = hostname
         self._port = port
         self.confirmed = False
+        self.confirmed_keys = []
 
     def missing_host_key(self, client, hostname, key):
         if self._prompt is None:
@@ -96,11 +103,64 @@ class _ConfirmHostKeyPolicy(paramiko.MissingHostKeyPolicy):
             )
         client.get_host_keys().add(hostname, key.get_name(), key)
         self.confirmed = True
+        self.confirmed_keys.append((hostname, key))
         logging.info(
             "Trusted new SSH host key %s for %s.",
             key.get_name(),
             hostname,
         )
+
+
+class _ProxyCommand(paramiko.ProxyCommand):
+    """ProxyCommand socket which reports child EOF and reaps the process."""
+
+    def recv(self, size):
+        buffer = b""
+        start = time.time()
+        while len(buffer) < size:
+            select_timeout = None
+            if self.timeout is not None:
+                elapsed = time.time() - start
+                if elapsed >= self.timeout:
+                    if buffer:
+                        return buffer
+                    raise socket.timeout()
+                select_timeout = self.timeout - elapsed
+            readable, _, _ = select.select(
+                [self.process.stdout], [], [], select_timeout
+            )
+            if not readable:
+                continue
+            chunk = os.read(
+                self.process.stdout.fileno(), size - len(buffer)
+            )
+            if not chunk:
+                return buffer
+            buffer += chunk
+        return buffer
+
+    def close(self):
+        process = self.process
+        if process.poll() is None:
+            try:
+                process.terminate()
+                process.wait(timeout=2)
+            except subprocess.TimeoutExpired:
+                try:
+                    process.kill()
+                    process.wait(timeout=2)
+                except (OSError, subprocess.TimeoutExpired):
+                    pass
+            except OSError:
+                pass
+
+
+def _shell_proxy_command(command):
+    """Starts an OpenSSH-style ProxyCommand through the local shell."""
+    if os.name == "nt":
+        return _ProxyCommand(command)
+    command_line = shlex.join(["/bin/sh", "-c", "exec " + command])
+    return _ProxyCommand(command_line)
 
 
 def _join(path, name):
@@ -143,6 +203,105 @@ class SftpFileSystem(RemoteFileSystem):
         super().__init__(profile, password)
         self._ssh = None
         self._sftp = None
+        self._proxy_resources = []
+
+    def _open_ssh_client(
+        self, host, port, username, auth, sock, known_hosts
+    ):
+        ssh = paramiko.SSHClient()
+        policy = _ConfirmHostKeyPolicy(self._host_key_prompt, host, port)
+        try:
+            ssh.load_system_host_keys()
+            if os.path.isfile(known_hosts):
+                ssh.load_host_keys(known_hosts)
+            ssh.set_missing_host_key_policy(policy)
+            parameters = {
+                "hostname": host,
+                "port": port,
+                "username": username,
+                "timeout": DEFAULT_TIMEOUT,
+                "banner_timeout": DEFAULT_TIMEOUT,
+                "auth_timeout": DEFAULT_TIMEOUT,
+                **auth,
+            }
+            if sock is not None:
+                parameters["sock"] = sock
+            ssh.connect(**parameters)
+        except RemoteAuthenticationError:
+            self._safe_close(ssh)
+            raise
+        except paramiko.BadHostKeyException as error:
+            self._safe_close(ssh)
+            raise RemoteAuthenticationError(
+                f"Host key verification failed for '{host}'."
+            ) from error
+        except paramiko.AuthenticationException as error:
+            self._safe_close(ssh)
+            raise RemoteAuthenticationError(
+                f"Authentication failed for '{host}'."
+            ) from error
+        except Exception as error:
+            self._safe_close(ssh)
+            raise RemoteFileSystemError(
+                f"Could not connect to '{host}:{port}': {error}"
+            ) from error
+        return ssh, policy
+
+    def _open_jump_channel(self, jump_ssh, host, port):
+        transport = jump_ssh.get_transport()
+        if transport is None or not transport.is_active():
+            raise RemoteFileSystemError(
+                f"SSH jump connection for '{host}:{port}' is not active."
+            )
+        try:
+            return transport.open_channel(
+                "direct-tcpip",
+                (host, port),
+                ("127.0.0.1", 0),
+                timeout=DEFAULT_TIMEOUT,
+            )
+        except Exception as error:
+            raise RemoteFileSystemError(
+                f"Could not open the SSH jump channel to '{host}:{port}': "
+                f"{error}"
+            ) from error
+
+    def _jump_auth(self, jump, use_agent, credential):
+        if use_agent:
+            return {
+                "password": None,
+                "pkey": None,
+                "allow_agent": True,
+                "look_for_keys": False,
+            }
+        identity_path = next(
+            (
+                candidate
+                for candidate in jump.identity_files
+                if os.path.isfile(candidate)
+            ),
+            "",
+        )
+        if not identity_path:
+            raise RemoteAuthenticationError(
+                f"No SSH key is configured for jump host "
+                f"'{jump.hostname}'."
+            )
+        try:
+            pkey = load_private_key(identity_path, credential)
+        except (
+            PrivateKeyPassphraseRequired,
+            PrivateKeyPassphraseError,
+        ) as error:
+            raise RemoteAuthenticationError(str(error)) from error
+        except PrivateKeyError as error:
+            raise RemoteFileSystemError(str(error)) from error
+        return {
+            "password": None,
+            "pkey": pkey,
+            "allow_agent": False,
+            "look_for_keys": False,
+        }
 
     def _ensure_connected(self):
         if self._sftp is not None:
@@ -157,8 +316,12 @@ class SftpFileSystem(RemoteFileSystem):
         use_agent = bool(self.profile.get("use_agent"))
         use_ssh_config = bool(self.profile.get("use_ssh_config"))
         identity_files = ()
+        host_alias = host
+        proxy_jumps = ()
+        proxy_command = ""
 
         if use_ssh_config:
+            original_host = host
             try:
                 resolved = resolve_ssh_connection(host, port, username)
             except SshConfigError as error:
@@ -167,6 +330,9 @@ class SftpFileSystem(RemoteFileSystem):
             port = resolved.port
             username = resolved.username
             identity_files = resolved.identity_files
+            proxy_jumps = resolved.proxy_jumps
+            proxy_command = resolved.proxy_command
+            host_alias = resolved.host_alias or original_host
         if not username:
             username = getpass.getuser()
 
@@ -213,68 +379,107 @@ class SftpFileSystem(RemoteFileSystem):
                     f"No keys are available in the SSH agent for '{host}'."
                 )
 
-        ssh = paramiko.SSHClient()
-        policy = _ConfirmHostKeyPolicy(
-            self._host_key_prompt, host, port
-        )
+        if pkey is not None:
+            auth = {
+                "password": None,
+                "pkey": pkey,
+                "allow_agent": False,
+                "look_for_keys": False,
+            }
+        elif use_agent:
+            auth = {
+                "password": None,
+                "pkey": None,
+                "allow_agent": True,
+                "look_for_keys": False,
+            }
+        else:
+            auth = {
+                "password": credential,
+                "pkey": None,
+                "allow_agent": False,
+                "look_for_keys": False,
+            }
+
+        resources = []
+        jump_connections = []
+        ssh = None
+        sftp = None
         try:
-            ssh.load_system_host_keys()
-            if os.path.isfile(known_hosts):
-                ssh.load_host_keys(known_hosts)
-            ssh.set_missing_host_key_policy(policy)
-            if pkey is not None:
-                auth = {
-                    "password": None,
-                    "pkey": pkey,
-                    "allow_agent": False,
-                    "look_for_keys": False,
-                }
-            elif use_agent:
-                auth = {
-                    "password": None,
-                    "pkey": None,
-                    "allow_agent": True,
-                    "look_for_keys": False,
-                }
+            previous_ssh = None
+            for jump in proxy_jumps:
+                jump_username = jump.username or getpass.getuser()
+                jump_auth = self._jump_auth(jump, use_agent, credential)
+                jump_sock = None
+                if previous_ssh is not None:
+                    jump_sock = self._open_jump_channel(
+                        previous_ssh, jump.hostname, jump.port
+                    )
+                    resources.append(jump_sock)
+                jump_ssh, jump_policy = self._open_ssh_client(
+                    jump.hostname,
+                    jump.port,
+                    jump_username,
+                    jump_auth,
+                    jump_sock,
+                    known_hosts,
+                )
+                resources.append(jump_ssh)
+                jump_connections.append(
+                    (jump.hostname, jump.port, jump_policy)
+                )
+                previous_ssh = jump_ssh
+
+            if previous_ssh is not None:
+                sock = self._open_jump_channel(previous_ssh, host, port)
+                resources.append(sock)
+            elif proxy_command:
+                expanded = expand_proxy_tokens(
+                    proxy_command, host_alias, host, port, username
+                ).strip()
+                if not expanded:
+                    raise RemoteFileSystemError(
+                        f"SSH config ProxyCommand for '{host_alias}' is "
+                        f"empty."
+                    )
+                try:
+                    sock = _shell_proxy_command(expanded)
+                except Exception as error:
+                    raise RemoteFileSystemError(
+                        f"Could not start the ProxyCommand for "
+                        f"'{host}': {error}"
+                    ) from error
+                resources.append(sock)
             else:
-                auth = {
-                    "password": credential,
-                    "pkey": None,
-                    "allow_agent": False,
-                    "look_for_keys": False,
-                }
-            ssh.connect(
-                hostname=host,
-                port=port,
-                username=username,
-                timeout=DEFAULT_TIMEOUT,
-                banner_timeout=DEFAULT_TIMEOUT,
-                auth_timeout=DEFAULT_TIMEOUT,
-                **auth,
+                sock = None
+
+            ssh, policy = self._open_ssh_client(
+                host, port, username, auth, sock, known_hosts
             )
             sftp = ssh.open_sftp()
-        except RemoteAuthenticationError:
+        except (RemoteAuthenticationError, RemoteFileSystemError):
+            self._safe_close(sftp)
             self._safe_close(ssh)
+            self._close_resources(resources)
             raise
-        except paramiko.BadHostKeyException as error:
-            self._safe_close(ssh)
-            raise RemoteAuthenticationError(
-                f"Host key verification failed for '{host}'."
-            ) from error
-        except paramiko.AuthenticationException as error:
-            self._safe_close(ssh)
-            raise RemoteAuthenticationError(
-                f"Authentication failed for '{host}'."
-            ) from error
         except Exception as error:
+            self._safe_close(sftp)
             self._safe_close(ssh)
+            self._close_resources(resources)
             raise RemoteFileSystemError(
                 f"Could not connect to '{host}:{port}': {error}"
             ) from error
 
-        if policy.confirmed:
+        if policy.confirmed or any(
+            jump_policy.confirmed
+            for _jump_host, _jump_port, jump_policy in jump_connections
+        ):
             try:
-                save_host_keys(ssh.get_host_keys(), known_hosts)
+                host_keys = ssh.get_host_keys()
+                for _jump_host, _jump_port, jump_policy in jump_connections:
+                    for key_host, key in jump_policy.confirmed_keys:
+                        host_keys.add(key_host, key.get_name(), key)
+                save_host_keys(host_keys, known_hosts)
             except KnownHostsError as error:
                 logging.warning(
                     "Could not save the SSH host key to %s: %s",
@@ -284,6 +489,7 @@ class SftpFileSystem(RemoteFileSystem):
 
         self._ssh = ssh
         self._sftp = sftp
+        self._proxy_resources = resources
         return sftp
 
     @staticmethod
@@ -295,11 +501,17 @@ class SftpFileSystem(RemoteFileSystem):
         except Exception:
             pass
 
+    def _close_resources(self, resources):
+        for resource in reversed(resources):
+            self._safe_close(resource)
+
     def close(self):
         sftp, self._sftp = self._sftp, None
         ssh, self._ssh = self._ssh, None
+        resources, self._proxy_resources = self._proxy_resources, []
         self._safe_close(sftp)
         self._safe_close(ssh)
+        self._close_resources(resources)
 
     def _reset_client(self):
         self.close()
