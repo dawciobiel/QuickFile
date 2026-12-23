@@ -102,6 +102,9 @@ INTERNAL_ERROR_MODULES = {
     # Raw ValueError messages from the shared SHA256SUMS parser are wrapped in
     # a translated ReleaseDownloadError by app/release_download.py.
     "app/release_manifest.py",
+    # Revocation fetch failures are caught and logged by ftp_provider.py; they
+    # never reach a dialog as exception text.
+    "app/remote/revocation.py",
 }
 TASK_NOTIFICATION = "Notify on '{task}' completion"
 UI_DIR = os.path.join(PROJECT_ROOT, "ui")

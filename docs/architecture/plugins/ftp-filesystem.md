@@ -358,7 +358,7 @@ Kontrakt połączenia (`app/plugin_system/api.py`):
 
 ## Zachowanie providera FTP/FTPS
 
-`plugins/org.quickfile/ftp_filesystem/1.11.0/ftp_provider.py` używa
+`plugins/org.quickfile/ftp_filesystem/1.12.0/ftp_provider.py` używa
 `ftplib` ze standardowej biblioteki Pythona.
 
 * FTP: `ftplib.FTP`, FTPS: `ftplib.FTP_TLS` z `prot_p()` po zalogowaniu;
@@ -381,6 +381,29 @@ Kontrakt połączenia (`app/plugin_system/api.py`):
   sprawdzając certyfikat połączenia sterującego i danych. Zmieniony certyfikat
   jest odrzucany jako `RemoteAuthenticationError` bez okna, bez wysłania
   poświadczeń i bez nadpisywania pliku zaufanych certyfikatów.
+* **Sprawdzanie unieważnienia certyfikatu FTPS (CRL/OCSP).** Po zaakceptowaniu
+  certyfikatu (przez systemowe CA, zapisany odcisk albo `Trust`) i przed
+  wysłaniem `USER`/`PASS` provider sprawdza unieważnienie przez
+  `app/remote/revocation.py`. Certyfikat jest analizowany pod kątem rozszerzeń
+  `AuthorityInformationAccess` (OCSP i `caIssuers`) oraz
+  `CRLDistributionPoints`; pobierane są wyłącznie adresy `http`/`https` bez
+  danych uwierzytelniających, z limitem 5 s na żądanie, łącznym limitem 8 s,
+  maksymalnie 3 adresami każdego typu i limitem rozmiaru odpowiedzi
+  (256 KiB dla certyfikatu/OCSP, 2 MiB dla CRL). Przekierowania poza
+  `http`/`https` są odrzucane. Certyfikat wystawcy jest pobierany z `caIssuers`
+  (DER, PEM lub PKCS#7) i weryfikowany podpisem certyfikatu serwera; dla
+  certyfikatu self-signed wystawcą jest on sam. Najpierw wysyłane jest żądanie
+  OCSP (`POST`); odpowiedź musi być podpisana przez wystawcę albo certyfikat
+  respondera wystawiony przez wystawcę z rozszerzeniem `OCSP Signing`, mieć
+  zgodny numer seryjny, świeży zakres `thisUpdate`/`nextUpdate` i status.
+  Gdy OCSP jest niedostępne lub zwróciło nieznany status, sprawdzany jest
+  CRL podpisany kluczem wystawcy z pasującą nazwą wystawcy i świeżym
+  `nextUpdate`. Status `revoked` z ważnej odpowiedzi OCSP albo CRL kończy się
+  `RemoteAuthenticationError` przed wysłaniem poświadczeń i — w ścieżce
+  `Trust` — bez zapisu odcisku w `known_certificates`. Brak punktów
+  unieważnienia, błąd pobrania, nieaktualna lub błędnie podpisana odpowiedź
+  dają wynik `unknown`: provider loguje ostrzeżenie (albo `debug` przy braku
+  punktów) i kontynuuje połączenie (polityka soft-fail).
 * **Zarządzanie zaufanymi certyfikatami FTPS.**
   `Options → Manage FTPS Certificates...` otwiera `KnownCertificatesDialog`,
   który czyta plik `~/.config/QuickFile/known_certificates`
@@ -433,7 +456,7 @@ Kontrakt połączenia (`app/plugin_system/api.py`):
 
 ## Zachowanie providera SFTP
 
-`plugins/org.quickfile/ftp_filesystem/1.11.0/sftp_provider.py` używa `paramiko`
+`plugins/org.quickfile/ftp_filesystem/1.12.0/sftp_provider.py` używa `paramiko`
 do połączenia SSH i sesji SFTP. `FtpFileSystemPlugin.create_filesystem()`
 wybiera ten provider, gdy profil ma protokół `sftp`; dla `ftp` i `ftps`
 pozostaje `FtpFileSystem`.
@@ -739,8 +762,14 @@ a mieszane zaznaczenie lokalno-zdalne jest odrzucane z komunikatem.
   potwierdzenia w `CertificateDialog` i zapisania odcisku w
   `~/.config/QuickFile/known_certificates`. Zmieniony certyfikat jest
   odrzucany bez okna i bez nadpisywania pliku; zaufanymi wpisami można
-  zarządzać w `Options → Manage FTPS Certificates...`. Weryfikacja nie
-  sprawdza jeszcze unieważnienia certyfikatu (CRL/OCSP).
+  zarządzać w `Options → Manage FTPS Certificates...`. Unieważnienie jest
+  sprawdzane best-effort przez OCSP i CRL (`app/remote/revocation.py`);
+  certyfikat uznany za unieważniony jest odrzucany przed logowaniem, a brak
+  danych, błąd pobrania lub nieaktualna odpowiedź nie blokuje połączenia.
+  Obsługiwane są bezpośredni wystawca z `caIssuers` (albo certyfikat
+  self-signed) i pełne CRL; brak `caIssuers` dla certyfikatu wystawionego
+  przez CA, CRL pośrednie/partycjonowane, delta CRL i OCSP stapling pozostają
+  poza zakresem.
 * SFTP obsługuje hasło, jawnie wskazany klucz prywatny z profilu (z opcjonalną
   frazą hasła), agenta SSH (`use_agent`) oraz `~/.ssh/config` (`use_ssh_config`)
   z opcjami `HostName`, `User`, `Port`, `IdentityFile`, `ProxyJump`
@@ -817,6 +846,13 @@ a mieszane zaznaczenie lokalno-zdalne jest odrzucane z komunikatem.
   `SHA256:...`, parsowanie i pomijanie uszkodzonych linii, zastępowanie
   wpisu, usuwanie, atomowy zapis `0600` i sprzątanie plików tymczasowych po
   błędzie.
+* `tests/unit/test_remote_revocation.py` — brak punktów unieważnienia,
+  wykrywanie unieważnienia przez podpisany CRL i przez OCSP (`POST`), czysty
+  CRL i OCSP `GOOD`, fallback z niedziałającego OCSP do CRL, pomijanie CRL
+  z błędnym podpisem lub przeterminowanego, odpowiedź OCSP dla innego
+  certyfikatu, odrzucanie niebezpiecznych adresów (`file`, `ftp`, `data`,
+  dane logowania w URL) przed pobraniem, limit rozmiaru odpowiedzi oraz
+  odrzucanie niedozwolonych schematów w `_fetch_url`.
 * `tests/unit/test_known_certificates_dialog.py` — lista certyfikatów FTPS
   z odciskiem, usuwanie po potwierdzeniu, rezygnacja i komunikaty błędów.
 * `tests/unit/test_remote_paths.py` — składnia adresów, normalizacja, brak
@@ -853,7 +889,11 @@ a mieszane zaznaczenie lokalno-zdalne jest odrzucane z komunikatem.
   Trust/Cancel/brak callbacku przed wysłaniem poświadczeń, zapis odcisku
   dopiero po udanym logowaniu, ponowne użycie zapisanego odcisku, przypięcie
   połączenia danych oraz odrzucenie zmienionego certyfikatu bez okna i bez
-  nadpisywania pliku.
+  nadpisywania pliku. Testy unieważnienia sprawdzają lokalny serwer HTTP z CRL
+  i OCSP: odrzucenie unieważnionego certyfikatu przed `USER`/`PASS`, czysty
+  CRL, soft-fail przy niedostępnym dokumencie, odrzucenie unieważnionego
+  zapisanego odcisku oraz brak zapisu odcisku po `Trust` dla unieważnionego
+  certyfikatu.
 * `tests/unit/test_remote_transfer.py` — planowanie i wykonanie transferu przez
   prawdziwy serwer FTP: drzewa katalogów, nadpisywanie, pomijanie kolizji,
   wznawianie pobierania i wysyłania z `.qfpart` (także po anulowaniu), czysta
