@@ -2,7 +2,7 @@
   "id": "org.quickfile.ftp_filesystem",
   "group_id": "org.quickfile",
   "artifact_id": "ftp_filesystem",
-  "version": "1.11.0",
+  "version": "1.12.0",
   "type": "remote_filesystem",
   "name": "FTP/SFTP Client",
   "description": "Browses, transfers and manages files on FTP, FTPS and SFTP servers with password or SSH key authentication in QuickFile panels.",

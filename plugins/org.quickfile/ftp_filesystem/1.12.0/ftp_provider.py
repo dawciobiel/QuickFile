@@ -37,6 +37,7 @@ from app.remote.known_certificates import (
     save_trusted_certificate,
     trusted_certificate,
 )
+from app.remote.revocation import check_certificate_revocation
 from app.remote.streaming import StreamPipe
 
 DEFAULT_TIMEOUT = 20
@@ -323,6 +324,44 @@ class FtpFileSystem(RemoteFileSystem):
             "fingerprint": certificate_fingerprint(certificate),
         }
 
+    @staticmethod
+    def _ensure_not_revoked(client, host):
+        try:
+            certificate = client.sock.getpeercert(binary_form=True)
+        except Exception as error:
+            logging.warning(
+                "Could not inspect the FTPS certificate for '%s': %s",
+                host,
+                error,
+            )
+            return
+        try:
+            result = check_certificate_revocation(certificate)
+        except Exception as error:
+            logging.warning(
+                "Could not check FTPS certificate revocation for '%s': %s",
+                host,
+                error,
+            )
+            return
+        if result.status == "revoked":
+            raise RemoteAuthenticationError(
+                f"The FTPS certificate for '{host}' has been revoked "
+                f"({result.source})."
+            )
+        if result.status != "good":
+            if result.reason == "no revocation endpoints":
+                logging.debug(
+                    "No FTPS certificate revocation endpoints for '%s'.",
+                    host,
+                )
+            else:
+                logging.warning(
+                    "Could not check FTPS certificate revocation for '%s': %s",
+                    host,
+                    result.reason,
+                )
+
     def _connect_ftps(self, host, port, username, password):
         trust_name = certificate_host_name(host, port)
         try:
@@ -335,6 +374,7 @@ class FtpFileSystem(RemoteFileSystem):
                 host, port, self._permissive_context(), stored
             )
             try:
+                self._ensure_not_revoked(client, host)
                 self._finish_ftps_login(client, username, password)
             except Exception:
                 self._safe_close(client)
@@ -350,6 +390,7 @@ class FtpFileSystem(RemoteFileSystem):
 
         if client is not None:
             try:
+                self._ensure_not_revoked(client, host)
                 self._finish_ftps_login(client, username, password)
             except Exception:
                 self._safe_close(client)
@@ -370,6 +411,7 @@ class FtpFileSystem(RemoteFileSystem):
                 raise RemoteAuthenticationError(
                     f"Certificate verification was cancelled for '{host}'."
                 )
+            self._ensure_not_revoked(client, host)
             client.pin(info["fingerprint"])
             self._finish_ftps_login(client, username, password)
         except Exception:

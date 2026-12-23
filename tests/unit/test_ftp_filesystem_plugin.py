@@ -18,12 +18,17 @@ import ssl
 import stat
 import sys
 import threading
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import pytest
 from cryptography import x509
 from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import rsa
-from cryptography.x509.oid import NameOID
+from cryptography.x509 import ocsp
+from cryptography.x509.oid import (
+    AuthorityInformationAccessOID,
+    NameOID,
+)
 from pyftpdlib.authorizers import DummyAuthorizer
 from pyftpdlib.handlers import FTPHandler, TLS_FTPHandler
 from pyftpdlib.servers import FTPServer
@@ -124,6 +129,9 @@ def _build_certificate(
     issuer_certificate=None,
     issuer_key=None,
     ca=False,
+    crl_urls=(),
+    ocsp_urls=(),
+    ca_issuers_urls=(),
 ):
     directory.mkdir(parents=True, exist_ok=True)
     key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
@@ -160,6 +168,41 @@ def _build_certificate(
         builder = builder.add_extension(
             x509.BasicConstraints(ca=True, path_length=None), critical=True
         )
+    if crl_urls:
+        builder = builder.add_extension(
+            x509.CRLDistributionPoints(
+                [
+                    x509.DistributionPoint(
+                        full_name=[
+                            x509.UniformResourceIdentifier(url)
+                        ],
+                        relative_name=None,
+                        reasons=None,
+                        crl_issuer=None,
+                    )
+                    for url in crl_urls
+                ]
+            ),
+            critical=False,
+        )
+    descriptions = [
+        x509.AccessDescription(
+            AuthorityInformationAccessOID.OCSP,
+            x509.UniformResourceIdentifier(url),
+        )
+        for url in ocsp_urls
+    ] + [
+        x509.AccessDescription(
+            AuthorityInformationAccessOID.CA_ISSUERS,
+            x509.UniformResourceIdentifier(url),
+        )
+        for url in ca_issuers_urls
+    ]
+    if descriptions:
+        builder = builder.add_extension(
+            x509.AuthorityInformationAccess(descriptions),
+            critical=False,
+        )
     certificate = builder.sign(signing_key, hashes.SHA256())
     cert_path = directory / f"{name}.crt"
     key_path = directory / f"{name}.key"
@@ -182,6 +225,114 @@ def _build_certificate(
             certificate.public_bytes(serialization.Encoding.DER)
         ),
     }
+
+
+def _build_crl(
+    issuer,
+    revoked_serial=None,
+    *,
+    next_update=None,
+    signing_key=None,
+):
+    now = datetime.datetime.now(datetime.timezone.utc)
+    builder = (
+        x509.CertificateRevocationListBuilder()
+        .issuer_name(issuer["certificate"].subject)
+        .last_update(now - datetime.timedelta(minutes=1))
+        .next_update(
+            next_update or now + datetime.timedelta(days=1)
+        )
+    )
+    if revoked_serial is not None:
+        builder = builder.add_revoked_certificate(
+            x509.RevokedCertificateBuilder()
+            .serial_number(revoked_serial)
+            .revocation_date(now - datetime.timedelta(minutes=2))
+            .build()
+        )
+    return builder.sign(
+        signing_key or issuer["key"], hashes.SHA256()
+    ).public_bytes(serialization.Encoding.DER)
+
+
+def _build_ocsp_response(leaf, issuer, status):
+    now = datetime.datetime.now(datetime.timezone.utc)
+    builder = (
+        ocsp.OCSPResponseBuilder()
+        .add_response(
+            leaf["certificate"],
+            issuer["certificate"],
+            hashes.SHA1(),
+            status,
+            now - datetime.timedelta(minutes=1),
+            now + datetime.timedelta(hours=1),
+            now - datetime.timedelta(minutes=2)
+            if status == ocsp.OCSPCertStatus.REVOKED
+            else None,
+            x509.ReasonFlags.key_compromise
+            if status == ocsp.OCSPCertStatus.REVOKED
+            else None,
+        )
+        .responder_id(
+            ocsp.OCSPResponderEncoding.HASH, issuer["certificate"]
+        )
+    )
+    return builder.sign(
+        issuer["key"], hashes.SHA256()
+    ).public_bytes(serialization.Encoding.DER)
+
+
+@pytest.fixture
+def revocation_server():
+    responses = {}
+    requests = []
+
+    class Handler(BaseHTTPRequestHandler):
+        def do_GET(self):
+            self._respond(None)
+
+        def do_POST(self):
+            length = int(self.headers.get("Content-Length", "0"))
+            self._respond(self.rfile.read(length))
+
+        def _respond(self, body):
+            requests.append((self.command, self.path, body))
+            entry = responses.get(self.path)
+            if entry is None:
+                self.send_response(404)
+                self.end_headers()
+                return
+            content_type, payload = entry
+            self.send_response(200)
+            self.send_header("Content-Type", content_type)
+            self.send_header("Content-Length", str(len(payload)))
+            self.end_headers()
+            self.wfile.write(payload)
+
+        def log_message(self, format, *args):
+            pass
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    server.daemon_threads = True
+
+    def serve():
+        try:
+            server.serve_forever(poll_interval=0.05)
+        except OSError:
+            pass
+
+    thread = threading.Thread(target=serve, daemon=True)
+    thread.start()
+    try:
+        yield {
+            "base": f"http://127.0.0.1:{server.socket.getsockname()[1]}",
+            "responses": responses,
+            "requests": requests,
+        }
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=5)
 
 
 @pytest.fixture
@@ -254,7 +405,7 @@ def test_plugin_metadata_declares_the_schemes_it_handles(plugin_dir):
     with open(os.path.join(plugin_dir, "metadata.json"), encoding="utf-8") as handle:
         metadata = json.load(handle)
 
-    assert metadata["version"] == "1.11.0"
+    assert metadata["version"] == "1.12.0"
     assert metadata["type"] == "remote_filesystem"
     assert metadata["schemes"] == ["ftp", "ftps", "sftp"]
     assert metadata["sandboxed"] is False
@@ -614,6 +765,319 @@ def test_ftps_certificate_for_another_hostname_requires_prompt(
     assert prompts[0]["fingerprint"] == certificate["fingerprint"]
     assert prompts[0]["host"] == known_certificates.certificate_host_name(
         "127.0.0.1", server["port"]
+    )
+
+
+def test_ftps_revoked_certificate_by_crl_is_rejected_before_login(
+    provider_module,
+    ftps_server_factory,
+    revocation_server,
+    isolated_home,
+    tmp_path,
+    monkeypatch,
+):
+    ca = _build_certificate(
+        tmp_path / "certs",
+        "ca",
+        common_name="QuickFile Test CA",
+        ca=True,
+    )
+    base = revocation_server["base"]
+    certificate = _build_certificate(
+        tmp_path / "certs",
+        "server",
+        common_name="127.0.0.1",
+        san_ip="127.0.0.1",
+        issuer_certificate=ca["certificate"],
+        issuer_key=ca["key"],
+        crl_urls=[f"{base}/root.crl"],
+        ca_issuers_urls=[f"{base}/ca.der"],
+    )
+    revocation_server["responses"]["/ca.der"] = (
+        "application/pkix-cert",
+        ca["certificate"].public_bytes(serialization.Encoding.DER),
+    )
+    revocation_server["responses"]["/root.crl"] = (
+        "application/pkix-crl",
+        _build_crl(
+            ca,
+            revoked_serial=certificate["certificate"].serial_number,
+        ),
+    )
+    original_context = ssl.create_default_context
+    monkeypatch.setattr(
+        ssl,
+        "create_default_context",
+        lambda: original_context(cafile=ca["cert_path"]),
+    )
+    server = ftps_server_factory(certificate)
+    prompts = []
+    filesystem = provider_module.FtpFileSystem(
+        _profile(server, protocol="ftps"), "pass"
+    )
+    filesystem.set_certificate_prompt(
+        lambda info: prompts.append(info) or True
+    )
+
+    with pytest.raises(RemoteAuthenticationError, match="revoked"):
+        filesystem.listdir("/")
+    filesystem.close()
+
+    assert prompts == []
+    assert server["commands"] == []
+    assert not os.path.exists(
+        known_certificates.quickfile_known_certificates_path()
+    )
+
+
+def test_ftps_revoked_certificate_by_ocsp_is_rejected_before_login(
+    provider_module,
+    ftps_server_factory,
+    revocation_server,
+    isolated_home,
+    tmp_path,
+    monkeypatch,
+):
+    ca = _build_certificate(
+        tmp_path / "certs",
+        "ca",
+        common_name="QuickFile Test CA",
+        ca=True,
+    )
+    base = revocation_server["base"]
+    certificate = _build_certificate(
+        tmp_path / "certs",
+        "server",
+        common_name="127.0.0.1",
+        san_ip="127.0.0.1",
+        issuer_certificate=ca["certificate"],
+        issuer_key=ca["key"],
+        ocsp_urls=[f"{base}/ocsp"],
+        ca_issuers_urls=[f"{base}/ca.der"],
+    )
+    revocation_server["responses"]["/ca.der"] = (
+        "application/pkix-cert",
+        ca["certificate"].public_bytes(serialization.Encoding.DER),
+    )
+    revocation_server["responses"]["/ocsp"] = (
+        "application/ocsp-response",
+        _build_ocsp_response(
+            certificate, ca, ocsp.OCSPCertStatus.REVOKED
+        ),
+    )
+    original_context = ssl.create_default_context
+    monkeypatch.setattr(
+        ssl,
+        "create_default_context",
+        lambda: original_context(cafile=ca["cert_path"]),
+    )
+    server = ftps_server_factory(certificate)
+    filesystem = provider_module.FtpFileSystem(
+        _profile(server, protocol="ftps"), "pass"
+    )
+
+    with pytest.raises(RemoteAuthenticationError, match="revoked"):
+        filesystem.listdir("/")
+    filesystem.close()
+
+    assert server["commands"] == []
+    ocsp_requests = [
+        request
+        for request in revocation_server["requests"]
+        if request[1] == "/ocsp"
+    ]
+    assert len(ocsp_requests) == 1
+    assert ocsp_requests[0][0] == "POST"
+    assert ocsp_requests[0][2]
+
+
+def test_ftps_certificate_with_clean_crl_is_accepted(
+    provider_module,
+    ftps_server_factory,
+    revocation_server,
+    isolated_home,
+    tmp_path,
+    monkeypatch,
+):
+    ca = _build_certificate(
+        tmp_path / "certs",
+        "ca",
+        common_name="QuickFile Test CA",
+        ca=True,
+    )
+    base = revocation_server["base"]
+    certificate = _build_certificate(
+        tmp_path / "certs",
+        "server",
+        common_name="127.0.0.1",
+        san_ip="127.0.0.1",
+        issuer_certificate=ca["certificate"],
+        issuer_key=ca["key"],
+        crl_urls=[f"{base}/root.crl"],
+        ca_issuers_urls=[f"{base}/ca.der"],
+    )
+    revocation_server["responses"]["/ca.der"] = (
+        "application/pkix-cert",
+        ca["certificate"].public_bytes(serialization.Encoding.DER),
+    )
+    revocation_server["responses"]["/root.crl"] = (
+        "application/pkix-crl",
+        _build_crl(ca),
+    )
+    original_context = ssl.create_default_context
+    monkeypatch.setattr(
+        ssl,
+        "create_default_context",
+        lambda: original_context(cafile=ca["cert_path"]),
+    )
+    server = ftps_server_factory(certificate)
+    filesystem = provider_module.FtpFileSystem(
+        _profile(server, protocol="ftps"), "pass"
+    )
+    try:
+        entries = {
+            entry.name: entry for entry in filesystem.listdir("/")
+        }
+    finally:
+        filesystem.close()
+
+    assert entries["hello.txt"].size == 5
+    assert not os.path.exists(
+        known_certificates.quickfile_known_certificates_path()
+    )
+
+
+def test_ftps_unreachable_revocation_data_does_not_block_connection(
+    provider_module,
+    ftps_server_factory,
+    revocation_server,
+    isolated_home,
+    tmp_path,
+    monkeypatch,
+    caplog,
+):
+    ca = _build_certificate(
+        tmp_path / "certs",
+        "ca",
+        common_name="QuickFile Test CA",
+        ca=True,
+    )
+    base = revocation_server["base"]
+    certificate = _build_certificate(
+        tmp_path / "certs",
+        "server",
+        common_name="127.0.0.1",
+        san_ip="127.0.0.1",
+        issuer_certificate=ca["certificate"],
+        issuer_key=ca["key"],
+        crl_urls=[f"{base}/missing.crl"],
+        ca_issuers_urls=[f"{base}/ca.der"],
+    )
+    revocation_server["responses"]["/ca.der"] = (
+        "application/pkix-cert",
+        ca["certificate"].public_bytes(serialization.Encoding.DER),
+    )
+    original_context = ssl.create_default_context
+    monkeypatch.setattr(
+        ssl,
+        "create_default_context",
+        lambda: original_context(cafile=ca["cert_path"]),
+    )
+    server = ftps_server_factory(certificate)
+    filesystem = provider_module.FtpFileSystem(
+        _profile(server, protocol="ftps"), "pass"
+    )
+    with caplog.at_level("WARNING"):
+        try:
+            entries = {
+                entry.name: entry for entry in filesystem.listdir("/")
+            }
+        finally:
+            filesystem.close()
+
+    assert entries["hello.txt"].size == 5
+    assert "Could not check FTPS certificate revocation" in caplog.text
+
+
+def test_ftps_pinned_certificate_revoked_by_crl_is_rejected_before_login(
+    provider_module,
+    ftps_server_factory,
+    revocation_server,
+    isolated_home,
+    tmp_path,
+):
+    base = revocation_server["base"]
+    certificate = _build_certificate(
+        tmp_path / "certs",
+        "server",
+        common_name="127.0.0.1",
+        san_ip="127.0.0.1",
+        crl_urls=[f"{base}/root.crl"],
+    )
+    revocation_server["responses"]["/root.crl"] = (
+        "application/pkix-crl",
+        _build_crl(
+            certificate,
+            revoked_serial=certificate["certificate"].serial_number,
+        ),
+    )
+    server = ftps_server_factory(certificate)
+    trust_name = known_certificates.certificate_host_name(
+        "127.0.0.1", server["port"]
+    )
+    known_certificates.save_trusted_certificate(
+        trust_name, certificate["fingerprint"]
+    )
+    filesystem = provider_module.FtpFileSystem(
+        _profile(server, protocol="ftps"), "pass"
+    )
+
+    with pytest.raises(RemoteAuthenticationError, match="revoked"):
+        filesystem.listdir("/")
+    filesystem.close()
+
+    assert server["commands"] == []
+
+
+def test_ftps_prompt_trusted_revoked_certificate_is_not_saved(
+    provider_module,
+    ftps_server_factory,
+    revocation_server,
+    isolated_home,
+    tmp_path,
+):
+    base = revocation_server["base"]
+    certificate = _build_certificate(
+        tmp_path / "certs",
+        "server",
+        common_name="127.0.0.1",
+        san_ip="127.0.0.1",
+        crl_urls=[f"{base}/root.crl"],
+    )
+    revocation_server["responses"]["/root.crl"] = (
+        "application/pkix-crl",
+        _build_crl(
+            certificate,
+            revoked_serial=certificate["certificate"].serial_number,
+        ),
+    )
+    server = ftps_server_factory(certificate)
+    prompts = []
+    filesystem = provider_module.FtpFileSystem(
+        _profile(server, protocol="ftps"), "pass"
+    )
+    filesystem.set_certificate_prompt(
+        lambda info: prompts.append(info) or True
+    )
+
+    with pytest.raises(RemoteAuthenticationError, match="revoked"):
+        filesystem.listdir("/")
+    filesystem.close()
+
+    assert len(prompts) == 1
+    assert server["commands"] == []
+    assert not os.path.exists(
+        known_certificates.quickfile_known_certificates_path()
     )
 
 
