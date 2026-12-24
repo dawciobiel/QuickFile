@@ -1217,7 +1217,7 @@ class _SymlinkDownloadProvider:
         pass
 
 
-def test_download_skips_symlinked_directories_and_broken_links(tmp_path):
+def test_download_preserves_symbolic_links_without_following_them(tmp_path):
     provider = _SymlinkDownloadProvider()
     manager = RemoteTransferManager(_SessionManager(provider))
     local_dir = tmp_path / "local"
@@ -1230,15 +1230,18 @@ def test_download_skips_symlinked_directories_and_broken_links(tmp_path):
     finally:
         provider.close()
 
-    assert sorted(provider.downloads) == ["/linked_file", "/real/hello.txt"]
+    assert provider.downloads == ["/real/hello.txt"]
     assert provider.listings == ["/", "/real"]
-    assert (local_dir / "linked_file").read_text(encoding="utf-8") == "hello"
+    assert os.path.islink(local_dir / "linked_dir")
+    assert os.readlink(local_dir / "linked_dir") == "real"
+    assert os.path.islink(local_dir / "linked_file")
+    assert os.readlink(local_dir / "linked_file") == "real/hello.txt"
+    assert os.path.islink(local_dir / "broken")
+    assert os.readlink(local_dir / "broken") == "missing"
     assert (local_dir / "real" / "hello.txt").read_text(
         encoding="utf-8"
     ) == "hello"
-    assert not (local_dir / "linked_dir").exists()
-    assert not (local_dir / "broken").exists()
-    assert result == {"files": 2, "bytes": 10}
+    assert result == {"files": 4, "bytes": 5}
 
 
 class _SymlinkUploadDestinationProvider:
@@ -1353,7 +1356,7 @@ def test_upload_replaces_a_partial_symlink_instead_of_resuming_into_it(
     assert result == {"files": 1, "bytes": 3}
 
 
-def test_remote_copy_skips_a_symlinked_source_directory():
+def test_remote_copy_preserves_a_symlinked_source():
     class SourceProvider:
         def __init__(self):
             self.copied = []
@@ -1381,6 +1384,7 @@ def test_remote_copy_skips_a_symlinked_source_directory():
     class DestinationProvider:
         def __init__(self):
             self.uploads = []
+            self.symlinks = []
 
         def listdir(self, path):
             return []
@@ -1388,6 +1392,9 @@ def test_remote_copy_skips_a_symlinked_source_directory():
         def upload_stream(self, readable, remote_path, **kwargs):
             self.uploads.append(remote_path)
             return 0
+
+        def create_symlink(self, link_path, target_path):
+            self.symlinks.append((link_path, target_path))
 
         def remove(self, path):
             return None
@@ -1409,6 +1416,236 @@ def test_remote_copy_skips_a_symlinked_source_directory():
 
     result = manager.transfer(task)
 
-    assert result == {"files": 0, "bytes": 0}
+    assert result == {"files": 1, "bytes": 0}
     assert source.copied == []
     assert destination.uploads == []
+    assert destination.symlinks == [("/linked_dir", "real")]
+
+
+def test_remote_move_recreates_a_symlink_and_leaves_its_target():
+    class Provider:
+        def __init__(self):
+            self.entries = {
+                "/": [
+                    RemoteEntry("source", "/source", True),
+                    RemoteEntry("target.txt", "/target.txt", False, 3),
+                ],
+                "/source": [
+                    RemoteEntry(
+                        "link",
+                        "/source/link",
+                        False,
+                        is_symlink=True,
+                        link_target="../target.txt",
+                    ),
+                    RemoteEntry("real.txt", "/source/real.txt", False, 3),
+                ],
+            }
+            self.removed = []
+            self.mkdirs = []
+            self.symlinks = []
+            self.uploads = []
+
+        def listdir(self, path):
+            return list(self.entries.get(path, []))
+
+        def mkdir(self, path):
+            self.mkdirs.append(path)
+
+        def create_symlink(self, link_path, target_path):
+            self.symlinks.append((link_path, target_path))
+
+        def upload_stream(self, readable, remote_path, **kwargs):
+            self.uploads.append(remote_path)
+            data = readable.read()
+            return len(data)
+
+        def copy_file(
+            self,
+            source_path,
+            destination_path,
+            progress=None,
+            checkpoint=None,
+            offset=0,
+            **kwargs,
+        ):
+            remaining = 3 - offset
+            if progress is not None:
+                progress(remaining)
+            return remaining
+
+        def rename(self, old_path, new_path):
+            self.uploads.append(new_path)
+
+        def remove(self, path, is_dir=False):
+            self.removed.append((path, is_dir))
+
+        def close(self):
+            pass
+
+    provider = Provider()
+    manager = RemoteTransferManager(_SessionManager(provider))
+    task = _Task(
+        ["ftp://Test/source"],
+        "ftp://Test/dest",
+        {"direction": "remote", "move": True},
+    )
+    try:
+        result = manager.transfer(task)
+    finally:
+        provider.close()
+
+    assert provider.symlinks == [("/dest/source/link", "../target.txt")]
+    assert provider.removed == [
+        ("/source/link", False),
+        ("/source/real.txt", False),
+        ("/source", True),
+    ]
+    assert result == {"files": 2, "bytes": 3, "removed": 2}
+    assert "/target.txt" not in [path for path, _ in provider.removed]
+
+
+def test_upload_preserves_local_symbolic_links_and_move_removes_only_the_links(
+    tmp_path,
+):
+    targets = tmp_path / "targets"
+    targets.mkdir()
+    target_file = targets / "real.txt"
+    target_file.write_text("keep", encoding="utf-8")
+    target_dir = targets / "real_dir"
+    target_dir.mkdir()
+    source_dir = tmp_path / "source"
+    source_dir.mkdir()
+    os.symlink("../targets/real.txt", source_dir / "file_link")
+    os.symlink("../targets/real_dir", source_dir / "dir_link")
+    os.symlink("../targets/missing.txt", source_dir / "broken_link")
+
+    class DestinationProvider:
+        def __init__(self):
+            self.uploads = []
+            self.mkdirs = []
+            self.symlinks = []
+
+        def listdir(self, path):
+            return []
+
+        def mkdir(self, path):
+            self.mkdirs.append(path)
+
+        def upload_file(self, local_path, remote_path, **kwargs):
+            self.uploads.append(remote_path)
+            return 0
+
+        def create_symlink(self, link_path, target_path):
+            self.symlinks.append((link_path, target_path))
+
+        def remove(self, path, is_dir=False):
+            return None
+
+        def close(self):
+            pass
+
+    provider = DestinationProvider()
+    manager = RemoteTransferManager(_SessionManager(provider))
+    task = _Task(
+        [str(source_dir)],
+        "ftp://Test/",
+        {"direction": "upload", "move": True},
+    )
+    try:
+        result = manager.transfer(task)
+    finally:
+        provider.close()
+
+    assert provider.uploads == []
+    assert sorted(provider.symlinks) == [
+        ("/source/broken_link", "../targets/missing.txt"),
+        ("/source/dir_link", "../targets/real_dir"),
+        ("/source/file_link", "../targets/real.txt"),
+    ]
+    assert result == {"files": 3, "bytes": 0, "removed": 3}
+    # The links are gone, but their targets were never followed or removed.
+    assert not os.path.lexists(source_dir / "file_link")
+    assert not os.path.lexists(source_dir / "dir_link")
+    assert not os.path.lexists(source_dir / "broken_link")
+    assert target_file.read_text(encoding="utf-8") == "keep"
+    assert target_dir.is_dir()
+
+
+def test_remote_copy_skips_a_symlink_collision_unless_overwrite_is_set():
+    class SourceProvider:
+        def listdir(self, path):
+            if path == "/":
+                return [
+                    RemoteEntry(
+                        "link",
+                        "/link",
+                        False,
+                        is_symlink=True,
+                        link_target="target.txt",
+                    )
+                ]
+            return []
+
+        def close(self):
+            pass
+
+    class DestinationProvider:
+        def __init__(self):
+            self.removed = []
+            self.symlinks = []
+
+        def listdir(self, path):
+            if path == "/":
+                return [
+                    RemoteEntry(
+                        "link",
+                        "/link",
+                        False,
+                        is_symlink=True,
+                        link_target="old.txt",
+                    )
+                ]
+            return []
+
+        def remove(self, path, is_dir=False):
+            self.removed.append(path)
+
+        def create_symlink(self, link_path, target_path):
+            self.symlinks.append((link_path, target_path))
+
+        def close(self):
+            pass
+
+    source = SourceProvider()
+    skipped_destination = DestinationProvider()
+    sessions = _ProfileSessionManager(
+        {("ftp", "Source"): source, ("ftp", "Dest"): skipped_destination}
+    )
+    manager = RemoteTransferManager(sessions)
+    skipped = manager.transfer(
+        _Task(
+            ["ftp://Source/link"],
+            "ftp://Dest/",
+            {"direction": "remote", "overwrite": False},
+        )
+    )
+    assert skipped == {"files": 0, "bytes": 0}
+    assert skipped_destination.removed == []
+    assert skipped_destination.symlinks == []
+
+    destination = DestinationProvider()
+    sessions = _ProfileSessionManager(
+        {("ftp", "Source"): source, ("ftp", "Dest"): destination}
+    )
+    manager = RemoteTransferManager(sessions)
+    replaced = manager.transfer(
+        _Task(
+            ["ftp://Source/link"],
+            "ftp://Dest/",
+            {"direction": "remote", "overwrite": True},
+        )
+    )
+    assert replaced == {"files": 1, "bytes": 0}
+    assert destination.removed == ["/link"]
+    assert destination.symlinks == [("/link", "target.txt")]

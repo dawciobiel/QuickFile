@@ -424,6 +424,18 @@ class RemoteFileSystem(ABC):
             "This remote file system does not support renaming."
         )
 
+    def create_symlink(self, link_path: str, target_path: str) -> None:
+        """Creates a symbolic link at ``link_path`` pointing to ``target_path``.
+
+        ``target_path`` is stored verbatim in the link, so it may be relative
+        to the link's directory or an absolute path on the server. Providers
+        that do not support symbolic links raise
+        :class:`RemoteFileSystemError`.
+        """
+        raise RemoteFileSystemError(
+            "This remote file system does not support symbolic links."
+        )
+
     def home(self) -> str:
         """The directory a panel opens for this profile."""
         return self.profile.get("start_path") or "/"

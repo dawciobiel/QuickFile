@@ -375,3 +375,143 @@ def test_delete_removes_symlinks_as_leaves_without_walking_their_targets():
     ]
     assert "/target" not in provider.listings
     assert "/tree/nested_link" not in provider.listings
+
+
+class _SymlinkCreateProvider:
+    def __init__(self):
+        self.created = []
+        self.entries = {
+            "/": [
+                RemoteEntry("hello.txt", "/hello.txt", False, 5),
+                RemoteEntry("subdir", "/subdir", True),
+            ],
+            "/subdir": [
+                RemoteEntry("nested.txt", "/subdir/nested.txt", False, 6),
+            ],
+        }
+
+    def listdir(self, path):
+        return list(self.entries.get(path, []))
+
+    def create_symlink(self, link_path, target_path):
+        self.created.append((link_path, target_path))
+
+    def close(self):
+        pass
+
+
+def test_create_symlink_stores_a_relative_target_next_to_the_link():
+    provider = _SymlinkCreateProvider()
+    manager = RemoteOperationManager(_SessionManager(provider))
+    task = _Task(
+        ["ftp://Test/link.txt"],
+        "ftp://Test/hello.txt",
+        {"action": "create_symlink"},
+    )
+
+    result = manager.execute(task)
+
+    assert result == {"action": "create_symlink", "path": "/link.txt"}
+    assert provider.created == [("/link.txt", "hello.txt")]
+    assert task.details == ["link.txt"]
+
+
+def test_create_symlink_in_a_subdirectory_resolves_the_target_relatively():
+    provider = _SymlinkCreateProvider()
+    manager = RemoteOperationManager(_SessionManager(provider))
+    task = _Task(
+        ["ftp://Test/subdir/link.txt"],
+        "ftp://Test/hello.txt",
+        {"action": "create_symlink"},
+    )
+
+    result = manager.execute(task)
+
+    assert result == {
+        "action": "create_symlink",
+        "path": "/subdir/link.txt",
+    }
+    assert provider.created == [("/subdir/link.txt", "../hello.txt")]
+
+
+def test_create_symlink_must_stay_on_the_same_connection():
+    provider = _SymlinkCreateProvider()
+    manager = RemoteOperationManager(_SessionManager(provider))
+
+    with pytest.raises(RemoteOperationError, match="same connection"):
+        manager.execute(
+            _Task(
+                ["ftp://Test/link.txt"],
+                "ftp://Other/hello.txt",
+                {"action": "create_symlink"},
+            )
+        )
+    assert provider.created == []
+
+
+def test_create_symlink_rejects_root_missing_and_existing_paths():
+    provider = _SymlinkCreateProvider()
+    manager = RemoteOperationManager(_SessionManager(provider))
+
+    with pytest.raises(RemoteOperationError, match="root"):
+        manager.execute(
+            _Task(
+                ["ftp://Test/"],
+                "ftp://Test/hello.txt",
+                {"action": "create_symlink"},
+            )
+        )
+    with pytest.raises(RemoteOperationError, match="not found"):
+        manager.execute(
+            _Task(
+                ["ftp://Test/missing/link.txt"],
+                "ftp://Test/hello.txt",
+                {"action": "create_symlink"},
+            )
+        )
+    with pytest.raises(RemoteOperationError, match="already exists"):
+        manager.execute(
+            _Task(
+                ["ftp://Test/hello.txt"],
+                "ftp://Test/subdir/nested.txt",
+                {"action": "create_symlink"},
+            )
+        )
+    with pytest.raises(RemoteOperationError, match="not found"):
+        manager.execute(
+            _Task(
+                ["ftp://Test/link.txt"],
+                "ftp://Test/missing.txt",
+                {"action": "create_symlink"},
+            )
+        )
+    assert provider.created == []
+
+
+def test_create_symlink_reports_a_provider_without_symlink_support():
+    from app.plugin_system.api import RemoteFileSystemError
+
+    class UnsupportedProvider:
+        def listdir(self, path):
+            return [RemoteEntry("hello.txt", "/hello.txt", False, 5)]
+
+        def create_symlink(self, link_path, target_path):
+            raise RemoteFileSystemError(
+                "This remote file system does not support symbolic links."
+            )
+
+        def close(self):
+            pass
+
+    manager = RemoteOperationManager(
+        _SessionManager(UnsupportedProvider())
+    )
+
+    with pytest.raises(RemoteOperationError, match="does not support symbolic"):
+        manager.execute(
+            _Task(
+                ["ftp://Test/link.txt"],
+                "ftp://Test/hello.txt",
+                {"action": "create_symlink"},
+            )
+        )

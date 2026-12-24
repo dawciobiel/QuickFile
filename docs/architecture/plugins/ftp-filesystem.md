@@ -310,11 +310,12 @@ Kontrakt połączenia (`app/plugin_system/api.py`):
   najlepsza możliwa próba ustawienia zdalnego czasu modyfikacji (epoch UTC);
   domyślna implementacja nic nie robi, więc transfer kończy się sukcesem
   również na serwerze bez tej możliwości,
-* `RemoteFileSystem.mkdir(path)`, `remove(path, is_dir)` i
-  `rename(old_path, new_path)` — pojedyncze operacje mutujące używane przez
-  menedżera transferów do tworzenia katalogów i podmiany pliku tymczasowego;
-  starsze providery mogą ich nie implementować i wtedy zgłaszają
-  `RemoteFileSystemError`,
+* `RemoteFileSystem.mkdir(path)`, `remove(path, is_dir)`,
+  `rename(old_path, new_path)` i `create_symlink(link_path, target_path)` —
+  pojedyncze operacje mutujące używane przez menedżera transferów do tworzenia
+  katalogów i podmiany pliku tymczasowego oraz przez menedżera operacji
+  zdalnych do tworzenia dowiązań; starsze providery mogą ich nie implementować
+  i wtedy zgłaszają `RemoteFileSystemError`,
 * `RemoteFileSystem.home() -> str` — katalog startowy z profilu,
 * `RemoteFileSystem.set_host_key_prompt(prompt)` — opcjonalne wywołanie
   instalowane przez `RemoteSessionManager` i przekazywane do providerów
@@ -358,7 +359,7 @@ Kontrakt połączenia (`app/plugin_system/api.py`):
 
 ## Zachowanie providera FTP/FTPS
 
-`plugins/org.quickfile/ftp_filesystem/1.12.0/ftp_provider.py` używa
+`plugins/org.quickfile/ftp_filesystem/1.13.0/ftp_provider.py` używa
 `ftplib` ze standardowej biblioteki Pythona.
 
 * FTP: `ftplib.FTP`, FTPS: `ftplib.FTP_TLS` z `prot_p()` po zalogowaniu;
@@ -421,6 +422,11 @@ Kontrakt połączenia (`app/plugin_system/api.py`):
   Provider FTP/FTPS nie rozwiązuje celu, więc wpis ma `is_symlink=True`,
   `link_target` z surowym celem, `is_broken_symlink=False` i `is_dir=False`
   nawet dla dowiązania do katalogu.
+* Tworzenie dowiązania używa `SITE SYMLINK <target> <link>` (kolejność celu i
+  linku wymagana przez ProFTPD `mod_site_misc`). Odpowiedź `500`, `502` lub
+  `504` jest mapowana na `RemoteFileSystemError` z komunikatem o braku
+  wsparcia symbolicznych dowiązań; argumenty zawierające `\r` lub `\n` są
+  odrzucane przed wysłaniem polecenia.
 * Połączenie jest nawiązywane leniwie przy pierwszym `listdir()`, z limitem
   czasu 20 s; tryb pasywny jest włączony jawnie.
 * Błąd logowania `530` jest mapowany na `RemoteAuthenticationError`, pozostałe
@@ -456,7 +462,7 @@ Kontrakt połączenia (`app/plugin_system/api.py`):
 
 ## Zachowanie providera SFTP
 
-`plugins/org.quickfile/ftp_filesystem/1.12.0/sftp_provider.py` używa `paramiko`
+`plugins/org.quickfile/ftp_filesystem/1.13.0/sftp_provider.py` używa `paramiko`
 do połączenia SSH i sesji SFTP. `FtpFileSystemPlugin.create_filesystem()`
 wybiera ten provider, gdy profil ma protokół `sftp`; dla `ftp` i `ftps`
 pozostaje `FtpFileSystem`.
@@ -552,8 +558,10 @@ pozostaje `FtpFileSystem`.
   (uprawnienia nadal pochodzą z `lstat`). Cel, którego nie da się rozwiązać
   (brakujący, pętla, poza dostępnym katalogiem lub odrzucony przez serwer),
   ustawia `is_broken_symlink=True` i pozostawia wpis jako plik (`is_dir=False`)
-  z metadanymi z `lstat`. Odczyt i pobieranie linku do pliku podążają za
-  celem, a usunięcie dowiązania usuwa sam link.
+  z metadanymi z `lstat`. Bezpośredni odczyt pliku spod ścieżki dowiązania
+  podąża za celem, ale menedżer transferów zachowuje link przez
+  `create_symlink(target, link)` zamiast kopiować treść celu, a usunięcie
+  dowiązania usuwa sam link.
 * Pobieranie i wysyłanie strumieniują pliki fragmentami po 32 KiB, wywołując
   `checkpoint()` przed każdym fragmentem oraz `progress(len(chunk))` po jego
   zapisaniu lub wysłaniu. Anulowanie (`RemoteTransferCancelled`) albo błąd
@@ -566,10 +574,11 @@ pozostaje `FtpFileSystem`.
   działają na uchwytach SFTP bez plików lokalnych; `copy_file()` otwiera
   uchwyt źródłowy i docelowy na tej samej sesji i przepisuje fragmenty
   naprzemiennie, z `seek(offset)` przy wznawianiu.
-* `mkdir()`, `remove()` (`remove` dla pliku, `rmdir` dla katalogu) i
-  `rename()` są mapowane odpowiednio na `mkdir`, `remove`/`rmdir` oraz
-  `rename` w SFTP. Korzystają z nich menedżer transferów i menedżer operacji
-  zdalnych.
+* `mkdir()`, `remove()` (`remove` dla pliku, `rmdir` dla katalogu),
+  `rename()` i `create_symlink()` są mapowane odpowiednio na `mkdir`,
+  `remove`/`rmdir`, `rename` oraz `symlink(target, link)` w SFTP (Paramiko
+  tworzy dowiązanie pod `link`, wskazujące `target`). Korzystają z nich
+  menedżer transferów i menedżer operacji zdalnych.
 * `listdir`, transfery i mutacje współdzielą tę samą blokadę `RLock` co
   provider FTP, więc odświeżenie panelu nie przerywa transferu.
 
@@ -607,14 +616,17 @@ Menedżer transferu (`app/remote/transfer.py`) działa w wątku puli zadań:
    zdalne→zdalne plan odrzuca skopiowanie lub przeniesienie katalogu do
    niego samego albo do potomka na tym samym połączeniu oraz przeniesienie
    zdalnego korzenia `/`; plik kopiowany na siebie jest pomijany, a pominięte
-   kolizje nie trafiają do listy usuwanych źródeł. Rekurencyjne pobieranie,
-   wysyłanie i kopiowanie zdalne pomijają zdalne dowiązania katalogowe
-   (`is_dir` i `is_symlink`), uszkodzone dowiązania oraz lokalne dowiązania do
-   katalogów i uszkodzone dowiązania lokalne; dowiązania do plików są
-   transferowane jak pliki, a odczyt podąża za ich celem. Plan wysyłania i
-   kopiowania zdalnego odmawia utworzenia plików przez istniejące zdalne
-   dowiązanie katalogowe (`A remote symbolic link already uses the name
-   '{name}'.`).
+   kolizje nie trafiają do listy usuwanych źródeł. Dowiązania symboliczne są
+   przenoszone, kopiowane i wysyłane jako same dowiązania: ich cel nie jest
+   odczytywany ani kopiowany, a surowy cel z lokalnego `readlink` albo
+   zdalnego `link_target` zostaje zapisany w nowym linku (dla pobierania
+   lokalne `os.symlink`, dla wysyłania i kopiowania zdalnego
+   `provider.create_symlink`). Dowiązanie zdalne bez podanego przez serwer
+   celu jest pomijane z ostrzeżeniem, bo nie da się go wiernie odtworzyć.
+   Plan wysyłania i kopiowania zdalnego odmawia utworzenia plików przez
+   istniejące zdalne dowiązanie katalogowe (`A remote symbolic link already
+   uses the name '{name}'.`), a kolizja z istniejącym dowiązaniem jest
+   pomijana bez `overwrite` albo zastępowana nowym dowiązaniem.
 2. Tworzy katalogi lokalne przez `os.makedirs` albo zdalne przez `MKD`
    (SFTP `mkdir`).
 3. Pobiera plik do ukrytego, stałego pliku częściowego `.nazwa.qfpart`
@@ -682,13 +694,27 @@ po jego sukcesie:
 
 ## Operacje zdalne
 
-Tworzenie katalogu, zmiana nazwy i usuwanie są dostępne z tych samych menu i
-skrótów co dla plików lokalnych. `DialogHandler` rozpoznaje ścieżkę zdalną i
-zamiast `FileManager` kolejkuje zadanie `TaskType.REMOTE_OPERATION`; lokalna
-ścieżka nadal trafia do dotychczasowego kodu.
+Tworzenie katalogu, dowiązania symbolicznego, zmiana nazwy i usuwanie są
+dostępne z tych samych menu i skrótów co dla plików lokalnych. `DialogHandler`
+rozpoznaje ścieżkę zdalną i zamiast `FileManager` kolejkuje zadanie
+`TaskType.REMOTE_OPERATION`; lokalna ścieżka nadal trafia do dotychczasowego
+kodu.
 
 * **Nowy katalog** — `MKD` (SFTP `mkdir`) w bieżącym katalogu panelu; nazwa
   nie może być pusta, nie może zawierać `/` ani `\`.
+* **Utwórz dowiązanie** — `ApplicationLogicHandler.create_link()` wybiera
+  zaznaczony element jako cel i katalog nieaktywnego panelu (albo aktywnego,
+  gdy nieaktywny nie istnieje) jako miejsce utworzenia linku. Oba adresy muszą
+  należeć do tego samego połączenia; mieszanie lokalizacji lokalnej i zdalnej
+  lub dwóch profili jest odrzucane komunikatem. `DialogHandler` pyta o nazwę
+  linku (domyślnie nazwę celu), a `RemoteOperationManager` sprawdza korzeń,
+  istnienie katalogu nadrzędnego, brak kolizji nazwy i istnienie celu, po czym
+  zapisuje cel względem katalogu linku (`posixpath.relpath`) i wywołuje
+  `provider.create_symlink(link_path, target_path)`. Provider SFTP używa
+  `sftp.symlink(target, link)`; provider FTP/FTPS wysyła
+  `SITE SYMLINK <target> <link>` (składnia ProFTPD `mod_site_misc`) i przy
+  odpowiedzi `500`/`502`/`504` zgłasza czytelny błąd o braku wsparcia serwera.
+  Argumenty z `\r`/`\n` są odrzucane przed wysłaniem polecenia.
 * **Zmień nazwę** — `RNFR`/`RNTO` (SFTP `rename`) w tym samym katalogu i na
   tym samym połączeniu; nazwa docelowa nie może już istnieć.
 * **Usuń** — okno potwierdzenia informuje, że operacja jest trwała, a katalogi
@@ -700,9 +726,9 @@ zamiast `FileManager` kolejkuje zadanie `TaskType.REMOTE_OPERATION`; lokalna
   Anulowanie jest sprawdzane przed każdym elementem; częściowo wykonane
   usuwanie zostaje na serwerze i widać je po odświeżeniu.
 
-Wszystkie trzy akcje wywołują `ensure_session()`, więc brak hasła jest
-uzupełniany przed rozpoczęciem zadania. Operacje działają w wątku puli zadań,
-raportują postęp i mogą być wstrzymane lub anulowane. Po sukcesie oba panele są
+Wszystkie akcje wywołują `ensure_session()`, więc brak hasła jest uzupełniany
+przed rozpoczęciem zadania. Operacje działają w wątku puli zadań, raportują
+postęp i mogą być wstrzymane lub anulowane. Po sukcesie oba panele są
 odświeżane. Korzeń zdalny (`/`) nie może być zmieniany ani usunięty.
 
 ## Panele i wątki
@@ -738,9 +764,9 @@ panelu oraz — dla operacji dwupanelowych — panel nieaktywny. Gdy którakolwi
 „Ta operacja nie jest jeszcze obsługiwana dla plików zdalnych.”
 
 Dotyczy to m.in. terminala, wyszukiwania, właściwości, tworzenia plików,
-archiwizacji, sum kontrolnych, rozmiaru katalogu, dowiązań, ulubionych
-i synchronizacji. Dzięki temu `ftp://...` nigdy nie trafia do `os`, `shutil`
-ani lokalnych wtyczek.
+archiwizacji, sum kontrolnych, rozmiaru katalogu, ulubionych i synchronizacji.
+Dzięki temu `ftp://...` nigdy nie trafia do `os`, `shutil` ani lokalnych
+wtyczek.
 
 Kopiowanie i przenoszenie są wyjątkami: `copy_selected_item()` i
 `move_selected_item()` nie są już blokowane, ale zamiast lokalnej wtyczki
@@ -748,9 +774,10 @@ uruchamiają `RemoteTransferManager`. Dzięki temu F5 i F6 obsługują wszystkie
 kierunki — lokalny↔zdalny oraz zdalny↔zdalny — a pozostałe operacje nadal nie
 trafiają do kodu lokalnego.
 
-Tworzenie katalogu, zmiana nazwy i usuwanie również mają osobne gałęzie
-zdalne (`RemoteOperationManager`). Ich lokalne odpowiedniki pozostają bez zmian,
-a mieszane zaznaczenie lokalno-zdalne jest odrzucane z komunikatem.
+Tworzenie katalogu, dowiązania symbolicznego, zmiana nazwy i usuwanie również
+mają osobne gałęzie zdalne (`RemoteOperationManager`). Ich lokalne
+odpowiedniki pozostają bez zmian, a mieszane zaznaczenie lokalno-zdalne jest
+odrzucane z komunikatem.
 
 ## Ograniczenia etapu
 
@@ -788,12 +815,16 @@ a mieszane zaznaczenie lokalno-zdalne jest odrzucane z komunikatem.
 * Dowiązania symboliczne: SFTP rozwiązuje cel przez `readlink`/`stat` i
   oznacza nierozwiązywalne linki jako uszkodzone, natomiast FTP/FTPS pokazuje
   tylko metadane z `MLSD`/`LIST` i nie rozwiązuje celu, więc link do katalogu
-  jest tam traktowany jak plik. Host pomija katalogowe i uszkodzone dowiązania
-  w rekurencyjnych transferach, odmawia zapisu przez zdalne dowiązanie
-  katalogowe i wznawiania do dowiązania `.qfpart`, a usuwanie traktuje link
-  jak liść. Nie ma jeszcze tworzenia dowiązań zdalnych ani przenoszenia
-  dowiązań z zachowaniem samego linku — link do pliku jest kopiowany jako
-  zwykły plik z treścią celu.
+  jest tam traktowany jak plik. Host zachowuje same dowiązania w rekurencyjnych
+  transferach (pobieranie, wysyłanie, kopiowanie i przenoszenie zdalne), nie
+  podążając za celem ani nie usuwając go; surowy cel jest zapisywany w nowym
+  linku, a linki bez znanego celu są pomijane z ostrzeżeniem. Tworzenie
+  dowiązania z menu jest dostępne przez SFTP (`sftp.symlink`) oraz FTP/FTPS z
+  `SITE SYMLINK` (ProFTPD `mod_site_misc`); serwer bez tej komendy zwraca
+  czytelny błąd. Interfejs wymaga istniejącego celu i zapisuje go względem
+  katalogu linku; nie tworzy celowo uszkodzonych dowiązań. Host nadal odmawia
+  zapisu przez zdalne dowiązanie katalogowe i wznawiania do dowiązania
+  `.qfpart`, a usuwanie traktuje link jak liść.
 * Brak kosza, uprawnień i metadanych systemowych poza tym, co zwróci serwer.
 
 ## Testy
@@ -815,8 +846,8 @@ a mieszane zaznaczenie lokalno-zdalne jest odrzucane z komunikatem.
   kopiowanie `copy_file` z wznowieniem, anulowanie i ponowne łączenie po
   błędzie. Testy dowiązań symbolicznych sprawdzają cele względne,
   bezwzględne, katalogowe, uszkodzone, zapętlone i poza katalogiem testowym,
-  brak wsparcia `readlink`, pobieranie i usuwanie linku bez modyfikowania
-  celu.
+  brak wsparcia `readlink`, tworzenie dowiązań plików i katalogów przez
+  `create_symlink()`, pobieranie i usuwanie linku bez modyfikowania celu.
 * `tests/unit/test_remote_ssh_config.py` — brak pliku configu, dopasowanie
   bloków `Host` i wildcardów, pierwszeństwo użytkownika i portu z profilu,
   rozwinięcie `IdentityFile`, parsowanie i rozwinięcie tokenów `ProxyJump`
@@ -883,7 +914,9 @@ a mieszane zaznaczenie lokalno-zdalne jest odrzucane z komunikatem.
   z `pyftpdlib` na pętli zwrotnej, `MLSD`, fallback `LIST`, UTF-8, złe hasło,
   pobieranie i wysyłanie z `REST`/offsetem, `MFMT`, `MKD`/`RNFR`/`RMD`,
   anulowanie, odrzucenie zerwanego połączenia, a także metadane dowiązań
-  symbolicznych w parserze `LIST` i faktach `MLSD`; lokalny serwer FTPS
+  symbolicznych w parserze `LIST` i faktach `MLSD`, składnię
+  `SITE SYMLINK <target> <link>`, odrzucanie znaków nowej linii i błąd przy
+  serwerze bez wsparcia; lokalny serwer FTPS
   (`pyftpdlib` + `pyopenssl`) sprawdza weryfikację certyfikatu wobec
   systemowego CA i nazwy hosta (także niezgodnej nazwy), okno
   Trust/Cancel/brak callbacku przed wysłaniem poświadczeń, zapis odcisku
@@ -899,15 +932,22 @@ a mieszane zaznaczenie lokalno-zdalne jest odrzucane z komunikatem.
   wznawianie pobierania i wysyłania z `.qfpart` (także po anulowaniu), czysta
   podmiana plików, zachowywanie i pomijanie znacznika czasu, anulowanie przed
   pierwszym plikiem oraz przenoszenie z usuwaniem źródła i zachowaniem
-  pominiętych plików. Testy symlinków sprawdzają pomijanie katalogowych i
-  uszkodzonych dowiązań w pobieraniu oraz kopiowaniu zdalnym, odmowę zapisu
-  przez zdalne dowiązanie katalogowe i zastąpienie dowiązania `.qfpart`.
+  pominiętych plików. Testy symlinków sprawdzają zachowanie samych dowiązań w
+  pobieraniu, wysyłaniu, kopiowaniu i przenoszeniu zdalnym (w tym uszkodzone i
+  katalogowe linki lokalne), zastępowanie kolizji linku, odmowę zapisu przez
+  zdalne dowiązanie katalogowe i zastąpienie dowiązania `.qfpart`.
 * `tests/unit/test_remote_transfer_dialog.py` — typ zadania, kierunek, limit
   prędkości, znacznik czasu oraz tryb przenoszenia okna transferu.
-* `tests/unit/test_remote_operations.py` — `MKD`, `RNFR`/`RNTO`, usuwanie pliku
-  i całego drzewa, kolizje nazw, korzeń, anulowanie, utrata sesji przy błędzie
-  logowania oraz usuwanie dowiązań symbolicznych jako liści bez wchodzenia w
-  cel.
+* `tests/unit/test_remote_operations.py` — `MKD`, `RNFR`/`RNTO`, tworzenie
+  dowiązań symbolicznych z celem względnym i walidacją połączenia, korzenia,
+  kolizji i brakującego celu, usuwanie pliku i całego drzewa, kolizje nazw,
+  korzeń, anulowanie, utrata sesji przy błędzie logowania oraz usuwanie
+  dowiązań symbolicznych jako liści bez wchodzenia w cel.
+* `tests/unit/test_dialog_handler.py` i
+  `tests/unit/test_application_logic_handler.py` — routing operacji zdalnych i
+  lokalnych, w tym tworzenie dowiązania między panelami zdalnymi, odrzucanie
+  mieszanych lokalizacji i różnych połączeń oraz domyślna ścieżka lokalnego
+  dowiązania.
 * `tests/unit/test_remote_view.py` — model, tło, brak pytania o hasło przy
   przywracaniu karty, synchroniczne `ensure_session()` przed transferem,
   użycie zapisanego hasła lub frazy hasła klucza, brak pytania dla klucza bez
