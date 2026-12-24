@@ -2110,6 +2110,45 @@ def test_listing_exposes_the_modification_time_as_an_epoch(
     assert abs(entries["hello.txt"].modified_epoch - fixed) < 1
 
 
+def test_create_symlink_creates_file_and_directory_links(
+    provider_module, sftp_server
+):
+    root = sftp_server["root"]
+    filesystem = _trusted(provider_module, _profile(sftp_server), "pass")
+    try:
+        filesystem.create_symlink("/file_link", "hello.txt")
+        filesystem.mkdir("/dir")
+        filesystem.create_symlink("/dir/file_link", "../hello.txt")
+        filesystem.create_symlink("/dir/dir_link", "..")
+        entries = {entry.name: entry for entry in filesystem.listdir("/")}
+        nested = {
+            entry.name: entry for entry in filesystem.listdir("/dir")
+        }
+    finally:
+        filesystem.close()
+
+    assert os.readlink(root / "file_link") == "hello.txt"
+    assert entries["file_link"].is_symlink is True
+    assert entries["file_link"].is_broken_symlink is False
+    assert entries["file_link"].link_target == "hello.txt"
+    assert nested["file_link"].is_symlink is True
+    assert nested["file_link"].link_target == "../hello.txt"
+    assert nested["dir_link"].is_symlink is True
+    assert nested["dir_link"].is_dir is True
+    assert (root / "dir" / "dir_link" / "subdir").is_dir()
+
+
+def test_create_symlink_requires_both_paths(provider_module, sftp_server):
+    filesystem = _trusted(provider_module, _profile(sftp_server), "pass")
+    try:
+        with pytest.raises(RemoteFileSystemError):
+            filesystem.create_symlink("", "hello.txt")
+        with pytest.raises(RemoteFileSystemError):
+            filesystem.create_symlink("/link", "")
+    finally:
+        filesystem.close()
+
+
 def test_listing_reports_symlink_targets_and_types(
     provider_module, sftp_server
 ):

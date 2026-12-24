@@ -405,7 +405,7 @@ def test_plugin_metadata_declares_the_schemes_it_handles(plugin_dir):
     with open(os.path.join(plugin_dir, "metadata.json"), encoding="utf-8") as handle:
         metadata = json.load(handle)
 
-    assert metadata["version"] == "1.12.0"
+    assert metadata["version"] == "1.13.0"
     assert metadata["type"] == "remote_filesystem"
     assert metadata["schemes"] == ["ftp", "ftps", "sftp"]
     assert metadata["sandboxed"] is False
@@ -1474,6 +1474,59 @@ def test_copy_file_within_one_provider_resumes_from_the_offset(
     assert sum(chunks) == 15000
     with open(os.path.join(root, "target.bin.qfpart"), "rb") as handle:
         assert handle.read() == payload
+
+
+def test_create_symlink_sends_site_symlink_with_target_first(
+    provider_module, ftp_server
+):
+    class FakeClient:
+        def __init__(self):
+            self.commands = []
+
+        def sendcmd(self, command):
+            self.commands.append(command)
+            return "200 SITE SYMLINK successful"
+
+    filesystem = provider_module.FtpFileSystem(_profile(ftp_server), "pass")
+    client = FakeClient()
+    filesystem._ensure_connected = lambda: client
+    try:
+        filesystem.create_symlink("/pub/link.txt", "../target.txt")
+    finally:
+        filesystem.close()
+
+    assert client.commands == ["SITE SYMLINK ../target.txt /pub/link.txt"]
+
+
+def test_create_symlink_reports_a_server_without_site_symlink_support(
+    provider_module, ftp_server
+):
+    filesystem = provider_module.FtpFileSystem(_profile(ftp_server), "pass")
+    try:
+        with pytest.raises(
+            RemoteFileSystemError, match="does not support symbolic links"
+        ):
+            filesystem.create_symlink("/link.txt", "hello.txt")
+    finally:
+        filesystem.close()
+
+
+def test_create_symlink_rejects_line_breaks_before_connecting(
+    provider_module, ftp_server
+):
+    class FakeClient:
+        def sendcmd(self, command):
+            pytest.fail(f"unexpected command: {command}")
+
+    filesystem = provider_module.FtpFileSystem(_profile(ftp_server), "pass")
+    filesystem._ensure_connected = lambda: FakeClient()
+    try:
+        with pytest.raises(RemoteFileSystemError, match="line break"):
+            filesystem.create_symlink("/link", "hello.txt\nDELE /hello.txt")
+        with pytest.raises(RemoteFileSystemError, match="line break"):
+            filesystem.create_symlink("/link\r\nDELE /hello.txt", "hello.txt")
+    finally:
+        filesystem.close()
 
 
 def test_upload_with_offset_resumes_an_interrupted_upload(

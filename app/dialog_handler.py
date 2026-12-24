@@ -736,6 +736,71 @@ class DialogHandler:
                 clear_selection=True,
             )
 
+    def create_remote_symlink(self, target_url, link_dir_url):
+        """Queues creation of a symbolic link on one remote connection."""
+        target = parse_remote_path(target_url)
+        link_dir = parse_remote_path(link_dir_url)
+        if target is None or link_dir is None:
+            QMessageBox.warning(
+                self.main_window,
+                translation_manager.translate("DialogHandler", "Remote Connection"),
+                translation_manager.translate(
+                    "DialogHandler",
+                    "Creating a symbolic link between local and remote locations is not supported.",
+                ),
+            )
+            return
+        if (
+            target.scheme != link_dir.scheme
+            or target.profile.casefold() != link_dir.profile.casefold()
+        ):
+            QMessageBox.warning(
+                self.main_window,
+                translation_manager.translate("DialogHandler", "Remote Connection"),
+                translation_manager.translate(
+                    "DialogHandler",
+                    "A remote symbolic link must stay on the same connection.",
+                ),
+            )
+            return
+
+        default_name = posixpath.basename(target.path) or target.profile
+        name, ok = QInputDialog.getText(
+            self.main_window,
+            translation_manager.translate("DialogHandler", "Create Link"),
+            translation_manager.translate("DialogHandler", "Link name:"),
+            text=default_name,
+        )
+        name = (name or "").strip()
+        if not ok or self._remote_name_is_invalid(name):
+            return
+        link_url = build_remote_path(
+            link_dir.scheme,
+            link_dir.profile,
+            posixpath.join(link_dir.path, name),
+        )
+        if link_url == str(target):
+            QMessageBox.warning(
+                self.main_window,
+                translation_manager.translate("DialogHandler", "Invalid Name"),
+                translation_manager.translate(
+                    "DialogHandler",
+                    "The symbolic link must have a different name than its target.",
+                ),
+            )
+            return
+        action_logger.log_action(
+            "create_symlink", link=link_url, target=str(target)
+        )
+        browser = getattr(self.main_window, "folder_browser", None)
+        if browser is not None:
+            self._queue_remote_operation(
+                browser,
+                "create_symlink",
+                [link_url],
+                destination_path=str(target),
+            )
+
     def _delete_remote_items(self, selected_paths):
         answer = QMessageBox.question(
             self.main_window,

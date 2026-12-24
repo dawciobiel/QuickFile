@@ -316,6 +316,74 @@ def test_remote_directory_name_with_separator_is_rejected(dialog_handler, mocker
     dialog_handler.task_queue_manager.add_task.assert_not_called()
 
 
+def test_create_remote_symlink_queues_an_operation(dialog_handler, mocker):
+    dialog_handler.main_window.folder_browser.active_panel_widget.file_view.ensure_session.return_value = True
+    mocker.patch(
+        "app.dialog_handler.QInputDialog.getText",
+        return_value=("alias.txt", True),
+    )
+
+    dialog_handler.create_remote_symlink(
+        "ftp://Work/docs/hello.txt", "ftp://Work/links"
+    )
+
+    task = dialog_handler.task_queue_manager.add_task.call_args.args[0]
+    assert task.type == TaskType.REMOTE_OPERATION
+    assert task.source_paths == ["ftp://Work/links/alias.txt"]
+    assert task.destination_path == "ftp://Work/docs/hello.txt"
+    assert task.options == {"action": "create_symlink"}
+
+
+def test_create_remote_symlink_rejects_a_mixed_location(dialog_handler, mocker):
+    warning = mocker.patch("app.dialog_handler.QMessageBox.warning")
+
+    dialog_handler.create_remote_symlink("ftp://Work/hello.txt", "/tmp")
+
+    warning.assert_called_once()
+    dialog_handler.task_queue_manager.add_task.assert_not_called()
+
+
+def test_create_remote_symlink_rejects_another_connection(dialog_handler, mocker):
+    warning = mocker.patch("app.dialog_handler.QMessageBox.warning")
+
+    dialog_handler.create_remote_symlink(
+        "ftp://Work/hello.txt", "ftp://Other/links"
+    )
+
+    warning.assert_called_once()
+    dialog_handler.task_queue_manager.add_task.assert_not_called()
+
+
+def test_create_remote_symlink_rejects_an_invalid_name(dialog_handler, mocker):
+    warning = mocker.patch("app.dialog_handler.QMessageBox.warning")
+    mocker.patch(
+        "app.dialog_handler.QInputDialog.getText",
+        return_value=("bad/name", True),
+    )
+
+    dialog_handler.create_remote_symlink(
+        "ftp://Work/hello.txt", "ftp://Work/links"
+    )
+
+    warning.assert_called_once()
+    dialog_handler.task_queue_manager.add_task.assert_not_called()
+
+
+def test_create_remote_symlink_rejects_the_target_name(dialog_handler, mocker):
+    warning = mocker.patch("app.dialog_handler.QMessageBox.warning")
+    mocker.patch(
+        "app.dialog_handler.QInputDialog.getText",
+        return_value=("link", True),
+    )
+
+    dialog_handler.create_remote_symlink(
+        "ftp://Work/docs/link", "ftp://Work/docs"
+    )
+
+    warning.assert_called_once()
+    dialog_handler.task_queue_manager.add_task.assert_not_called()
+
+
 def test_rename_remote_item_queues_an_operation(dialog_handler, mocker):
     dialog_handler.ui_state_provider.get_current_selected_path.return_value = (
         "ftp://Work/docs/old.txt"

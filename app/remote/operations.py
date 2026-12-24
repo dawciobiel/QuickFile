@@ -48,6 +48,8 @@ class RemoteOperationManager:
         try:
             if action == "create_directory":
                 result = self._create_directory(task)
+            elif action == "create_symlink":
+                result = self._create_symlink(task)
             elif action == "rename":
                 result = self._rename(task)
             elif action == "delete":
@@ -83,6 +85,49 @@ class RemoteOperationManager:
         provider.mkdir(parsed.path)
         task.set_details(name)
         return {"action": "create_directory", "path": str(parsed)}
+
+    def _create_symlink(self, task):
+        link = self._parsed(task.source_paths[0])
+        target = self._parsed(task.destination_path)
+        if link.path == "/":
+            raise self._root_error()
+        if (
+            link.scheme != target.scheme
+            or link.profile.casefold() != target.profile.casefold()
+        ):
+            raise RemoteOperationError(
+                translation_manager.translate(
+                    "RemoteOperation",
+                    "A remote symbolic link must stay on the same connection.",
+                )
+            )
+
+        provider = self._provider_for(link)
+        parent, name = posixpath.split(link.path)
+        if parent != "/":
+            grandparent, parent_name = posixpath.split(parent)
+            parent_entry = self._entry(provider, grandparent, parent_name)
+            if parent_entry is None or not parent_entry.is_dir:
+                raise self._missing_error(str(link))
+        if self._entry(provider, parent or "/", name) is not None:
+            raise self._exists_error(name)
+
+        if target.path == "/":
+            target_exists = True
+        else:
+            target_parent, target_name = posixpath.split(target.path)
+            target_exists = (
+                self._entry(provider, target_parent or "/", target_name)
+                is not None
+            )
+        if not target_exists:
+            raise self._missing_error(str(target))
+
+        # Relative targets keep the link valid inside a chrooted server root.
+        link_target = posixpath.relpath(target.path, parent or "/")
+        provider.create_symlink(link.path, link_target)
+        task.set_details(name)
+        return {"action": "create_symlink", "path": link.path}
 
     def _rename(self, task):
         old = self._parsed(task.source_paths[0])

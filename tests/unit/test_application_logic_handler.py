@@ -83,6 +83,81 @@ def test_local_path_is_not_blocked(mock_show_info, app_logic_handler):
     app_logic_handler.favorites_manager.add_favorite.assert_called_once_with("/tmp")
     mock_show_info.assert_not_called()
 
+
+def test_create_link_between_remote_paths_uses_the_remote_dialog(
+    app_logic_handler,
+):
+    app_logic_handler.ui_state_provider.get_current_selected_path.return_value = (
+        "ftp://Work/docs/a.txt"
+    )
+    app_logic_handler.ui_state_provider.get_inactive_panel_path.return_value = (
+        "ftp://Work/links"
+    )
+
+    app_logic_handler.create_link()
+
+    app_logic_handler.dialog_handler.create_remote_symlink.assert_called_once_with(
+        "ftp://Work/docs/a.txt", "ftp://Work/links"
+    )
+    plugin_manager = app_logic_handler.task_queue_manager.plugin_manager
+    plugin_manager.get_symlink_plugin.assert_not_called()
+
+
+@patch('app.application_logic_handler.QMessageBox.warning')
+def test_create_link_rejects_a_mixed_local_and_remote_location(
+    mock_warning, app_logic_handler
+):
+    app_logic_handler.ui_state_provider.get_current_selected_path.return_value = (
+        "ftp://Work/docs/a.txt"
+    )
+    app_logic_handler.ui_state_provider.get_inactive_panel_path.return_value = (
+        "/tmp/links"
+    )
+
+    app_logic_handler.create_link()
+
+    mock_warning.assert_called_once()
+    app_logic_handler.dialog_handler.create_remote_symlink.assert_not_called()
+
+
+@patch('app.application_logic_handler.QMessageBox.warning')
+def test_create_link_rejects_two_remote_connections(
+    mock_warning, app_logic_handler
+):
+    app_logic_handler.ui_state_provider.get_current_selected_path.return_value = (
+        "ftp://Work/docs/a.txt"
+    )
+    app_logic_handler.ui_state_provider.get_inactive_panel_path.return_value = (
+        "ftp://Other/links"
+    )
+
+    app_logic_handler.create_link()
+
+    mock_warning.assert_called_once()
+    app_logic_handler.dialog_handler.create_remote_symlink.assert_not_called()
+
+
+def test_create_link_between_local_paths_uses_the_local_plugin(
+    app_logic_handler,
+):
+    plugin = MagicMock()
+    app_logic_handler.task_queue_manager.plugin_manager.get_symlink_plugin.return_value = (
+        plugin
+    )
+    app_logic_handler.ui_state_provider.get_current_selected_path.return_value = (
+        "/tmp/a.txt"
+    )
+    app_logic_handler.ui_state_provider.get_inactive_panel_path.return_value = (
+        "/tmp/links"
+    )
+
+    app_logic_handler.create_link()
+
+    plugin.create_link.assert_called_once_with(
+        "/tmp/a.txt", "/tmp/links", app_logic_handler.main_window
+    )
+    app_logic_handler.ui_state_provider.folder_browser.refresh_all_views.assert_called_once()
+
 @patch('app.application_logic_handler.subprocess.Popen')
 def test_execute_external_command_with_f_placeholder(mock_popen, app_logic_handler):
     """Test that %f is correctly replaced and quoted."""

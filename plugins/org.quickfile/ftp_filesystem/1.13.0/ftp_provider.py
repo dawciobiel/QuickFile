@@ -767,3 +767,29 @@ class FtpFileSystem(RemoteFileSystem):
             f"Could not rename '{old_path}' to '{new_path}'",
             lambda client: client.rename(old_path, new_path),
         )
+
+    def create_symlink(self, link_path, target_path):
+        if not link_path or not target_path:
+            raise RemoteFileSystemError(
+                "Could not create a symbolic link without a path and target."
+            )
+        for value in (link_path, target_path):
+            if "\r" in value or "\n" in value:
+                raise RemoteFileSystemError(
+                    "Could not create a symbolic link with a line break in a path."
+                )
+
+        def operation(client):
+            try:
+                # ProFTPD mod_site_misc syntax: target first, then the link.
+                client.sendcmd(f"SITE SYMLINK {target_path} {link_path}")
+            except ftplib.error_perm as error:
+                if str(error)[:3] in ("500", "502", "504"):
+                    raise RemoteFileSystemError(
+                        "The FTP server does not support symbolic links (SITE SYMLINK)."
+                    ) from error
+                raise
+
+        self._transfer(
+            f"Could not create the symbolic link '{link_path}'", operation
+        )

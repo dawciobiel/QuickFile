@@ -817,3 +817,13 @@ class SftpFileSystem(RemoteFileSystem):
             f"Could not rename '{old_path}' to '{new_path}'",
             lambda sftp: sftp.rename(old_path, new_path),
         )
+
+    def create_symlink(self, link_path, target_path):
+        if not link_path or not target_path:
+            raise RemoteFileSystemError(
+                "Could not create a symbolic link without a path and target."
+            )
+        self._transfer(
+            f"Could not create the symbolic link '{link_path}'",
+            lambda sftp: sftp.symlink(target_path, link_path),
+        )

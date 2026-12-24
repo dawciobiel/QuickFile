@@ -22,7 +22,7 @@ from app.admin_relaunch import (
 )
 from app.task_queue_manager import Task, TaskType, TaskStatus
 from app.translation_manager import translation_manager
-from app.remote.paths import is_remote_path
+from app.remote.paths import is_remote_path, parse_remote_path
 from app.file_association_manager import FileAction
 from utils.dialogs import show_error_message, show_info_message
 from utils.select_dialog import SelectDialog
@@ -826,8 +826,6 @@ class ApplicationLogicHandler(QObject):
 
     @handle_error
     def create_link(self, checked=False):
-        if self._remote_action_blocked():
-            return
         source_path = self.ui_state_provider.get_current_selected_path()
         if not source_path:
             QMessageBox.warning(
@@ -842,6 +840,44 @@ class ApplicationLogicHandler(QObject):
         link_dir = self.ui_state_provider.get_inactive_panel_path()
         if not link_dir:
             link_dir = self.ui_state_provider.get_active_panel_path()
+
+        source_is_remote = is_remote_path(source_path)
+        link_dir_is_remote = is_remote_path(link_dir)
+        if source_is_remote or link_dir_is_remote:
+            if not (source_is_remote and link_dir_is_remote):
+                QMessageBox.warning(
+                    self.main_window,
+                    translation_manager.translate(
+                        "ApplicationLogicHandler", "Remote Connection"
+                    ),
+                    translation_manager.translate(
+                        "ApplicationLogicHandler",
+                        "Creating a symbolic link between local and remote locations is not supported.",
+                    ),
+                )
+                return
+            source_parsed = parse_remote_path(source_path)
+            link_dir_parsed = parse_remote_path(link_dir)
+            if (
+                source_parsed is None
+                or link_dir_parsed is None
+                or source_parsed.scheme != link_dir_parsed.scheme
+                or source_parsed.profile.casefold()
+                != link_dir_parsed.profile.casefold()
+            ):
+                QMessageBox.warning(
+                    self.main_window,
+                    translation_manager.translate(
+                        "ApplicationLogicHandler", "Remote Connection"
+                    ),
+                    translation_manager.translate(
+                        "ApplicationLogicHandler",
+                        "A remote symbolic link must stay on the same connection.",
+                    ),
+                )
+                return
+            self.dialog_handler.create_remote_symlink(source_path, link_dir)
+            return
 
         plugin = self.task_queue_manager.plugin_manager.get_symlink_plugin()
         if plugin:
