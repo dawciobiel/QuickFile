@@ -1405,8 +1405,58 @@ def test_listing_returns_sizes_dates_permissions_and_utf8_names(
     assert entries["hello.txt"].path == "/hello.txt"
     assert len(entries["hello.txt"].modified) == 19
     assert len(entries["hello.txt"].permissions) == 9
+    local = (sftp_server["root"] / "hello.txt").stat()
+    assert entries["hello.txt"].owner == str(local.st_uid)
+    assert entries["hello.txt"].group == str(local.st_gid)
+    assert entries["hello.txt"].mode == stat.S_IMODE(local.st_mode)
     assert entries["zażółć.txt"].size == 5
     assert [entry.name for entry in nested] == ["nested.txt"]
+
+
+def test_listing_reports_symlink_permissions_from_the_link_itself(
+    provider_module, sftp_server
+):
+    root = sftp_server["root"]
+    os.symlink("hello.txt", root / "file_link")
+
+    filesystem = _trusted(provider_module, _profile(sftp_server), "pass")
+    try:
+        entries = {entry.name: entry for entry in filesystem.listdir("/")}
+    finally:
+        filesystem.close()
+
+    link = entries["file_link"]
+    link_stat = os.lstat(root / "file_link")
+    assert link.mode == stat.S_IMODE(link_stat.st_mode)
+    assert link.owner == str(link_stat.st_uid)
+    assert link.group == str(link_stat.st_gid)
+    assert link.permissions == stat.filemode(link_stat.st_mode)[1:]
+
+
+def test_set_permissions_updates_the_remote_file(provider_module, sftp_server):
+    filesystem = _trusted(provider_module, _profile(sftp_server), "pass")
+    try:
+        filesystem.set_permissions("/hello.txt", 0o640)
+        entries = {entry.name: entry for entry in filesystem.listdir("/")}
+    finally:
+        filesystem.close()
+
+    local = (sftp_server["root"] / "hello.txt").stat()
+    assert stat.S_IMODE(local.st_mode) == 0o640
+    assert entries["hello.txt"].mode == 0o640
+    assert entries["hello.txt"].permissions == "rw-r-----"
+
+
+def test_set_permissions_rejects_an_invalid_mode(provider_module, sftp_server):
+    filesystem = _trusted(provider_module, _profile(sftp_server), "pass")
+    try:
+        for mode in (True, -1, 0o10000, "bad", None):
+            with pytest.raises(
+                RemoteFileSystemError, match="Invalid permission mode"
+            ):
+                filesystem.set_permissions("/hello.txt", mode)
+    finally:
+        filesystem.close()
 
 
 def test_first_login_prompts_for_and_saves_the_host_key_with_owner_only_permissions(
@@ -2243,11 +2293,15 @@ def test_listing_falls_back_when_readlink_is_not_supported(provider_module):
     link_attr.st_mode = stat.S_IFLNK | 0o777
     link_attr.st_size = 7
     link_attr.st_mtime = 1_700_000_000.0
+    link_attr.st_uid = 1000
+    link_attr.st_gid = 1001
 
     target_attr = paramiko.SFTPAttributes()
     target_attr.st_mode = stat.S_IFREG | 0o644
     target_attr.st_size = 5
     target_attr.st_mtime = 1_700_000_000.0
+    target_attr.st_uid = 2000
+    target_attr.st_gid = 2001
 
     class FakeSftp:
         def listdir_attr(self, path):
@@ -2284,3 +2338,6 @@ def test_listing_falls_back_when_readlink_is_not_supported(provider_module):
     assert entry.is_broken_symlink is False
     assert entry.is_dir is False
     assert entry.size == 5
+    assert entry.mode == 0o777
+    assert entry.owner == "1000"
+    assert entry.group == "1001"

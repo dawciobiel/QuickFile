@@ -205,7 +205,9 @@ W `Application Settings → View → Column Visibility` można niezależnie
 włączać i wyłączać kolumny `Permissions`, `Owner` (UID) oraz `Group` (GID).
 Opcje zapisują się w `settings.json` jako `show_permissions_column`,
 `show_uid_column` i `show_gid_column` (wszystkie domyślnie włączone), a
-`SettingsHandler` natychmiast odświeża oba panele po zmianie. Ukrycie
+`SettingsHandler` natychmiast odświeża oba panele po zmianie (lokalny
+`FlatFileView` i zdalny `RemoteFileView` przez
+`update_view_settings()`). Ukrycie
 `Owner`/`Group` nie ukrywa już kolumny uprawnień; szerokości zapisane pod
 kluczem `file_list_column_widths` nadal są przypisane do nazw kolumn.
 Kontrakty pilnują `tests/unit/test_flat_view_column_visibility.py`,

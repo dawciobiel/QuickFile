@@ -13,8 +13,12 @@ kierunek: z panelu zdalnego do lokalnego (pobieranie), z lokalnego do
 zdalnego (wysyłanie) albo między dwoma panelami zdalnymi (kopiowanie
 zdalne strumieniowe bez użycia dysku lokalnego). F6/przenoszenie korzysta
 z tej samej ścieżki i usuwa źródło dopiero po skopiowaniu wszystkich plików.
-Na zdalnym panelu działają też tworzenie katalogu, zmiana nazwy i trwałe
-usuwanie z potwierdzeniem. SFTP obsługuje
+Na zdalnym panelu działają też tworzenie katalogu, zmiana nazwy, zmiana
+uprawnień, podgląd właściwości i trwałe usuwanie z potwierdzeniem. Zdalny
+panel nie ma kosza: usuwanie elementów zdalnych jest zawsze trwałe, a katalogi
+są usuwane razem z zawartością. Kolumny `Permissions`, `Owner` i `Group`
+pokazują metadane zwrócone przez serwer (FTP/FTPS lub SFTP); brak danych
+zostawia komórkę pustą. SFTP obsługuje
 logowanie hasłem albo jawnie wskazanym kluczem prywatnym (opcjonalnie
 z frazą hasła). Hasła i frazy haseł można opcjonalnie zapisywać
 w zaszyfrowanym magazynie z hasłem głównym, a zaufanymi kluczami hostów
@@ -311,11 +315,13 @@ Kontrakt połączenia (`app/plugin_system/api.py`):
   domyślna implementacja nic nie robi, więc transfer kończy się sukcesem
   również na serwerze bez tej możliwości,
 * `RemoteFileSystem.mkdir(path)`, `remove(path, is_dir)`,
-  `rename(old_path, new_path)` i `create_symlink(link_path, target_path)` —
-  pojedyncze operacje mutujące używane przez menedżera transferów do tworzenia
-  katalogów i podmiany pliku tymczasowego oraz przez menedżera operacji
-  zdalnych do tworzenia dowiązań; starsze providery mogą ich nie implementować
-  i wtedy zgłaszają `RemoteFileSystemError`,
+  `rename(old_path, new_path)`, `create_symlink(link_path, target_path)` i
+  `set_permissions(path, mode)` — pojedyncze operacje mutujące używane przez
+  menedżera transferów do tworzenia katalogów i podmiany pliku tymczasowego
+  oraz przez menedżera operacji zdalnych do tworzenia dowiązań i zmiany
+  uprawnień; starsze providery mogą ich nie implementować i wtedy zgłaszają
+  `RemoteFileSystemError`. `set_permissions()` przyjmuje liczbowe bity
+  uprawnień Uniksa do `0o7777` i nie korzysta z lokalnej bazy użytkowników,
 * `RemoteFileSystem.home() -> str` — katalog startowy z profilu,
 * `RemoteFileSystem.set_host_key_prompt(prompt)` — opcjonalne wywołanie
   instalowane przez `RemoteSessionManager` i przekazywane do providerów
@@ -338,9 +344,12 @@ Kontrakt połączenia (`app/plugin_system/api.py`):
 * `RemoteFileSystem.close()` — zwalnia połączenie i nie zgłasza błędu, gdy
   połączenie już zamknięto,
 * `RemoteEntry` — `name`, `path`, `is_dir`, `size`, `modified`, `permissions`,
-  `modified_epoch`, `is_symlink`, `link_target` i `is_broken_symlink`; pola są
+  `modified_epoch`, `is_symlink`, `link_target`, `is_broken_symlink`, `owner`,
+  `group` i `mode`; pola są
   proste, więc przyszła wtyczka sandboxowana będzie mogła przesłać je przez
-  IPC bez zmian. `modified` jest już sformatowany do wyświetlania
+  IPC bez zmian. `owner` i `group` to nazwy lub identyfikatory liczbowe podane
+  przez serwer (puste, gdy nieznane), a `mode` to liczbowe bity uprawnień
+  (`0`, gdy nieznane). `modified` jest już sformatowany do wyświetlania
   (`YYYY-MM-DD HH:MM:SS`), a `modified_epoch` to ten sam czas jako sekundy od
   epoki (`0`, gdy nieznany), co pozwala zachować znaczniki czasu bez ponownego
   parsowania tekstu. `is_symlink` mówi hostowi, że wpis jest dowiązaniem
@@ -359,7 +368,7 @@ Kontrakt połączenia (`app/plugin_system/api.py`):
 
 ## Zachowanie providera FTP/FTPS
 
-`plugins/org.quickfile/ftp_filesystem/1.13.0/ftp_provider.py` używa
+`plugins/org.quickfile/ftp_filesystem/1.14.0/ftp_provider.py` używa
 `ftplib` ze standardowej biblioteki Pythona.
 
 * FTP: `ftplib.FTP`, FTPS: `ftplib.FTP_TLS` z `prot_p()` po zalogowaniu;
@@ -412,10 +421,18 @@ Kontrakt połączenia (`app/plugin_system/api.py`):
   `SHA256:...`. Zaznaczony wpis można usunąć po potwierdzeniu; następne
   połączenie ponownie poprosi o zaufanie certyfikatowi. Certyfikaty zaufane
   systemowym CA nie są zapisywane w tym pliku.
-* Najpierw `MLSD` z faktami `type`, `size`, `modify`, `perm`.
+* Najpierw `MLSD` z faktami `type`, `size`, `modify`, `perm`, `unix.mode`,
+  `unix.uid` i `unix.gid`; z nich provider wypełnia `permissions`, `owner`,
+  `group` i `mode` (gdy serwer nie poda `unix.mode`, `permissions` zostaje
+  surowy fakt `perm`, a `mode` wynosi `0`).
 * Gdy serwer odpowie `500`, `501`, `502` lub `504`, provider przechodzi na
-  `LIST` i parsuje format uniksowy. Wpisy `total ...` i nieznane formaty są
+  `LIST` i parsuje format uniksowy, zachowując właściciela, grupę oraz
+  uprawnienia zamienione na `mode`. Wpisy `total ...` i nieznane formaty są
   pomijane.
+* Zmiana uprawnień wysyła `SITE CHMOD <mode> <path>` z czterocyfrową wartością
+  ósemkową; odpowiedzi `500`, `502` i `504` dają `RemoteFileSystemError`
+  o braku wsparcia `SITE CHMOD`, a znaki nowej linii w ścieżce są odrzucane
+  przed wysłaniem polecenia.
 * Dowiązania symboliczne są rozpoznawane w `MLSD` po typie
   `OS.unix=slink...`/`OS.unix=symlink`/`link` z celem po dwukropku, a w
   fallbacku `LIST` po początkowym znaku `l` i rozdzieleniu `nazwa -> cel`.
@@ -462,7 +479,7 @@ Kontrakt połączenia (`app/plugin_system/api.py`):
 
 ## Zachowanie providera SFTP
 
-`plugins/org.quickfile/ftp_filesystem/1.13.0/sftp_provider.py` używa `paramiko`
+`plugins/org.quickfile/ftp_filesystem/1.14.0/sftp_provider.py` używa `paramiko`
 do połączenia SSH i sesji SFTP. `FtpFileSystemPlugin.create_filesystem()`
 wybiera ten provider, gdy profil ma protokół `sftp`; dla `ftp` i `ftps`
 pozostaje `FtpFileSystem`.
@@ -548,14 +565,16 @@ pozostaje `FtpFileSystem`.
   edytować ręcznie. Po usunięciu wpisu następne połączenie ponownie poprosi
   w oknie `HostKeyDialog`, czy zaufać kluczowi hosta.
 * `listdir()` korzysta z `listdir_attr()`: zwraca rozmiar, katalogi z bitów
-  `st_mode`, czas modyfikacji w formacie `YYYY-MM-DD HH:MM:SS` oraz
-  symboliczne uprawnienia (9 znaków). Nazwy `.`/`..` oraz zawierające `/` lub
-  `\` są pomijane, tak jak w providerze FTP.
+  `st_mode`, czas modyfikacji w formacie `YYYY-MM-DD HH:MM:SS`,
+  symboliczne uprawnienia (9 znaków), `owner`/`group` jako liczbowe
+  identyfikatory `st_uid`/`st_gid` oraz `mode` z bitów uprawnień. Nazwy `.`/`..`
+  oraz zawierające `/` lub `\` są pomijane, tak jak w providerze FTP.
 * Dowiązania symboliczne (`stat.S_ISLNK`) są rozpoznawane po `st_mode` z
   `listdir_attr()`; provider czyta cel przez `readlink()` w trybie
   najlepszej próby (brak wsparcia zostawia pusty `link_target`) i rozwiązuje
   go przez `stat()`, żeby ustawić `is_dir` oraz rozmiar i czas celu
-  (uprawnienia nadal pochodzą z `lstat`). Cel, którego nie da się rozwiązać
+  (uprawnienia, `owner`, `group` i `mode` nadal pochodzą z `lstat` linku).
+  Cel, którego nie da się rozwiązać
   (brakujący, pętla, poza dostępnym katalogiem lub odrzucony przez serwer),
   ustawia `is_broken_symlink=True` i pozostawia wpis jako plik (`is_dir=False`)
   z metadanymi z `lstat`. Bezpośredni odczyt pliku spod ścieżki dowiązania
@@ -575,10 +594,11 @@ pozostaje `FtpFileSystem`.
   uchwyt źródłowy i docelowy na tej samej sesji i przepisuje fragmenty
   naprzemiennie, z `seek(offset)` przy wznawianiu.
 * `mkdir()`, `remove()` (`remove` dla pliku, `rmdir` dla katalogu),
-  `rename()` i `create_symlink()` są mapowane odpowiednio na `mkdir`,
-  `remove`/`rmdir`, `rename` oraz `symlink(target, link)` w SFTP (Paramiko
-  tworzy dowiązanie pod `link`, wskazujące `target`). Korzystają z nich
-  menedżer transferów i menedżer operacji zdalnych.
+  `rename()`, `create_symlink()` i `set_permissions()` są mapowane
+  odpowiednio na `mkdir`, `remove`/`rmdir`, `rename`, `symlink(target, link)`
+  oraz `chmod(path, mode)` w SFTP (Paramiko tworzy dowiązanie pod `link`,
+  wskazujące `target`). Korzystają z nich menedżer transferów i menedżer
+  operacji zdalnych.
 * `listdir`, transfery i mutacje współdzielą tę samą blokadę `RLock` co
   provider FTP, więc odświeżenie panelu nie przerywa transferu.
 
@@ -694,11 +714,11 @@ po jego sukcesie:
 
 ## Operacje zdalne
 
-Tworzenie katalogu, dowiązania symbolicznego, zmiana nazwy i usuwanie są
-dostępne z tych samych menu i skrótów co dla plików lokalnych. `DialogHandler`
-rozpoznaje ścieżkę zdalną i zamiast `FileManager` kolejkuje zadanie
-`TaskType.REMOTE_OPERATION`; lokalna ścieżka nadal trafia do dotychczasowego
-kodu.
+Tworzenie katalogu, dowiązania symbolicznego, zmiana nazwy, zmiana uprawnień
+i usuwanie są dostępne z tych samych menu i skrótów co dla plików lokalnych.
+`DialogHandler` rozpoznaje ścieżkę zdalną i zamiast `FileManager` kolejkuje
+zadanie `TaskType.REMOTE_OPERATION`; lokalna ścieżka nadal trafia do
+dotychczasowego kodu.
 
 * **Nowy katalog** — `MKD` (SFTP `mkdir`) w bieżącym katalogu panelu; nazwa
   nie może być pusta, nie może zawierać `/` ani `\`.
@@ -717,10 +737,29 @@ kodu.
   Argumenty z `\r`/`\n` są odrzucane przed wysłaniem polecenia.
 * **Zmień nazwę** — `RNFR`/`RNTO` (SFTP `rename`) w tym samym katalogu i na
   tym samym połączeniu; nazwa docelowa nie może już istnieć.
+* **Zmień uprawnienia** — akcja `operations.change_permissions`
+  (`ApplicationLogicHandler.change_permissions()`) dla ścieżki zdalnej otwiera
+  `RemotePermissionsDialog` z bieżącym trybem i uprawnieniami wpisu. Dialog
+  przyjmuje 1–4 cyfry ósemkowe (z opcjonalnym `0o` lub wiodącym zerem) w
+  zakresie `0..0o7777` i odrzuca nieprawidłowy tekst przed zamknięciem.
+  `DialogHandler.set_remote_permissions()` sprawdza korzeń, istnienie wpisu
+  i błędy listowania, a `RemoteOperationManager` wykonuje akcję
+  `set_permissions` z walidacją trybu i wywołuje
+  `provider.set_permissions(path, mode)`. Dla ścieżki lokalnej akcja tylko
+  informuje, że zmiana uprawnień jest obsługiwana wyłącznie dla plików
+  zdalnych; lokalny edytor właściciela i grupy (`change_owner()`) nadal jest
+  zablokowany dla paneli zdalnych, bo korzysta z lokalnych `pwd`/`grp`.
+* **Właściwości** — `show_properties_dialog()` dla ścieżki zdalnej buduje
+  dane z `RemoteEntry` (rozmiar, data modyfikacji, uprawnienia, właściciel,
+  grupa i cel dowiązania), bez lokalnego `os.stat`, `pwd` ani `grp`. Dla
+  korzenia zdalnego pokazuje wyłącznie pełną ścieżkę; błąd listowania trafia
+  do pola błędu okna właściwości.
 * **Usuń** — okno potwierdzenia informuje, że operacja jest trwała, a katalogi
-  są usuwane wraz z zawartością. `RemoteOperationManager` najpierw przechodzi
-  drzewo, potem usuwa pliki i na końcu katalogi (`DELE`/`RMD` dla FTP,
-  SFTP `remove`/`rmdir`). Dowiązanie symboliczne jest usuwane jako liść
+  są usuwane wraz z zawartością. **Zdalny panel nie ma kosza** — usunięcie
+  jest zawsze nieodwracalne i nie tworzy kopii lokalnej ani zdalnej; nie ma
+  osobnej ścieżki „przenieś do kosza”. `RemoteOperationManager` najpierw
+  przechodzi drzewo, potem usuwa pliki i na końcu katalogi (`DELE`/`RMD` dla
+  FTP, SFTP `remove`/`rmdir`). Dowiązanie symboliczne jest usuwane jako liść
   (`remove` bez wchodzenia w cel), także wtedy, gdy wskazuje katalog; jego cel
   pozostaje nietknięty.
   Anulowanie jest sprawdzane przed każdym elementem; częściowo wykonane
@@ -753,6 +792,13 @@ na podstawie prefiksu adresu.
   albo `Broken Link`, ikonę `SP_DirLinkIcon`/`SP_FileLinkIcon` i podpowiedź
   `Link target: {target}`, gdy serwer podał cel. Kolumna rozmiaru dla linku do
   katalogu pozostaje pusta, a dwuklik wchodzi w link katalogowy jak w katalog.
+* Model zdalny ma dynamiczne kolumny `Permissions`, `Owner` (UID) i `Group`
+  (GID) włączane ustawieniami `show_permissions_column`, `show_uid_column`
+  i `show_gid_column`; `file_permissions_display_mode` przełącza uprawnienia
+  między trybem symbolicznym (`rwxr-xr-x`) a numerycznym (`755`).
+  `RemoteFileView.update_view_settings()` odświeża model i układ kolumn bez
+  restartu, a `ColumnWidthPersistence` zapisuje szerokości pod stabilnymi
+  nazwami `permissions`/`owner`/`group` (domyślnie 100/120/120).
 * `go_up`, `go_home` i `go_root` poruszają się po ścieżce zdalnej i zatrzymują
   się na `/`.
 
@@ -763,10 +809,10 @@ panelu oraz — dla operacji dwupanelowych — panel nieaktywny. Gdy którakolwi
 ścieżka jest zdalna, operacja jest przerywana z komunikatem
 „Ta operacja nie jest jeszcze obsługiwana dla plików zdalnych.”
 
-Dotyczy to m.in. terminala, wyszukiwania, właściwości, tworzenia plików,
-archiwizacji, sum kontrolnych, rozmiaru katalogu, ulubionych i synchronizacji.
-Dzięki temu `ftp://...` nigdy nie trafia do `os`, `shutil` ani lokalnych
-wtyczek.
+Dotyczy to m.in. terminala, wyszukiwania, tworzenia plików, archiwizacji, sum
+kontrolnych, rozmiaru katalogu, ulubionych, synchronizacji oraz zmiany
+właściciela/grupy. Dzięki temu `ftp://...` nigdy nie trafia do `os`, `shutil`,
+`pwd`/`grp` ani lokalnych wtyczek.
 
 Kopiowanie i przenoszenie są wyjątkami: `copy_selected_item()` i
 `move_selected_item()` nie są już blokowane, ale zamiast lokalnej wtyczki
@@ -774,10 +820,12 @@ uruchamiają `RemoteTransferManager`. Dzięki temu F5 i F6 obsługują wszystkie
 kierunki — lokalny↔zdalny oraz zdalny↔zdalny — a pozostałe operacje nadal nie
 trafiają do kodu lokalnego.
 
-Tworzenie katalogu, dowiązania symbolicznego, zmiana nazwy i usuwanie również
-mają osobne gałęzie zdalne (`RemoteOperationManager`). Ich lokalne
-odpowiedniki pozostają bez zmian, a mieszane zaznaczenie lokalno-zdalne jest
-odrzucane z komunikatem.
+Tworzenie katalogu, dowiązania symbolicznego, zmiana nazwy, zmiana uprawnień,
+właściwości i usuwanie również mają osobne gałęzie zdalne
+(`RemoteOperationManager`, `DialogHandler`). Ich lokalne odpowiedniki
+pozostają bez zmian, a mieszane zaznaczenie lokalno-zdalne jest odrzucane
+z komunikatem. `ActionLogger` nie przepuszcza adresów zdalnych przez lokalne
+sprawdzanie ścieżek (`os.path`/`pathlib`).
 
 ## Ograniczenia etapu
 
@@ -825,7 +873,11 @@ odrzucane z komunikatem.
   katalogu linku; nie tworzy celowo uszkodzonych dowiązań. Host nadal odmawia
   zapisu przez zdalne dowiązanie katalogowe i wznawiania do dowiązania
   `.qfpart`, a usuwanie traktuje link jak liść.
-* Brak kosza, uprawnień i metadanych systemowych poza tym, co zwróci serwer.
+* Brak kosza zdalnego: usuwanie jest zawsze trwałe i nieodwracalne, bez kopii
+  bezpieczeństwa. Uprawnienia i metadane (`owner`, `group`, `mode`) pochodzą
+  wyłącznie z serwera; FTP/FTPS zależy od faktów `MLSD`/`LIST`, a zmiana
+  uprawnień wymaga `SITE CHMOD` (serwer bez wsparcia zwraca czytelny błąd).
+  Zmiana właściciela/grupy pliku zdalnego nie jest obsługiwana.
 
 ## Testy
 
@@ -847,7 +899,12 @@ odrzucane z komunikatem.
   błędzie. Testy dowiązań symbolicznych sprawdzają cele względne,
   bezwzględne, katalogowe, uszkodzone, zapętlone i poza katalogiem testowym,
   brak wsparcia `readlink`, tworzenie dowiązań plików i katalogów przez
-  `create_symlink()`, pobieranie i usuwanie linku bez modyfikowania celu.
+  `create_symlink()`, pobieranie i usuwanie linku bez modyfikowania celu,
+  a także metadane `owner`/`group`/`mode` (dla linku z `lstat`) i zmianę
+  uprawnień przez `set_permissions()`.
+* `tests/unit/test_remote_permissions_dialog.py` — parsowanie i walidacja
+  trybu ósemkowego, wstępne wypełnienie bieżącymi uprawnieniami oraz
+  odrzucanie nieprawidłowego tekstu w `RemotePermissionsDialog`.
 * `tests/unit/test_remote_ssh_config.py` — brak pliku configu, dopasowanie
   bloków `Host` i wildcardów, pierwszeństwo użytkownika i portu z profilu,
   rozwinięcie `IdentityFile`, parsowanie i rozwinięcie tokenów `ProxyJump`
@@ -916,7 +973,9 @@ odrzucane z komunikatem.
   anulowanie, odrzucenie zerwanego połączenia, a także metadane dowiązań
   symbolicznych w parserze `LIST` i faktach `MLSD`, składnię
   `SITE SYMLINK <target> <link>`, odrzucanie znaków nowej linii i błąd przy
-  serwerze bez wsparcia; lokalny serwer FTPS
+  serwerze bez wsparcia, a także metadane `owner`/`group`/`mode` z `MLSD`
+  i fallbacku `LIST`, zmianę uprawnień przez `SITE CHMOD` oraz mapowanie
+  błędów `500`/`502`/`504`; lokalny serwer FTPS
   (`pyftpdlib` + `pyopenssl`) sprawdza weryfikację certyfikatu wobec
   systemowego CA i nazwy hosta (także niezgodnej nazwy), okno
   Trust/Cancel/brak callbacku przed wysłaniem poświadczeń, zapis odcisku
@@ -941,7 +1000,8 @@ odrzucane z komunikatem.
 * `tests/unit/test_remote_operations.py` — `MKD`, `RNFR`/`RNTO`, tworzenie
   dowiązań symbolicznych z celem względnym i walidacją połączenia, korzenia,
   kolizji i brakującego celu, usuwanie pliku i całego drzewa, kolizje nazw,
-  korzeń, anulowanie, utrata sesji przy błędzie logowania oraz usuwanie
+  korzeń, anulowanie, utrata sesji przy błędzie logowania, zmianę uprawnień
+  (`set_permissions`, walidację trybu, brak wpisu i korzeń) oraz usuwanie
   dowiązań symbolicznych jako liści bez wchodzenia w cel.
 * `tests/unit/test_dialog_handler.py` i
   `tests/unit/test_application_logic_handler.py` — routing operacji zdalnych i

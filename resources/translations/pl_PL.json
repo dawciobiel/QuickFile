@@ -1338,5 +1338,21 @@
     "KnownCertificatesDialog.Remove the trusted certificate for '{host}'? The next connection will ask to trust it again.": "Usunąć zaufany certyfikat dla '{host}'? Następne połączenie ponownie poprosi o jego zaufanie.",
     "RemoteKnownCertificates.Could not read the trusted certificates file: {error}": "Nie można odczytać pliku zaufanych certyfikatów: {error}",
     "RemoteKnownCertificates.Could not write the trusted certificates file: {error}": "Nie można zapisać pliku zaufanych certyfikatów: {error}",
-    "MenuPanel.Manage FTPS Certificates...": "Zarządzaj certyfikatami FTPS..."
+    "MenuPanel.Manage FTPS Certificates...": "Zarządzaj certyfikatami FTPS...",
+    "MenuPanel.Change Permissions": "Zmień uprawnienia",
+    "ApplicationLogicHandler.Change Permissions": "Zmień uprawnienia",
+    "ApplicationLogicHandler.Changing permissions is only supported for remote files.": "Zmiana uprawnień jest obsługiwana tylko dla plików zdalnych.",
+    "RemoteFileSystemModel.Permissions": "Uprawnienia",
+    "RemoteFileSystemModel.Owner": "Właściciel",
+    "RemoteFileSystemModel.Group": "Grupa",
+    "RemotePermissionsDialog.Change Permissions": "Zmień uprawnienia",
+    "RemotePermissionsDialog.Remote path:": "Ścieżka zdalna:",
+    "RemotePermissionsDialog.Current permissions:": "Bieżące uprawnienia:",
+    "RemotePermissionsDialog.e.g. 0644": "np. 0644",
+    "RemotePermissionsDialog.Permission mode (octal):": "Tryb uprawnień (ósemkowo):",
+    "RemotePermissionsDialog.Invalid Permissions": "Nieprawidłowe uprawnienia",
+    "RemotePermissionsDialog.Invalid permission mode: {mode}": "Nieprawidłowy tryb uprawnień: {mode}",
+    "RemoteOperation.Invalid permission mode: {mode}": "Nieprawidłowy tryb uprawnień: {mode}",
+    "DialogHandler.The remote root cannot be changed.": "Nie można zmienić zdalnego katalogu głównego.",
+    "DialogHandler.Remote entry not found: {path}": "Nie znaleziono wpisu zdalnego: {path}"
 }

@@ -1338,5 +1338,21 @@
     "KnownCertificatesDialog.Remove the trusted certificate for '{host}'? The next connection will ask to trust it again.": "Remove the trusted certificate for '{host}'? The next connection will ask to trust it again.",
     "RemoteKnownCertificates.Could not read the trusted certificates file: {error}": "Could not read the trusted certificates file: {error}",
     "RemoteKnownCertificates.Could not write the trusted certificates file: {error}": "Could not write the trusted certificates file: {error}",
-    "MenuPanel.Manage FTPS Certificates...": "Manage FTPS Certificates..."
+    "MenuPanel.Manage FTPS Certificates...": "Manage FTPS Certificates...",
+    "MenuPanel.Change Permissions": "Change Permissions",
+    "ApplicationLogicHandler.Change Permissions": "Change Permissions",
+    "ApplicationLogicHandler.Changing permissions is only supported for remote files.": "Changing permissions is only supported for remote files.",
+    "RemoteFileSystemModel.Permissions": "Permissions",
+    "RemoteFileSystemModel.Owner": "Owner",
+    "RemoteFileSystemModel.Group": "Group",
+    "RemotePermissionsDialog.Change Permissions": "Change Permissions",
+    "RemotePermissionsDialog.Remote path:": "Remote path:",
+    "RemotePermissionsDialog.Current permissions:": "Current permissions:",
+    "RemotePermissionsDialog.e.g. 0644": "e.g. 0644",
+    "RemotePermissionsDialog.Permission mode (octal):": "Permission mode (octal):",
+    "RemotePermissionsDialog.Invalid Permissions": "Invalid Permissions",
+    "RemotePermissionsDialog.Invalid permission mode: {mode}": "Invalid permission mode: {mode}",
+    "RemoteOperation.Invalid permission mode: {mode}": "Invalid permission mode: {mode}",
+    "DialogHandler.The remote root cannot be changed.": "The remote root cannot be changed.",
+    "DialogHandler.Remote entry not found: {path}": "Remote entry not found: {path}"
 }

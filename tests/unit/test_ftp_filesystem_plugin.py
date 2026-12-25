@@ -405,7 +405,7 @@ def test_plugin_metadata_declares_the_schemes_it_handles(plugin_dir):
     with open(os.path.join(plugin_dir, "metadata.json"), encoding="utf-8") as handle:
         metadata = json.load(handle)
 
-    assert metadata["version"] == "1.13.0"
+    assert metadata["version"] == "1.14.0"
     assert metadata["type"] == "remote_filesystem"
     assert metadata["schemes"] == ["ftp", "ftps", "sftp"]
     assert metadata["sandboxed"] is False
@@ -1125,6 +1125,63 @@ def test_listing_returns_sizes_and_directory_flags(provider_module, ftp_server):
     assert entries["hello.txt"].size == 5
     assert entries["hello.txt"].path == "/hello.txt"
     assert [entry.name for entry in nested] == ["nested.txt"]
+    local = os.stat(os.path.join(ftp_server["root"], "hello.txt"))
+    assert entries["hello.txt"].owner == str(local.st_uid)
+    assert entries["hello.txt"].group == str(local.st_gid)
+    assert entries["hello.txt"].mode == stat.S_IMODE(local.st_mode)
+    assert len(entries["hello.txt"].permissions) == 9
+
+
+def test_mlsd_prefers_unix_metadata_and_falls_back_to_perm(
+    provider_module, ftp_server
+):
+    class FakeClient:
+        def mlsd(self, path, facts=None):
+            assert "unix.mode" in facts
+            assert "unix.uid" in facts
+            assert "unix.gid" in facts
+            yield (
+                "script.sh",
+                {
+                    "type": "file",
+                    "size": "12",
+                    "modify": "20260102030405",
+                    "perm": "adfr",
+                    "unix.mode": "0o750",
+                    "unix.owner": "alice",
+                    "unix.group": "staff",
+                    "unix.uid": "1000",
+                    "unix.gid": "1001",
+                },
+            )
+            yield (
+                "plain.txt",
+                {
+                    "type": "file",
+                    "size": "5",
+                    "modify": "20260102030405",
+                    "perm": "adfr",
+                },
+            )
+
+    filesystem = provider_module.FtpFileSystem(_profile(ftp_server), "pass")
+    filesystem._ensure_connected = lambda: FakeClient()
+    try:
+        entries = {entry.name: entry for entry in filesystem.listdir("/")}
+    finally:
+        filesystem.close()
+
+    script = entries["script.sh"]
+    assert script.mode == 0o750
+    assert script.permissions == "rwxr-x---"
+    assert script.owner == "alice"
+    assert script.group == "staff"
+
+    plain = entries["plain.txt"]
+    assert plain.mode == 0
+    assert plain.permissions == "adfr"
+    assert plain.owner == ""
+    assert plain.group == ""
 
 
 def test_wrong_password_is_an_authentication_error(provider_module, ftp_server):
@@ -1156,6 +1213,10 @@ def test_list_fallback_parses_unix_output(provider_module, ftp_server):
     assert entries["hello.txt"].size == 5
     assert entries["hello.txt"].is_dir is False
     assert entries["subdir"].is_dir is True
+    assert entries["hello.txt"].owner == "user"
+    assert entries["hello.txt"].group == "group"
+    assert entries["hello.txt"].mode == 0o644
+    assert entries["subdir"].mode == 0o755
     assert entries["subdir"].modified == "2025-01-02 00:00:00"
 
 
@@ -1584,3 +1645,56 @@ def test_listing_exposes_the_modification_time_as_an_epoch(
         filesystem.close()
 
     assert abs(entries["hello.txt"].modified_epoch - fixed) < 1
+
+
+def test_set_permissions_changes_the_remote_file(provider_module, ftp_server):
+    filesystem = provider_module.FtpFileSystem(_profile(ftp_server), "pass")
+    try:
+        filesystem.set_permissions("/hello.txt", 0o600)
+        entries = {entry.name: entry for entry in filesystem.listdir("/")}
+    finally:
+        filesystem.close()
+
+    local = os.stat(os.path.join(ftp_server["root"], "hello.txt"))
+    assert stat.S_IMODE(local.st_mode) == 0o600
+    assert entries["hello.txt"].mode == 0o600
+    assert entries["hello.txt"].permissions == "rw-------"
+
+
+def test_set_permissions_rejects_an_invalid_mode_before_connecting(
+    provider_module, ftp_server
+):
+    class FakeClient:
+        def sendcmd(self, command):
+            pytest.fail(f"unexpected command: {command}")
+
+    filesystem = provider_module.FtpFileSystem(_profile(ftp_server), "pass")
+    filesystem._ensure_connected = lambda: FakeClient()
+    try:
+        for mode in (True, -1, 0o10000, "bad", None):
+            with pytest.raises(
+                RemoteFileSystemError, match="Invalid permission mode"
+            ):
+                filesystem.set_permissions("/hello.txt", mode)
+        with pytest.raises(RemoteFileSystemError, match="line break"):
+            filesystem.set_permissions("/hello\nDELE /x", 0o644)
+    finally:
+        filesystem.close()
+
+
+def test_set_permissions_reports_a_server_without_site_chmod_support(
+    provider_module, ftp_server
+):
+    class FakeClient:
+        def sendcmd(self, command):
+            raise ftplib.error_perm("502 SITE CHMOD not implemented")
+
+    filesystem = provider_module.FtpFileSystem(_profile(ftp_server), "pass")
+    filesystem._ensure_connected = lambda: FakeClient()
+    try:
+        with pytest.raises(
+            RemoteFileSystemError, match="does not support changing permissions"
+        ):
+            filesystem.set_permissions("/hello.txt", 0o644)
+    finally:
+        filesystem.close()
