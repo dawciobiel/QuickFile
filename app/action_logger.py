@@ -8,6 +8,9 @@ import os
 import time
 from pathlib import Path
 
+from app.remote.paths import is_remote_path
+
+
 class ActionLogger:
     _instance = None
 
@@ -70,10 +73,25 @@ class ActionLogger:
     def _anonymize_params(self, params):
         anonymized_params = {}
         for key, value in params.items():
-            if isinstance(value, str) and (os.path.exists(value) or ('path' in key.lower())):
-                anonymized_params[key] = self._anonymize_path(value)
+            if isinstance(value, str):
+                if is_remote_path(value):
+                    # Remote locations never touch the local filesystem.
+                    anonymized_params[key] = value
+                elif os.path.exists(value) or ('path' in key.lower()):
+                    anonymized_params[key] = self._anonymize_path(value)
+                else:
+                    anonymized_params[key] = value
             elif isinstance(value, list):
-                anonymized_params[key] = [self._anonymize_path(v) if (isinstance(v, str) and os.path.exists(v)) else v for v in value]
+                anonymized_params[key] = [
+                    self._anonymize_path(item)
+                    if (
+                        isinstance(item, str)
+                        and not is_remote_path(item)
+                        and os.path.exists(item)
+                    )
+                    else item
+                    for item in value
+                ]
             else:
                 anonymized_params[key] = value
         return anonymized_params

@@ -7,6 +7,7 @@ from unittest.mock import MagicMock, patch
 from PyQt6.QtWidgets import QDialog, QMessageBox
 from app.dialog_handler import DialogHandler
 from app.enums import TaskType
+from app.plugin_system.api import RemoteEntry
 
 @pytest.fixture
 def mock_dependencies(mocker):
@@ -843,3 +844,198 @@ def test_cancelled_remote_open_is_reported_without_an_error_dialog(
     dialog_handler.main_window.statusBar.return_value.showMessage.assert_called_once_with(
         "Opening the remote file was cancelled."
     )
+
+
+def _remote_browser_with_entry(*entries):
+    browser = _remote_browser()
+    browser.active_panel_widget.file_view.ensure_session.return_value = True
+    browser.remote_sessions.listdir.return_value = list(entries)
+    return browser
+
+
+def test_set_remote_permissions_queues_a_chmod_operation(dialog_handler, mocker):
+    browser = _remote_browser_with_entry(
+        RemoteEntry(
+            "hello.txt",
+            "ftp://Work/pub/hello.txt",
+            False,
+            5,
+            "2026-01-02 03:04:05",
+            "rw-r--r--",
+            owner="1000",
+            group="100",
+            mode=0o644,
+        )
+    )
+    dialog_handler.main_window.folder_browser = browser
+    dialog_class = mocker.patch("app.dialog_handler.RemotePermissionsDialog")
+    dialog_class.return_value.exec.return_value = QDialog.DialogCode.Accepted
+    dialog_class.return_value.get_mode.return_value = 0o640
+
+    result = dialog_handler.set_remote_permissions(
+        "ftp://Work/pub/hello.txt"
+    )
+
+    assert result is True
+    dialog_class.assert_called_once_with(
+        dialog_handler.main_window,
+        path="ftp://Work/pub/hello.txt",
+        mode=0o644,
+        permissions="rw-r--r--",
+    )
+    browser.remote_sessions.listdir.assert_called_once_with(
+        "ftp", "Work", "/pub"
+    )
+    task = dialog_handler.task_queue_manager.add_task.call_args.args[0]
+    assert task.type == TaskType.REMOTE_OPERATION
+    assert task.source_paths == ["ftp://Work/pub/hello.txt"]
+    assert task.options == {"action": "set_permissions", "mode": 0o640}
+
+
+def test_set_remote_permissions_rejects_the_remote_root(
+    dialog_handler, mocker
+):
+    browser = _remote_browser_with_entry()
+    dialog_handler.main_window.folder_browser = browser
+    warning = mocker.patch("app.dialog_handler.QMessageBox.warning")
+
+    result = dialog_handler.set_remote_permissions("ftp://Work/")
+
+    assert result is False
+    warning.assert_called_once()
+    browser.remote_sessions.listdir.assert_not_called()
+    dialog_handler.task_queue_manager.add_task.assert_not_called()
+
+
+def test_set_remote_permissions_reports_a_missing_entry(
+    dialog_handler, mocker
+):
+    browser = _remote_browser_with_entry()
+    dialog_handler.main_window.folder_browser = browser
+    warning = mocker.patch("app.dialog_handler.QMessageBox.warning")
+
+    result = dialog_handler.set_remote_permissions(
+        "ftp://Work/pub/missing.txt"
+    )
+
+    assert result is False
+    warning.assert_called_once()
+    dialog_handler.task_queue_manager.add_task.assert_not_called()
+
+
+def test_set_remote_permissions_reports_a_listing_error(
+    dialog_handler, mocker
+):
+    browser = _remote_browser_with_entry()
+    browser.remote_sessions.listdir.side_effect = OSError("connection lost")
+    dialog_handler.main_window.folder_browser = browser
+    warning = mocker.patch("app.dialog_handler.QMessageBox.warning")
+
+    result = dialog_handler.set_remote_permissions(
+        "ftp://Work/pub/hello.txt"
+    )
+
+    assert result is False
+    warning.assert_called_once()
+    dialog_handler.task_queue_manager.add_task.assert_not_called()
+
+
+def test_cancelled_permissions_dialog_queues_nothing(dialog_handler, mocker):
+    browser = _remote_browser_with_entry(
+        RemoteEntry("hello.txt", "ftp://Work/pub/hello.txt", False, 5)
+    )
+    dialog_handler.main_window.folder_browser = browser
+    dialog_class = mocker.patch("app.dialog_handler.RemotePermissionsDialog")
+    dialog_class.return_value.exec.return_value = QDialog.DialogCode.Rejected
+
+    result = dialog_handler.set_remote_permissions(
+        "ftp://Work/pub/hello.txt"
+    )
+
+    assert result is False
+    dialog_handler.task_queue_manager.add_task.assert_not_called()
+
+
+@patch("app.dialog_handler.get_file_properties")
+@patch("app.dialog_handler.PropertiesDialog")
+def test_remote_properties_use_the_remote_entry_without_local_stat(
+    MockPropertiesDialog, mock_get_properties, dialog_handler, mocker
+):
+    browser = _remote_browser_with_entry(
+        RemoteEntry(
+            "script.sh",
+            "ftp://Work/pub/script.sh",
+            False,
+            12,
+            "2026-01-02 03:04:05",
+            "rwxr-xr-x",
+            is_symlink=True,
+            link_target="target.sh",
+            owner="1000",
+            group="staff",
+            mode=0o755,
+        )
+    )
+    dialog_handler.main_window.folder_browser = browser
+    dialog_handler.ui_state_provider.get_current_selected_path.return_value = (
+        "ftp://Work/pub/script.sh"
+    )
+    local_stat = mocker.patch(
+        "pathlib.Path.is_dir", side_effect=AssertionError("local lookup")
+    )
+
+    dialog_handler.show_properties_dialog()
+
+    mock_get_properties.assert_not_called()
+    local_stat.assert_not_called()
+    properties = MockPropertiesDialog.call_args.args[0]
+    assert properties == {
+        "Full path": "ftp://Work/pub/script.sh",
+        "Size": "12 bytes",
+        "Modification date": "2026-01-02 03:04:05",
+        "Permissions": "rwxr-xr-x",
+        "Owner": "1000",
+        "Group": "staff",
+        "Link target": "target.sh",
+    }
+    MockPropertiesDialog.return_value.exec.assert_called_once()
+
+
+@patch("app.dialog_handler.get_file_properties")
+@patch("app.dialog_handler.PropertiesDialog")
+def test_remote_root_properties_only_show_the_location(
+    MockPropertiesDialog, mock_get_properties, dialog_handler
+):
+    browser = _remote_browser_with_entry()
+    dialog_handler.main_window.folder_browser = browser
+    dialog_handler.ui_state_provider.get_current_selected_path.return_value = (
+        "ftp://Work/"
+    )
+
+    dialog_handler.show_properties_dialog()
+
+    mock_get_properties.assert_not_called()
+    browser.remote_sessions.listdir.assert_not_called()
+    MockPropertiesDialog.assert_called_once_with(
+        {"Full path": "ftp://Work/"}, dialog_handler.main_window
+    )
+
+
+@patch("app.dialog_handler.get_file_properties")
+@patch("app.dialog_handler.PropertiesDialog")
+def test_remote_properties_report_a_listing_error(
+    MockPropertiesDialog, mock_get_properties, dialog_handler
+):
+    browser = _remote_browser_with_entry()
+    browser.remote_sessions.listdir.side_effect = OSError("connection lost")
+    dialog_handler.main_window.folder_browser = browser
+    dialog_handler.ui_state_provider.get_current_selected_path.return_value = (
+        "ftp://Work/pub/script.sh"
+    )
+
+    dialog_handler.show_properties_dialog()
+
+    mock_get_properties.assert_not_called()
+    properties = MockPropertiesDialog.call_args.args[0]
+    assert properties["Full path"] == "ftp://Work/pub/script.sh"
+    assert "connection lost" in properties["Error"]

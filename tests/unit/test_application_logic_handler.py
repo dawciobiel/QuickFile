@@ -709,3 +709,74 @@ def test_system_default_open_sends_a_remote_file_to_the_viewer(app_logic_handler
     app_logic_handler.dialog_handler.open_remote_file.assert_called_once_with(
         "ftp://Work/pub/readme.txt", edit=False
     )
+
+
+@patch("app.application_logic_handler.show_info_message")
+def test_change_permissions_on_a_remote_path_uses_the_remote_dialog(
+    mock_show_info, app_logic_handler
+):
+    app_logic_handler.ui_state_provider.get_current_selected_path.return_value = (
+        "ftp://Work/pub/script.sh"
+    )
+
+    app_logic_handler.change_permissions()
+
+    app_logic_handler.dialog_handler.set_remote_permissions.assert_called_once_with(
+        "ftp://Work/pub/script.sh"
+    )
+    mock_show_info.assert_not_called()
+
+
+@patch("app.application_logic_handler.show_info_message")
+def test_change_permissions_on_a_local_path_is_rejected(
+    mock_show_info, app_logic_handler
+):
+    app_logic_handler.ui_state_provider.get_current_selected_path.return_value = (
+        "/tmp/script.sh"
+    )
+
+    app_logic_handler.set_permissions()
+
+    app_logic_handler.dialog_handler.set_remote_permissions.assert_not_called()
+    mock_show_info.assert_called_once()
+
+
+@patch("app.application_logic_handler.show_info_message")
+def test_change_permissions_without_a_selection_is_reported(
+    mock_show_info, app_logic_handler, mocker
+):
+    error = mocker.patch("app.application_logic_handler.show_error_message")
+    app_logic_handler.ui_state_provider.get_current_selected_path.return_value = (
+        None
+    )
+
+    app_logic_handler.change_permissions()
+
+    app_logic_handler.dialog_handler.set_remote_permissions.assert_not_called()
+    mock_show_info.assert_not_called()
+    error.assert_called_once()
+    assert "No file or folder selected" in error.call_args.args[2]
+
+
+def test_show_properties_for_a_remote_path_delegates(app_logic_handler):
+    app_logic_handler.show_properties_dialog()
+
+    app_logic_handler.dialog_handler.show_properties_dialog.assert_called_once_with(
+        False, None
+    )
+
+
+@patch("app.application_logic_handler.show_info_message")
+def test_change_owner_keeps_blocking_remote_paths(
+    mock_show_info, app_logic_handler
+):
+    app_logic_handler.ui_state_provider.get_selected_paths.return_value = []
+    app_logic_handler.ui_state_provider.get_active_panel_path.return_value = (
+        "ftp://Work/pub"
+    )
+
+    app_logic_handler.change_owner()
+
+    plugin_manager = app_logic_handler.task_queue_manager.plugin_manager
+    plugin_manager.get_attribute_editor_plugin.assert_not_called()
+    mock_show_info.assert_called_once()

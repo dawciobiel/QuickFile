@@ -175,7 +175,10 @@ class RemoteEntry:
     links recursively during transfers and deletion; ``link_target`` is the
     raw target reported by the server (empty when the protocol does not
     expose it). ``is_broken_symlink`` marks a link whose target could not be
-    resolved (or points outside the provider root).
+    resolved (or points outside the provider root). ``owner`` and ``group``
+    are display names or numeric IDs reported by the server (empty when
+    unknown), and ``mode`` is the numeric permission bits (``0`` when
+    unknown).
     """
 
     __slots__ = (
@@ -189,6 +192,9 @@ class RemoteEntry:
         "is_symlink",
         "link_target",
         "is_broken_symlink",
+        "owner",
+        "group",
+        "mode",
     )
 
     def __init__(
@@ -203,6 +209,9 @@ class RemoteEntry:
         is_symlink: bool = False,
         link_target: str = "",
         is_broken_symlink: bool = False,
+        owner: str = "",
+        group: str = "",
+        mode: int = 0,
     ):
         self.name = name
         self.path = path
@@ -217,6 +226,12 @@ class RemoteEntry:
         self.is_symlink = bool(is_symlink)
         self.link_target = str(link_target or "")
         self.is_broken_symlink = bool(is_broken_symlink)
+        self.owner = str(owner or "")
+        self.group = str(group or "")
+        try:
+            self.mode = max(0, int(mode or 0)) & 0o7777
+        except (TypeError, ValueError):
+            self.mode = 0
 
     def to_dict(self) -> Dict[str, Any]:
         return {
@@ -230,6 +245,9 @@ class RemoteEntry:
             "is_symlink": self.is_symlink,
             "link_target": self.link_target,
             "is_broken_symlink": self.is_broken_symlink,
+            "owner": self.owner,
+            "group": self.group,
+            "mode": self.mode,
         }
 
     def __repr__(self) -> str:
@@ -434,6 +452,17 @@ class RemoteFileSystem(ABC):
         """
         raise RemoteFileSystemError(
             "This remote file system does not support symbolic links."
+        )
+
+    def set_permissions(self, path: str, mode: int) -> None:
+        """Changes the numeric permission bits of one remote entry.
+
+        ``mode`` contains Unix permission bits (up to ``0o7777``); the
+        provider must not consult the local passwd/group databases. Providers
+        that cannot change permissions raise :class:`RemoteFileSystemError`.
+        """
+        raise RemoteFileSystemError(
+            "This remote file system does not support permissions."
         )
 
     def home(self) -> str:

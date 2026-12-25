@@ -13,6 +13,7 @@ Specification: ``docs/architecture/plugins/ftp-filesystem.md``.
 
 import importlib.util
 import os
+import stat
 import threading
 
 import pytest
@@ -285,7 +286,93 @@ def test_an_unknown_action_is_reported(tmp_path):
     manager = RemoteOperationManager(_SessionManager(None))
 
     with pytest.raises(RemoteOperationError, match="Unknown remote operation"):
-        manager.execute(_Task([], None, {"action": "chmod"}))
+        manager.execute(_Task([], None, {"action": "unknown_action"}))
+
+
+def test_set_permissions_changes_a_remote_file(provider_module, ftp_server):
+    provider = _provider(provider_module, ftp_server)
+    manager, _sessions = _manager(provider)
+    task = _Task(
+        ["ftp://Test/hello.txt"],
+        None,
+        {"action": "set_permissions", "mode": 0o640},
+    )
+    try:
+        result = manager.execute(task)
+    finally:
+        provider.close()
+
+    assert result == {
+        "action": "set_permissions",
+        "path": "/hello.txt",
+        "mode": 0o640,
+    }
+    assert task.details == ["hello.txt"]
+    local = os.stat(os.path.join(ftp_server["root"], "hello.txt"))
+    assert stat.S_IMODE(local.st_mode) == 0o640
+
+
+def test_set_permissions_accepts_an_octal_string(provider_module, ftp_server):
+    provider = _provider(provider_module, ftp_server)
+    manager, _sessions = _manager(provider)
+    try:
+        result = manager.execute(
+            _Task(
+                ["ftp://Test/hello.txt"],
+                None,
+                {"action": "set_permissions", "mode": "0640"},
+            )
+        )
+    finally:
+        provider.close()
+
+    assert result["mode"] == 0o640
+
+
+def test_set_permissions_rejects_the_remote_root(provider_module, ftp_server):
+    provider = _provider(provider_module, ftp_server)
+    manager, _sessions = _manager(provider)
+    try:
+        with pytest.raises(RemoteOperationError, match="root"):
+            manager.execute(
+                _Task(
+                    ["ftp://Test/"],
+                    None,
+                    {"action": "set_permissions", "mode": 0o755},
+                )
+            )
+    finally:
+        provider.close()
+
+
+def test_set_permissions_reports_a_missing_entry(provider_module, ftp_server):
+    provider = _provider(provider_module, ftp_server)
+    manager, _sessions = _manager(provider)
+    try:
+        with pytest.raises(RemoteOperationError, match="not found"):
+            manager.execute(
+                _Task(
+                    ["ftp://Test/missing.txt"],
+                    None,
+                    {"action": "set_permissions", "mode": 0o644},
+                )
+            )
+    finally:
+        provider.close()
+
+
+@pytest.mark.parametrize("mode", [None, True, -1, 0o10000, "no-mode"])
+def test_set_permissions_rejects_an_invalid_mode(mode):
+    manager = RemoteOperationManager(_SessionManager(None))
+
+    with pytest.raises(RemoteOperationError, match="Invalid permission mode"):
+        manager.execute(
+            _Task(
+                ["ftp://Test/hello.txt"],
+                None,
+                {"action": "set_permissions", "mode": mode},
+            )
+        )
 
 
 class _AuthFailureProvider:

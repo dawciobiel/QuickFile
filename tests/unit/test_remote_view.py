@@ -201,6 +201,9 @@ def test_remote_column_widths_are_saved_and_restored(
         "size": 148,
         "type": 100,
         "modified": 170,
+        "permissions": 100,
+        "owner": 120,
+        "group": 120,
     }
 
     restored = remote_view.RemoteFileView(settings, manager)
@@ -209,7 +212,91 @@ def test_remote_column_widths_are_saved_and_restored(
     assert restored_header.sectionSize(1) == 148
     assert restored_header.sectionSize(2) == 100
     assert restored_header.sectionSize(3) == 170
+    assert restored_header.sectionSize(4) == 100
+    assert restored_header.sectionSize(5) == 120
+    assert restored_header.sectionSize(6) == 120
     restored.deleteLater()
+
+
+def test_model_displays_permission_owner_and_group_columns(qapp):
+    model = remote_view.RemoteFileSystemModel()
+    model.set_directory(
+        "ftp://Work/pub",
+        [
+            RemoteEntry(
+                "script.sh",
+                "ftp://Work/pub/script.sh",
+                False,
+                12,
+                "2026-01-02 03:04:05",
+                "rwxr-xr-x",
+                owner="1000",
+                group="staff",
+                mode=0o755,
+            )
+        ],
+    )
+
+    assert model.columnCount() == 7
+    assert [
+        model.column_key(column) for column in range(model.columnCount())
+    ] == [
+        "name",
+        "size",
+        "type",
+        "modified",
+        "permissions",
+        "owner",
+        "group",
+    ]
+    row = 1
+    assert model.data(model.index(row, 4), Qt.ItemDataRole.DisplayRole) == (
+        "rwxr-xr-x"
+    )
+    assert model.data(model.index(row, 5), Qt.ItemDataRole.DisplayRole) == "1000"
+    assert model.data(model.index(row, 6), Qt.ItemDataRole.DisplayRole) == "staff"
+    assert model.headerData(
+        4, Qt.Orientation.Horizontal, Qt.ItemDataRole.DisplayRole
+    ) == translation_manager.translate("RemoteFileSystemModel", "Permissions")
+    assert model.headerData(
+        5, Qt.Orientation.Horizontal, Qt.ItemDataRole.DisplayRole
+    ) == translation_manager.translate("RemoteFileSystemModel", "Owner")
+    assert model.headerData(
+        6, Qt.Orientation.Horizontal, Qt.ItemDataRole.DisplayRole
+    ) == translation_manager.translate("RemoteFileSystemModel", "Group")
+
+    model.set_file_permissions_display_mode("numeric")
+    assert model.data(model.index(row, 4), Qt.ItemDataRole.DisplayRole) == "755"
+
+    model.set_file_permissions_display_mode("symbolic")
+    assert model.data(model.index(row, 4), Qt.ItemDataRole.DisplayRole) == (
+        "rwxr-xr-x"
+    )
+
+
+def test_update_view_settings_toggles_remote_columns(qapp, view, remote_setup):
+    settings, _store, _profile, _manager, _plugins = remote_setup
+
+    settings.settings["show_permissions_column"] = False
+    settings.settings["file_permissions_display_mode"] = "numeric"
+    view.update_view_settings()
+
+    assert view.model.columnCount() == 6
+    assert [
+        view.model.column_key(column)
+        for column in range(view.model.columnCount())
+    ] == ["name", "size", "type", "modified", "owner", "group"]
+
+    settings.settings["show_uid_column"] = False
+    settings.settings["show_gid_column"] = False
+    view.update_view_settings()
+
+    assert view.model.columnCount() == 4
+    assert [
+        view.model.column_key(column)
+        for column in range(view.model.columnCount())
+    ] == ["name", "size", "type", "modified"]
+    assert view.model.column_key(4) is None
 
 
 def test_view_lists_a_remote_directory_in_the_background(

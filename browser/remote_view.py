@@ -16,6 +16,7 @@ Specification: ``docs/architecture/plugins/ftp-filesystem.md``.
 from __future__ import annotations
 
 import logging
+import stat
 
 from PyQt6.QtCore import (
     QModelIndex,
@@ -71,12 +72,43 @@ def _format_size(value: int) -> str:
 class RemoteFileSystemModel(AbstractFileSystemModel):
     """Table model backed by ``RemoteEntry`` objects, not the local disk."""
 
-    def __init__(self, parent=None):
+    def __init__(
+        self,
+        parent=None,
+        file_permissions_display_mode="symbolic",
+        show_uid_column=True,
+        show_gid_column=True,
+        show_permissions_column=True,
+    ):
         super().__init__(parent)
         self._current_path = "/"
         self._items = []
         self._entries = {}
+        self._file_permissions_display_mode = file_permissions_display_mode
+        self._show_permissions_column = show_permissions_column
+        self._show_uid_column = show_uid_column
+        self._show_gid_column = show_gid_column
         self.insert_selected_items = set()
+
+    def set_file_permissions_display_mode(self, mode):
+        if self._file_permissions_display_mode != mode:
+            self._file_permissions_display_mode = mode
+            self.layoutChanged.emit()
+
+    def set_show_permissions_column(self, show):
+        if self._show_permissions_column != show:
+            self._show_permissions_column = show
+            self.layoutChanged.emit()
+
+    def set_show_uid_column(self, show):
+        if self._show_uid_column != show:
+            self._show_uid_column = show
+            self.layoutChanged.emit()
+
+    def set_show_gid_column(self, show):
+        if self._show_gid_column != show:
+            self._show_gid_column = show
+            self.layoutChanged.emit()
 
     def set_directory(self, path, entries):
         self.beginResetModel()
@@ -92,7 +124,22 @@ class RemoteFileSystemModel(AbstractFileSystemModel):
                 remote_parent(parsed.path),
             )
             if parent != path:
-                items.append(("..", parent, True, 0, "", "", False, "", False))
+                items.append(
+                    (
+                        "..",
+                        parent,
+                        True,
+                        0,
+                        "",
+                        "",
+                        False,
+                        "",
+                        False,
+                        "",
+                        "",
+                        0,
+                    )
+                )
 
         for entry in sorted(entries, key=lambda item: (not item.is_dir, item.name.lower())):
             items.append(
@@ -106,6 +153,9 @@ class RemoteFileSystemModel(AbstractFileSystemModel):
                     entry.is_symlink,
                     entry.link_target,
                     entry.is_broken_symlink,
+                    entry.owner,
+                    entry.group,
+                    entry.mode,
                 )
             )
         self._items = items
@@ -127,10 +177,33 @@ class RemoteFileSystemModel(AbstractFileSystemModel):
     def columnCount(self, parent=QModelIndex()):
         if parent.isValid():
             return 0
-        return 4
+        columns = 4
+        if self._show_permissions_column:
+            columns += 1
+        if self._show_uid_column:
+            columns += 1
+        if self._show_gid_column:
+            columns += 1
+        return columns
 
     def column_key(self, section):
-        return ("name", "size", "type", "modified")[section] if 0 <= section < 4 else None
+        base = ("name", "size", "type", "modified")
+        if 0 <= section < len(base):
+            return base[section]
+        current = len(base)
+        if self._show_permissions_column:
+            if section == current:
+                return "permissions"
+            current += 1
+        if self._show_uid_column:
+            if section == current:
+                return "owner"
+            current += 1
+        if self._show_gid_column:
+            if section == current:
+                return "group"
+            current += 1
+        return None
 
     def flags(self, index):
         flags = super().flags(index)
@@ -148,18 +221,22 @@ class RemoteFileSystemModel(AbstractFileSystemModel):
             is_dir,
             size,
             modified,
-            _permissions,
+            permissions,
             is_symlink,
             link_target,
             is_broken_symlink,
+            owner,
+            group,
+            mode,
         ) = self._items[index.row()]
+        column_key = self.column_key(index.column())
 
         if role == Qt.ItemDataRole.ToolTipRole and is_symlink and link_target:
             return translation_manager.translate(
                 "RemoteFileSystemModel", "Link target: {target}"
             ).format(target=link_target)
 
-        if role == Qt.ItemDataRole.CheckStateRole and index.column() == 0:
+        if role == Qt.ItemDataRole.CheckStateRole and column_key == "name":
             if name == "..":
                 return None
             return (
@@ -168,7 +245,7 @@ class RemoteFileSystemModel(AbstractFileSystemModel):
                 else Qt.CheckState.Unchecked
             )
 
-        if role == Qt.ItemDataRole.DecorationRole and index.column() == 0:
+        if role == Qt.ItemDataRole.DecorationRole and column_key == "name":
             style = QApplication.style()
             if style is not None:
                 if is_symlink:
@@ -186,15 +263,15 @@ class RemoteFileSystemModel(AbstractFileSystemModel):
                 return style.standardIcon(pixmap)
             return None
 
-        if role == Qt.ItemDataRole.TextAlignmentRole and index.column() == 1:
+        if role == Qt.ItemDataRole.TextAlignmentRole and column_key == "size":
             return int(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
 
         if role == Qt.ItemDataRole.DisplayRole:
-            if index.column() == 0:
+            if column_key == "name":
                 return name
-            if index.column() == 1:
+            if column_key == "size":
                 return "" if is_dir else _format_size(size)
-            if index.column() == 2:
+            if column_key == "type":
                 if is_symlink:
                     if is_broken_symlink:
                         return translation_manager.translate(
@@ -212,20 +289,40 @@ class RemoteFileSystemModel(AbstractFileSystemModel):
                     if is_dir
                     else translation_manager.translate("RemoteFileSystemModel", "File")
                 )
-            if index.column() == 3:
+            if column_key == "modified":
                 return modified
+            if column_key == "permissions":
+                if self._file_permissions_display_mode == "numeric":
+                    return f"{mode:03o}" if mode else ""
+                if len(permissions) == 9:
+                    return permissions
+                if mode:
+                    return stat.filemode(stat.S_IFREG | mode)[1:]
+                return permissions
+            if column_key == "owner":
+                return owner
+            if column_key == "group":
+                return group
         return None
 
     def headerData(self, section, orientation, role=Qt.ItemDataRole.DisplayRole):
         if role != Qt.ItemDataRole.DisplayRole or orientation != Qt.Orientation.Horizontal:
             return None
-        headers = {
-            0: translation_manager.translate("RemoteFileSystemModel", "Name"),
-            1: translation_manager.translate("RemoteFileSystemModel", "Size"),
-            2: translation_manager.translate("RemoteFileSystemModel", "Type"),
-            3: translation_manager.translate("RemoteFileSystemModel", "Date Modified"),
+        labels = {
+            "name": "Name",
+            "size": "Size",
+            "type": "Type",
+            "modified": "Date Modified",
+            "permissions": "Permissions",
+            "owner": "Owner",
+            "group": "Group",
         }
-        return headers.get(section)
+        column_key = self.column_key(section)
+        if column_key is None:
+            return None
+        return translation_manager.translate(
+            "RemoteFileSystemModel", labels[column_key]
+        )
 
     def setData(self, index, value, role=Qt.ItemDataRole.EditRole):
         if (
@@ -368,7 +465,21 @@ class RemoteFileView(AbstractFileView):
         self._needs_authentication = False
         self._rejected_profiles = set()
 
-        self.model = RemoteFileSystemModel(self)
+        self.model = RemoteFileSystemModel(
+            self,
+            file_permissions_display_mode=self.settings_manager.get_setting(
+                "file_permissions_display_mode", "symbolic"
+            ),
+            show_uid_column=self.settings_manager.get_setting(
+                "show_uid_column", True
+            ),
+            show_gid_column=self.settings_manager.get_setting(
+                "show_gid_column", True
+            ),
+            show_permissions_column=self.settings_manager.get_setting(
+                "show_permissions_column", True
+            ),
+        )
         self.model.insert_selected_items = set()
 
         self.view = QTableView()
@@ -391,8 +502,33 @@ class RemoteFileView(AbstractFileView):
         ]
         self._column_widths.configure(
             column_keys,
-            defaults={"name": 300, "size": 100, "type": 100, "modified": 170},
+            defaults={
+                "name": 300,
+                "size": 100,
+                "type": 100,
+                "modified": 170,
+                "permissions": 100,
+                "owner": 120,
+                "group": 120,
+            },
         )
+
+    def update_view_settings(self):
+        self.model.set_file_permissions_display_mode(
+            self.settings_manager.get_setting(
+                "file_permissions_display_mode", "symbolic"
+            )
+        )
+        self.model.set_show_permissions_column(
+            self.settings_manager.get_setting("show_permissions_column", True)
+        )
+        self.model.set_show_uid_column(
+            self.settings_manager.get_setting("show_uid_column", True)
+        )
+        self.model.set_show_gid_column(
+            self.settings_manager.get_setting("show_gid_column", True)
+        )
+        self.configure_columns()
 
     def set_path(self, path, prompt=True):
         parsed = parse_remote_path(path)

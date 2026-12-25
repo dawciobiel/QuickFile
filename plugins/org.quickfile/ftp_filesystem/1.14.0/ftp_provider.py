@@ -17,6 +17,7 @@ import logging
 import posixpath
 import re
 import ssl
+import stat
 import threading
 import time
 
@@ -92,6 +93,94 @@ def _join(path, name):
     return posixpath.join(path or "/", name)
 
 
+def _permissions_to_mode(permissions):
+    """Converts nine Unix ``rwx`` characters into permission bits."""
+    permissions = str(permissions or "")
+    if len(permissions) != 9:
+        return 0
+    mode = 0
+    if permissions[0] == "r":
+        mode |= 0o400
+    if permissions[1] == "w":
+        mode |= 0o200
+    if permissions[2] in ("x", "s"):
+        mode |= 0o100
+    if permissions[2] in ("s", "S"):
+        mode |= 0o4000
+    if permissions[3] == "r":
+        mode |= 0o040
+    if permissions[4] == "w":
+        mode |= 0o020
+    if permissions[5] in ("x", "s"):
+        mode |= 0o010
+    if permissions[5] in ("s", "S"):
+        mode |= 0o2000
+    if permissions[6] == "r":
+        mode |= 0o004
+    if permissions[7] == "w":
+        mode |= 0o002
+    if permissions[8] in ("x", "t"):
+        mode |= 0o001
+    if permissions[8] in ("t", "T"):
+        mode |= 0o1000
+    return mode
+
+
+def _permissions_from_mode(mode):
+    try:
+        mode = int(mode) & 0o7777
+    except (TypeError, ValueError):
+        return ""
+    if not mode:
+        return ""
+    return stat.filemode(stat.S_IFREG | mode)[1:]
+
+
+def _parse_mlsd_mode(value):
+    if value is None:
+        return 0
+    if isinstance(value, bool):
+        return 0
+    try:
+        if isinstance(value, int):
+            parsed = value
+        else:
+            text = str(value).strip()
+            if not text:
+                return 0
+            parsed = int(text, 8)
+    except (TypeError, ValueError):
+        return 0
+    if parsed < 0:
+        return 0
+    return stat.S_IMODE(parsed)
+
+
+def _first_fact(facts, *keys):
+    for key in keys:
+        value = facts.get(key)
+        if value is None:
+            continue
+        text = str(value).strip()
+        if text:
+            return text
+    return ""
+
+
+def _validated_mode(mode):
+    if isinstance(mode, bool):
+        raise RemoteFileSystemError(f"Invalid permission mode: {mode!r}")
+    try:
+        parsed = int(mode)
+    except (TypeError, ValueError) as error:
+        raise RemoteFileSystemError(
+            f"Invalid permission mode: {mode!r}"
+        ) from error
+    if parsed < 0 or parsed > 0o7777:
+        raise RemoteFileSystemError(f"Invalid permission mode: {mode!r}")
+    return parsed
+
+
 def _parse_mlsd_time(value):
     value = str(value or "")
     for pattern in ("%Y%m%d%H%M%S", "%Y%m%d%H%M%S.%f"):
@@ -133,7 +222,7 @@ def parse_list_line(line):
     if not match:
         return None
 
-    kind, permissions, _owner, _group, size, modified, name = match.groups()
+    kind, permissions, owner, group, size, modified, name = match.groups()
     if kind not in ("d", "l", "-"):
         return None
 
@@ -171,6 +260,9 @@ def parse_list_line(line):
         modified_epoch=modified_epoch,
         is_symlink=is_symlink,
         link_target=link_target,
+        owner=owner,
+        group=group,
+        mode=_permissions_to_mode(permissions),
     )
 
 
@@ -480,7 +572,16 @@ class FtpFileSystem(RemoteFileSystem):
     def _list_with_mlsd(self, client, path):
         entries = []
         for name, facts in client.mlsd(
-            path, facts=["type", "size", "modify", "perm"]
+            path,
+            facts=[
+                "type",
+                "size",
+                "modify",
+                "perm",
+                "unix.mode",
+                "unix.uid",
+                "unix.gid",
+            ],
         ):
             if name in (".", ".."):
                 continue
@@ -506,6 +607,15 @@ class FtpFileSystem(RemoteFileSystem):
             modified, modified_epoch = _parse_mlsd_time(
                 facts.get("modify", "")
             )
+            mode = _parse_mlsd_mode(
+                facts.get("unix.mode", facts.get("UNIX.mode"))
+            )
+            permissions = (
+                _permissions_from_mode(mode)
+                or str(facts.get("perm", "") or "")
+            )
+            owner = _first_fact(facts, "unix.owner", "UNIX.owner", "unix.uid", "UNIX.uid")
+            group = _first_fact(facts, "unix.group", "UNIX.group", "unix.gid", "UNIX.gid")
 
             entries.append(
                 RemoteEntry(
@@ -514,10 +624,13 @@ class FtpFileSystem(RemoteFileSystem):
                     is_dir=is_dir,
                     size=size,
                     modified=modified,
-                    permissions=facts.get("perm", ""),
+                    permissions=permissions,
                     modified_epoch=modified_epoch,
                     is_symlink=is_symlink,
                     link_target=link_target,
+                    owner=owner,
+                    group=group,
+                    mode=mode,
                 )
             )
         return entries
@@ -746,6 +859,32 @@ class FtpFileSystem(RemoteFileSystem):
                 )
                 if client is not None:
                     self._reset_client()
+
+    def set_permissions(self, path, mode):
+        if not path:
+            raise RemoteFileSystemError(
+                "Could not change permissions without a path."
+            )
+        if "\r" in path or "\n" in path:
+            raise RemoteFileSystemError(
+                "Could not change permissions for a path with a line break."
+            )
+        mode = _validated_mode(mode)
+        octal = format(mode, "04o")
+
+        def operation(client):
+            try:
+                client.sendcmd(f"SITE CHMOD {octal} {path}")
+            except ftplib.error_perm as error:
+                if str(error)[:3] in ("500", "502", "504"):
+                    raise RemoteFileSystemError(
+                        "The FTP server does not support changing permissions (SITE CHMOD)."
+                    ) from error
+                raise
+
+        self._transfer(
+            f"Could not change permissions of '{path}'", operation
+        )
 
     def mkdir(self, path):
         self._transfer(

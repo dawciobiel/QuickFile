@@ -52,6 +52,8 @@ class RemoteOperationManager:
                 result = self._create_symlink(task)
             elif action == "rename":
                 result = self._rename(task)
+            elif action == "set_permissions":
+                result = self._set_permissions(task)
             elif action == "delete":
                 result = self._delete(task, progress_callback, task_context)
             else:
@@ -162,6 +164,60 @@ class RemoteOperationManager:
         provider.rename(old.path, new.path)
         task.set_details(new_name)
         return {"action": "rename", "path": new.path}
+
+    def _set_permissions(self, task):
+        parsed = self._parsed(task.source_paths[0])
+        if parsed.path == "/":
+            raise self._root_error()
+        mode = self._permission_mode(task.options.get("mode"))
+        provider = self._provider_for(parsed)
+        parent, name = posixpath.split(parsed.path)
+        if self._entry(provider, parent or "/", name) is None:
+            raise self._missing_error(str(parsed))
+        provider.set_permissions(parsed.path, mode)
+        task.set_details(name)
+        return {
+            "action": "set_permissions",
+            "path": parsed.path,
+            "mode": mode,
+        }
+
+    @staticmethod
+    def _permission_mode(value):
+        if isinstance(value, bool) or value is None:
+            raise RemoteOperationError(
+                translation_manager.translate(
+                    "RemoteOperation", "Invalid permission mode: {mode}"
+                ).format(mode=value)
+            )
+        if isinstance(value, str):
+            text = value.strip().lower()
+            if text.startswith("0o"):
+                text = text[2:]
+            try:
+                parsed = int(text, 8)
+            except (TypeError, ValueError) as error:
+                raise RemoteOperationError(
+                    translation_manager.translate(
+                        "RemoteOperation", "Invalid permission mode: {mode}"
+                    ).format(mode=value)
+                ) from error
+        else:
+            try:
+                parsed = int(value)
+            except (TypeError, ValueError) as error:
+                raise RemoteOperationError(
+                    translation_manager.translate(
+                        "RemoteOperation", "Invalid permission mode: {mode}"
+                    ).format(mode=value)
+                ) from error
+        if parsed < 0 or parsed > 0o7777:
+            raise RemoteOperationError(
+                translation_manager.translate(
+                    "RemoteOperation", "Invalid permission mode: {mode}"
+                ).format(mode=value)
+            )
+        return parsed
 
     def _delete(self, task, progress_callback, task_context):
         plan = []

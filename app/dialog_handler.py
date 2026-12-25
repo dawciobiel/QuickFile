@@ -41,6 +41,7 @@ from utils.create_archive_dialog import CreateArchiveDialog
 from utils.delete_dialog import DeleteDialog
 from utils.favorites_dialog import FavoritesDialog
 from utils.move_dialog import MoveDialog
+from utils.remote_permissions_dialog import RemotePermissionsDialog
 from utils.remote_transfer_dialog import RemoteTransferDialog
 from utils.properties_dialog import PropertiesDialog
 from utils.search_dialog import SearchDialog
@@ -243,7 +244,10 @@ class DialogHandler:
         if not selected_path:
             raise ValueError(translation_manager.translate("MenuPanel", "No file or folder selected."))
         action_logger.log_action("show_properties", path=selected_path)
-        properties = get_file_properties(selected_path)
+        if is_remote_path(selected_path):
+            properties = self._get_remote_properties(selected_path)
+        else:
+            properties = get_file_properties(selected_path)
 
         dialog_parent = parent if parent else self.main_window
         
@@ -255,6 +259,134 @@ class DialogHandler:
                     "DialogHandler", "Could not retrieve properties for: {path}"
                 ).format(path=selected_path)
             )
+
+    def _ensure_remote_session(self, browser):
+        panel = getattr(browser, "active_panel_widget", None)
+        view = getattr(panel, "file_view", None)
+        ensure_session = getattr(view, "ensure_session", None)
+        if callable(ensure_session) and not ensure_session():
+            return False
+        return True
+
+    def _get_remote_entry(self, remote_url):
+        parsed = parse_remote_path(remote_url)
+        if parsed is None:
+            return None
+        browser = getattr(self.main_window, "folder_browser", None)
+        sessions = getattr(browser, "remote_sessions", None)
+        if sessions is None:
+            return None
+        if not self._ensure_remote_session(browser):
+            return None
+        parent = posixpath.dirname(parsed.path) or "/"
+        name = posixpath.basename(parsed.path)
+        if not name:
+            return None
+        try:
+            entries = sessions.listdir(parsed.scheme, parsed.profile, parent)
+        except Exception as error:  # noqa: BLE001 - reported as dialog error
+            logging.warning(
+                "Could not list remote parent of %s: %s", remote_url, error
+            )
+            raise
+        for entry in entries:
+            if getattr(entry, "name", None) == name:
+                return entry
+        return None
+
+    def _get_remote_properties(self, remote_url):
+        parsed = parse_remote_path(remote_url)
+        if parsed is None:
+            return None
+        try:
+            entry = self._get_remote_entry(remote_url)
+        except Exception as error:  # noqa: BLE001 - shown in properties dialog
+            return {
+                "Full path": remote_url,
+                "Error": translation_manager.translate(
+                    "PropertiesDialog",
+                    "Could not retrieve all properties: {error}",
+                ).format(error=error),
+            }
+        if entry is None:
+            if parsed.path == "/":
+                return {"Full path": remote_url}
+            return None
+
+        properties = {
+            "Full path": remote_url,
+            "Size": translation_manager.translate(
+                "PropertiesDialog", "{size} bytes"
+            ).format(size=entry.size),
+            "Modification date": entry.modified,
+            "Permissions": entry.permissions,
+            "Owner": entry.owner,
+            "Group": entry.group,
+        }
+        if entry.is_symlink and entry.link_target:
+            properties["Link target"] = entry.link_target
+        return properties
+
+    def set_remote_permissions(self, remote_url):
+        """Opens the permission dialog and queues a remote chmod operation."""
+        parsed = parse_remote_path(remote_url)
+        if parsed is None:
+            return False
+        if parsed.path == "/":
+            QMessageBox.warning(
+                self.main_window,
+                translation_manager.translate("DialogHandler", "Remote Connection"),
+                translation_manager.translate(
+                    "DialogHandler",
+                    "The remote root cannot be changed.",
+                ),
+            )
+            return False
+        browser = getattr(self.main_window, "folder_browser", None)
+        if browser is None:
+            return False
+        try:
+            entry = self._get_remote_entry(remote_url)
+        except Exception as error:  # noqa: BLE001 - shown as warning
+            QMessageBox.warning(
+                self.main_window,
+                translation_manager.translate("DialogHandler", "Remote Connection"),
+                str(error),
+            )
+            return False
+        if entry is None:
+            QMessageBox.warning(
+                self.main_window,
+                translation_manager.translate("DialogHandler", "Remote Connection"),
+                translation_manager.translate(
+                    "DialogHandler", "Remote entry not found: {path}"
+                ).format(path=remote_url),
+            )
+            return False
+
+        dialog = RemotePermissionsDialog(
+            self.main_window,
+            path=remote_url,
+            mode=entry.mode,
+            permissions=entry.permissions,
+        )
+        if dialog.exec() != QDialog.DialogCode.Accepted:
+            return False
+        mode = dialog.get_mode()
+        if mode is None:
+            return False
+        action_logger.log_action(
+            "set_permissions", path=remote_url, mode=format(mode, "04o")
+        )
+        return self._queue_remote_operation(
+            browser,
+            "set_permissions",
+            [remote_url],
+            options={"mode": mode},
+        )
+
+    def change_remote_permissions(self, remote_url):
+        return self.set_remote_permissions(remote_url)
 
     def open_remote_connection_dialog(self, checked=False):
         """Creates a remote profile and opens it in the active panel."""
@@ -668,6 +800,7 @@ class DialogHandler:
         source_paths,
         destination_path=None,
         clear_selection=False,
+        options=None,
     ):
         panel = getattr(browser, "active_panel_widget", None)
         view = getattr(panel, "file_view", None)
@@ -675,11 +808,14 @@ class DialogHandler:
         if callable(ensure_session) and not ensure_session():
             return False
 
+        task_options = {"action": action}
+        if options:
+            task_options.update(options)
         task = Task(
             TaskType.REMOTE_OPERATION,
             source_paths,
             destination_path,
-            {"action": action},
+            task_options,
         )
         self.task_queue_manager.add_task(task)
         self._show_task_queued(TaskType.REMOTE_OPERATION)

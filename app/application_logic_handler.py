@@ -580,6 +580,32 @@ class ApplicationLogicHandler(QObject):
             )
 
     @handle_error
+    def change_permissions(self, checked=False):
+        selected_path = self.ui_state_provider.get_current_selected_path()
+        if not selected_path:
+            raise ValueError(
+                translation_manager.translate(
+                    "MenuPanel", "No file or folder selected."
+                )
+            )
+        if is_remote_path(selected_path):
+            self.dialog_handler.set_remote_permissions(selected_path)
+            return
+        show_info_message(
+            self.main_window,
+            translation_manager.translate(
+                "ApplicationLogicHandler", "Change Permissions"
+            ),
+            translation_manager.translate(
+                "ApplicationLogicHandler",
+                "Changing permissions is only supported for remote files.",
+            ),
+        )
+
+    def set_permissions(self, checked=False):
+        self.change_permissions(checked)
+
+    @handle_error
     def update_status_bar_path(self, path):
         self.main_window.statusBar().showMessage(path)
 
@@ -663,8 +689,6 @@ class ApplicationLogicHandler(QObject):
 
     @handle_error
     def show_properties_dialog(self, checked=False, parent=None):
-        if self._remote_action_blocked():
-            return
         self.dialog_handler.show_properties_dialog(checked, parent)
 
     @handle_error

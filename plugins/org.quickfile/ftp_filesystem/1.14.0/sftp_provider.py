@@ -187,6 +187,29 @@ def _format_permissions(mode):
         return ""
 
 
+def _format_id(value):
+    if value is None:
+        return ""
+    try:
+        return str(int(value))
+    except (TypeError, ValueError):
+        return str(value).strip()
+
+
+def _validated_mode(mode):
+    if isinstance(mode, bool):
+        raise RemoteFileSystemError(f"Invalid permission mode: {mode!r}")
+    try:
+        parsed = int(mode)
+    except (TypeError, ValueError) as error:
+        raise RemoteFileSystemError(
+            f"Invalid permission mode: {mode!r}"
+        ) from error
+    if parsed < 0 or parsed > 0o7777:
+        raise RemoteFileSystemError(f"Invalid permission mode: {mode!r}")
+    return parsed
+
+
 def _mtime_epoch(value):
     if value is None:
         return 0.0
@@ -542,6 +565,8 @@ class SftpFileSystem(RemoteFileSystem):
                 mode = int(getattr(attribute, "st_mode", 0) or 0)
             except (TypeError, ValueError):
                 mode = 0
+            owner = _format_id(getattr(attribute, "st_uid", None))
+            group = _format_id(getattr(attribute, "st_gid", None))
             is_symlink = stat.S_ISLNK(mode)
             is_dir = stat.S_ISDIR(mode)
             is_broken_symlink = False
@@ -594,6 +619,9 @@ class SftpFileSystem(RemoteFileSystem):
                     is_symlink=is_symlink,
                     link_target=link_target,
                     is_broken_symlink=is_broken_symlink,
+                    owner=owner,
+                    group=group,
+                    mode=stat.S_IMODE(mode),
                 )
             )
         return entries
@@ -795,6 +823,13 @@ class SftpFileSystem(RemoteFileSystem):
         self._transfer(
             f"Could not set the modification time of '{path}'",
             lambda sftp: sftp.utime(path, (epoch, epoch)),
+        )
+
+    def set_permissions(self, path, mode):
+        mode = _validated_mode(mode)
+        self._transfer(
+            f"Could not change permissions of '{path}'",
+            lambda sftp: sftp.chmod(path, mode),
         )
 
     def mkdir(self, path):
