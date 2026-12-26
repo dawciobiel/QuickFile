@@ -81,6 +81,25 @@ def test_favorites_are_saved_to_file(favorites_manager, mock_favorites_file):
         
     assert saved_favorites_after_remove == []
 
+def test_remote_favorite_is_saved_and_loaded(
+    mocker, favorites_manager, mock_favorites_file
+):
+    """Remote URLs are stored as plain strings without local path checks."""
+    remote = "ftp://Work/pub"
+    favorites_manager.add_favorite(remote)
+    favorites_manager.add_favorite(remote)
+
+    with open(mock_favorites_file, "r") as f:
+        assert json.load(f) == [remote]
+
+    mocker.patch(
+        "favorites.favorites_manager.os.path.exists",
+        side_effect=lambda path: str(path) == str(mock_favorites_file),
+    )
+
+    assert favorites_manager.load_favorites() == [remote]
+
+
 def test_loading_from_existing_file(mocker, mock_favorites_file):
     """Test that favorites are correctly loaded from an existing file."""
     initial_favorites = ["/path/one", "/path/two"]

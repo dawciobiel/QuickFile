@@ -1270,3 +1270,53 @@ def test_remote_properties_report_a_listing_error(
     properties = MockPropertiesDialog.call_args.args[0]
     assert properties["Full path"] == "ftp://Work/pub/script.sh"
     assert "connection lost" in properties["Error"]
+
+
+def test_open_favorites_opens_a_remote_location_in_the_panel(
+    dialog_handler, mocker
+):
+    browser = MagicMock()
+    dialog_handler.ui_state_provider.folder_browser = browser
+    dialog_handler.favorites_manager.get_favorites.return_value = [
+        "ftp://Work/pub"
+    ]
+    dialog_class = mocker.patch("app.dialog_handler.FavoritesDialog")
+    dialog = dialog_class.return_value
+    dialog.exec.return_value = QDialog.DialogCode.Accepted
+    dialog.selected_favorite = "ftp://Work/pub"
+
+    dialog_handler.open_favorites_dialog()
+
+    dialog_class.assert_called_once_with(
+        ["ftp://Work/pub"], dialog_handler.main_window
+    )
+    browser.open_remote_path.assert_called_once_with("ftp://Work/pub")
+    browser.navigate_to_path.assert_not_called()
+
+
+def test_open_favorites_keeps_local_navigation(dialog_handler, mocker):
+    browser = MagicMock()
+    dialog_handler.ui_state_provider.folder_browser = browser
+    dialog_handler.favorites_manager.get_favorites.return_value = ["/tmp/pub"]
+    dialog_class = mocker.patch("app.dialog_handler.FavoritesDialog")
+    dialog = dialog_class.return_value
+    dialog.exec.return_value = QDialog.DialogCode.Accepted
+    dialog.selected_favorite = "/tmp/pub"
+
+    dialog_handler.open_favorites_dialog()
+
+    browser.navigate_to_path.assert_called_once_with("/tmp/pub")
+    browser.open_remote_path.assert_not_called()
+
+
+def test_open_favorites_cancelled_does_not_navigate(dialog_handler, mocker):
+    browser = MagicMock()
+    dialog_handler.ui_state_provider.folder_browser = browser
+    dialog_class = mocker.patch("app.dialog_handler.FavoritesDialog")
+    dialog_class.return_value.exec.return_value = QDialog.DialogCode.Rejected
+    dialog_class.return_value.selected_favorite = "ftp://Work/pub"
+
+    dialog_handler.open_favorites_dialog()
+
+    browser.open_remote_path.assert_not_called()
+    browser.navigate_to_path.assert_not_called()
