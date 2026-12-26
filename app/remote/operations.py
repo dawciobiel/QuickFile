@@ -48,6 +48,8 @@ class RemoteOperationManager:
         try:
             if action == "create_directory":
                 result = self._create_directory(task)
+            elif action == "create_file":
+                result = self._create_file(task)
             elif action == "create_symlink":
                 result = self._create_symlink(task)
             elif action == "rename":
@@ -89,6 +91,18 @@ class RemoteOperationManager:
         provider.mkdir(parsed.path)
         task.set_details(name)
         return {"action": "create_directory", "path": str(parsed)}
+
+    def _create_file(self, task):
+        parsed = self._parsed(task.source_paths[0])
+        if parsed.path == "/":
+            raise self._root_error()
+        provider = self._provider_for(parsed)
+        parent, name = posixpath.split(parsed.path)
+        if self._entry(provider, parent or "/", name) is not None:
+            raise self._exists_error(name)
+        provider.create_file(parsed.path)
+        task.set_details(name)
+        return {"action": "create_file", "path": str(parsed)}
 
     def _create_symlink(self, task):
         link = self._parsed(task.source_paths[0])

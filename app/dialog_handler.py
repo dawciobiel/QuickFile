@@ -820,6 +820,9 @@ class DialogHandler:
     def create_new_file(self, current_dir=None, checked=False):
         if not current_dir:
             current_dir = self.ui_state_provider.get_active_panel_path()
+        if is_remote_path(current_dir):
+            self._create_remote_file(current_dir)
+            return
         name, ok = QInputDialog.getText(self.main_window, translation_manager.translate("DialogHandler", "New File"), translation_manager.translate("DialogHandler", "File name:"))
         if ok and name:
             action_logger.log_action("create_file", path=os.path.join(current_dir, name))
@@ -896,6 +899,21 @@ class DialogHandler:
         if clear_selection:
             browser.clear_selection()
         return True
+
+    def _create_remote_file(self, parent_url):
+        name, ok = QInputDialog.getText(
+            self.main_window,
+            translation_manager.translate("DialogHandler", "New File"),
+            translation_manager.translate("DialogHandler", "File name:"),
+        )
+        name = (name or "").strip()
+        if not ok or self._remote_name_is_invalid(name):
+            return
+        target = self._remote_child_url(parent_url, name)
+        action_logger.log_action("create_file", path=target)
+        browser = getattr(self.main_window, "folder_browser", None)
+        if browser is not None:
+            self._queue_remote_operation(browser, "create_file", [target])
 
     def _create_remote_directory(self, parent_url):
         name, ok = QInputDialog.getText(

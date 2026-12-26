@@ -24,6 +24,7 @@ from pyftpdlib.servers import FTPServer
 from app.plugin_system.api import (
     RemoteAuthenticationError,
     RemoteEntry,
+    RemoteFileSystem,
     RemoteOperationCancelled,
 )
 from app.remote.operations import RemoteOperationError, RemoteOperationManager
@@ -155,6 +156,64 @@ def test_create_directory_rejects_an_existing_name(provider_module, ftp_server):
             manager.execute(task)
     finally:
         provider.close()
+
+
+def test_create_file_creates_an_empty_file(provider_module, ftp_server):
+    provider = _provider(provider_module, ftp_server)
+    manager, _sessions = _manager(provider)
+    task = _Task(["ftp://Test/new.txt"], None, {"action": "create_file"})
+    try:
+        result = manager.execute(task)
+    finally:
+        provider.close()
+
+    target = ftp_server["root"] / "new.txt"
+    assert target.is_file()
+    assert target.read_text(encoding="utf-8") == ""
+    assert result == {
+        "action": "create_file",
+        "path": "ftp://Test/new.txt",
+    }
+    assert task.details == ["new.txt"]
+
+
+def test_create_file_rejects_existing_entries_and_the_root(
+    provider_module, ftp_server
+):
+    provider = _provider(provider_module, ftp_server)
+    manager, _sessions = _manager(provider)
+    try:
+        with pytest.raises(RemoteOperationError, match="already exists"):
+            manager.execute(
+                _Task(
+                    ["ftp://Test/hello.txt"],
+                    None,
+                    {"action": "create_file"},
+                )
+            )
+        with pytest.raises(RemoteOperationError, match="remote root"):
+            manager.execute(
+                _Task(["ftp://Test/"], None, {"action": "create_file"})
+            )
+    finally:
+        provider.close()
+
+    assert (ftp_server["root"] / "hello.txt").read_text(
+        encoding="utf-8"
+    ) == "hello"
+
+
+def test_create_file_reports_a_provider_without_support():
+    class Provider(RemoteFileSystem):
+        def _listdir(self, path):
+            return []
+
+    manager, _sessions = _manager(Provider({}))
+    task = _Task(["ftp://Test/new.txt"], None, {"action": "create_file"})
+    with pytest.raises(
+        RemoteOperationError, match="does not support creating files"
+    ):
+        manager.execute(task)
 
 
 def test_rename_file_and_directory(provider_module, ftp_server):

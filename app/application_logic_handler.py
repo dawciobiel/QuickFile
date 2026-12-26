@@ -637,8 +637,6 @@ class ApplicationLogicHandler(QObject):
 
     @handle_error
     def create_new_file(self, current_dir=None, checked=False):
-        if self._remote_action_blocked():
-            return
         self.dialog_handler.create_new_file(current_dir)
 
     @handle_error

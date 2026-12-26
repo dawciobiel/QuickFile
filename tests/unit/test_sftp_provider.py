@@ -1832,6 +1832,53 @@ def test_mkdir_rename_and_remove_change_the_server(
     assert not (root / "renamed").exists()
 
 
+def test_create_file_creates_an_empty_file(provider_module, sftp_server):
+    filesystem = _trusted(provider_module, _profile(sftp_server), "pass")
+    try:
+        filesystem.create_file("/empty.txt")
+    finally:
+        filesystem.close()
+
+    target = sftp_server["root"] / "empty.txt"
+    assert target.is_file()
+    assert target.read_bytes() == b""
+
+
+def test_create_file_refuses_to_overwrite_an_existing_file(
+    provider_module, sftp_server
+):
+    filesystem = _trusted(provider_module, _profile(sftp_server), "pass")
+    try:
+        with pytest.raises(RemoteFileSystemError):
+            filesystem.create_file("/hello.txt")
+    finally:
+        filesystem.close()
+
+    assert (sftp_server["root"] / "hello.txt").read_text(
+        encoding="utf-8"
+    ) == "hello"
+
+
+def test_create_file_rejects_invalid_paths_before_connecting(
+    provider_module, sftp_server
+):
+    class FakeSftp:
+        def open(self, path, mode="r"):
+            pytest.fail(f"unexpected open: {path} {mode}")
+
+    filesystem = _trusted(provider_module, _profile(sftp_server), "pass")
+    filesystem._ensure_connected = lambda: FakeSftp()
+    try:
+        with pytest.raises(RemoteFileSystemError, match="without a path"):
+            filesystem.create_file("")
+        with pytest.raises(RemoteFileSystemError, match="line break"):
+            filesystem.create_file("/a\nDELE /hello.txt")
+        with pytest.raises(RemoteFileSystemError, match="line break"):
+            filesystem.create_file("/a\r\nDELE /hello.txt")
+    finally:
+        filesystem.close()
+
+
 def test_cancelling_a_download_drops_the_connection(
     provider_module, sftp_server, tmp_path
 ):

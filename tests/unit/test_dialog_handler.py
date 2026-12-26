@@ -317,6 +317,63 @@ def test_remote_directory_name_with_separator_is_rejected(dialog_handler, mocker
     dialog_handler.task_queue_manager.add_task.assert_not_called()
 
 
+def test_create_remote_file_queues_an_operation(dialog_handler, mocker):
+    dialog_handler.ui_state_provider.get_active_panel_path.return_value = "ftp://Work/docs"
+    dialog_handler.main_window.folder_browser.active_panel_widget.file_view.ensure_session.return_value = True
+    mocker.patch(
+        "app.dialog_handler.QInputDialog.getText",
+        return_value=("  notes.txt  ", True),
+    )
+
+    dialog_handler.create_new_file()
+
+    task = dialog_handler.task_queue_manager.add_task.call_args.args[0]
+    assert task.type == TaskType.REMOTE_OPERATION
+    assert task.source_paths == ["ftp://Work/docs/notes.txt"]
+    assert task.options == {"action": "create_file"}
+
+
+def test_remote_file_name_with_separator_is_rejected(dialog_handler, mocker):
+    dialog_handler.ui_state_provider.get_active_panel_path.return_value = "ftp://Work/docs"
+    warning = mocker.patch("app.dialog_handler.QMessageBox.warning")
+    mocker.patch(
+        "app.dialog_handler.QInputDialog.getText",
+        return_value=("bad/name", True),
+    )
+
+    dialog_handler.create_new_file()
+
+    warning.assert_called_once()
+    dialog_handler.task_queue_manager.add_task.assert_not_called()
+
+
+def test_cancelled_remote_file_dialog_queues_nothing(dialog_handler, mocker):
+    dialog_handler.ui_state_provider.get_active_panel_path.return_value = "ftp://Work/docs"
+    mocker.patch(
+        "app.dialog_handler.QInputDialog.getText",
+        return_value=("notes.txt", False),
+    )
+
+    dialog_handler.create_new_file()
+
+    dialog_handler.task_queue_manager.add_task.assert_not_called()
+
+
+def test_remote_create_file_stops_when_the_session_is_cancelled(
+    dialog_handler, mocker
+):
+    dialog_handler.ui_state_provider.get_active_panel_path.return_value = "ftp://Work/docs"
+    dialog_handler.main_window.folder_browser.active_panel_widget.file_view.ensure_session.return_value = False
+    mocker.patch(
+        "app.dialog_handler.QInputDialog.getText",
+        return_value=("notes.txt", True),
+    )
+
+    dialog_handler.create_new_file()
+
+    dialog_handler.task_queue_manager.add_task.assert_not_called()
+
+
 def test_create_remote_symlink_queues_an_operation(dialog_handler, mocker):
     dialog_handler.main_window.folder_browser.active_panel_widget.file_view.ensure_session.return_value = True
     mocker.patch(

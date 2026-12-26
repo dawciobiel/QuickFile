@@ -1,0 +1,22 @@
+{
+  "id": "org.quickfile.ftp_filesystem",
+  "group_id": "org.quickfile",
+  "artifact_id": "ftp_filesystem",
+  "version": "1.16.0",
+  "type": "remote_filesystem",
+  "name": "FTP/SFTP Client",
+  "description": "Browses, transfers and manages files on FTP, FTPS and SFTP servers with password or SSH key authentication in QuickFile panels.",
+  "entry_point": "plugin:FtpFileSystemPlugin",
+  "class_name": "FtpFileSystemPlugin",
+  "schemes": [
+    "ftp",
+    "ftps",
+    "sftp"
+  ],
+  "platforms": [
+    "windows",
+    "linux",
+    "macos"
+  ],
+  "sandboxed": false
+}
