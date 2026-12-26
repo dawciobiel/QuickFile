@@ -60,8 +60,8 @@ def test_add_favorite_no_path(app_logic_handler):
 
 
 @patch('app.application_logic_handler.show_info_message')
-def test_remote_path_blocks_local_operations(mock_show_info, app_logic_handler):
-    """A remote panel must not pass an ftp:// URL to local file code."""
+def test_remote_path_can_be_added_to_favorites(mock_show_info, app_logic_handler):
+    """A remote panel stores its URL in favorites without local path code."""
     app_logic_handler.ui_state_provider.get_selected_paths.return_value = []
     app_logic_handler.ui_state_provider.get_active_panel_path.return_value = (
         "ftp://Work/pub"
@@ -69,8 +69,30 @@ def test_remote_path_blocks_local_operations(mock_show_info, app_logic_handler):
 
     app_logic_handler.add_favorite()
 
-    app_logic_handler.favorites_manager.add_favorite.assert_not_called()
+    app_logic_handler.favorites_manager.add_favorite.assert_called_once_with(
+        "ftp://Work/pub"
+    )
+    mock_show_info.assert_not_called()
+    app_logic_handler.main_window.statusBar().showMessage.assert_called_once()
+
+
+@patch('app.application_logic_handler.show_info_message')
+def test_remote_path_still_blocks_local_directory_size(
+    mock_show_info, app_logic_handler
+):
+    """Other local-file operations still refuse remote panels."""
+    app_logic_handler.ui_state_provider.get_selected_paths.return_value = []
+    app_logic_handler.ui_state_provider.get_active_panel_path.return_value = (
+        "ftp://Work/pub"
+    )
+    app_logic_handler.ui_state_provider.get_current_selected_path.return_value = (
+        "ftp://Work/pub/file.txt"
+    )
+
+    app_logic_handler.calculate_directory_size()
+
     mock_show_info.assert_called_once()
+    app_logic_handler.task_queue_manager.add_task.assert_not_called()
 
 
 @patch('app.application_logic_handler.show_info_message')

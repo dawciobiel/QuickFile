@@ -817,6 +817,21 @@ przed rozpoczęciem zadania. Operacje działają w wątku puli zadań, raportuj�
 postęp i mogą być wstrzymane lub anulowane. Po sukcesie oba panele są
 odświeżane. Korzeń zdalny (`/`) nie może być zmieniany ani usunięty.
 
+## Ulubione zdalne
+
+`ApplicationLogicHandler.add_favorite()` zapisuje bieżący adres aktywnego
+panelu — również `ftp://...`, `ftps://...` i `sftp://...` — w `favorites.json`
+przez `FavoritesManager`. Wpis jest zwykłym ciągiem znaków bez hasła i frazy
+klucza, a `FavoritesManager` nie przekazuje go do `os.path`, `shutil` ani
+lokalnych wtyczek. Ulubione lokalne i zdalne trafiają do tej samej listy.
+
+`DialogHandler.open_favorites_dialog()` po wybraniu adresu zdalnego wywołuje
+`FolderBrowser.open_remote_path()` zamiast lokalnej nawigacji. Panel przełącza
+się na `RemoteFileView`, który dla istniejącej sesji od razu listuje katalog,
+a bez sesji pyta o hasło lub frazę klucza (z uwzględnieniem zapisanego hasła i
+magazynu) albo zgłasza brak profilu. Adres niepoprawny składniowo trafia do
+stanu błędu panelu (czerwone pole ścieżki) zamiast wyjątku.
+
 ## Panele i wątki
 
 `RemoteFileView` (`browser/remote_view.py`) implementuje ten sam interfejs co
@@ -856,10 +871,10 @@ panelu oraz — dla operacji dwupanelowych — panel nieaktywny. Gdy którakolwi
 ścieżka jest zdalna, operacja jest przerywana z komunikatem
 „Ta operacja nie jest jeszcze obsługiwana dla plików zdalnych.”
 
-Dotyczy to m.in. terminala, wyszukiwania, tworzenia plików, archiwizacji, sum
-kontrolnych, rozmiaru katalogu, ulubionych, synchronizacji oraz lokalnego
-edytora atrybutów. Dzięki temu `ftp://...` nigdy nie trafia do `os`, `shutil`,
-`pwd`/`grp` ani lokalnych wtyczek.
+Dotyczy to m.in. terminala, wyszukiwania, archiwizacji, sum kontrolnych,
+rozmiaru katalogu, synchronizacji oraz lokalnego edytora atrybutów. Dzięki
+temu `ftp://...` nigdy nie trafia do `os`, `shutil`, `pwd`/`grp` ani lokalnych
+wtyczek.
 
 Kopiowanie i przenoszenie są wyjątkami: `copy_selected_item()` i
 `move_selected_item()` nie są już blokowane, ale zamiast lokalnej wtyczki
@@ -868,11 +883,12 @@ kierunki — lokalny↔zdalny oraz zdalny↔zdalny — a pozostałe operacje nad
 trafiają do kodu lokalnego.
 
 Tworzenie pliku, katalogu, dowiązania symbolicznego, zmiana nazwy, zmiana
-uprawnień, zmiana właściciela/grupy, właściwości i usuwanie również mają
-osobne gałęzie zdalne (`RemoteOperationManager`, `DialogHandler`). Ich lokalne
-odpowiedniki pozostają bez zmian, a mieszane zaznaczenie lokalno-zdalne jest
-odrzucane z komunikatem. `ActionLogger` nie przepuszcza adresów zdalnych przez
-lokalne sprawdzanie ścieżek (`os.path`/`pathlib`).
+uprawnień, zmiana właściciela/grupy, właściwości, ulubione i usuwanie również
+mają osobne gałęzie zdalne (`RemoteOperationManager`, `DialogHandler`,
+`FolderBrowser.open_remote_path()`). Ich lokalne odpowiedniki pozostają bez
+zmian, a mieszane zaznaczenie lokalno-zdalne jest odrzucane z komunikatem.
+`ActionLogger` nie przepuszcza adresów zdalnych przez lokalne sprawdzanie
+ścieżek (`os.path`/`pathlib`).
 
 ## Ograniczenia etapu
 
@@ -1069,8 +1085,12 @@ lokalne sprawdzanie ścieżek (`os.path`/`pathlib`).
   `tests/unit/test_application_logic_handler.py` — routing operacji zdalnych i
   lokalnych, w tym tworzenie nowego pliku zdalnego, tworzenie dowiązania
   między panelami zdalnymi, odrzucanie mieszanych lokalizacji i różnych
-  połączeń, zmiana właściciela/grupy przez `set_remote_ownership()` oraz
-  domyślna ścieżka lokalnego dowiązania.
+  połączeń, zmiana właściciela/grupy przez `set_remote_ownership()`, dodawanie
+  adresu zdalnego do ulubionych, otwieranie ulubionego adresu zdalnego przez
+  `open_remote_path()` (obok lokalnej nawigacji), blokada pozostałych operacji
+  lokalnych oraz domyślna ścieżka lokalnego dowiązania.
+* `tests/unit/test_favorites_manager.py` — zapis, odczyt i deduplikacja
+  ulubionego adresu zdalnego bez lokalnych sprawdzeń ścieżki.
 * `tests/unit/test_remote_view.py` — model, tło, brak pytania o hasło przy
   przywracaniu karty, synchroniczne `ensure_session()` przed transferem,
   użycie zapisanego hasła lub frazy hasła klucza, brak pytania dla klucza bez
@@ -1079,7 +1099,8 @@ lokalne sprawdzanie ścieżek (`os.path`/`pathlib`).
   i fallback po odrzuceniu; testuje też typ, ikonę, podpowiedź celu i dwuklik
   dla dowiązań symbolicznych.
 * `tests/unit/test_remote_panel_integration.py` — przełączanie panelu między
-  widokiem lokalnym i zdalnym.
+  widokiem lokalnym i zdalnym, stan błędu dla niepoprawnego adresu oraz zapis
+  adresu zdalnego w ulubionych i ponowne otwarcie go z okna ulubionych.
 * `tests/unit/test_remote_documents.py` — prywatna kopia tymczasowa, wspólne
   otwarcie w podglądzie i edytorze, wysyłanie zapisu, wykrywanie konfliktów,
   sprzątanie po zamknięciu oraz asynchroniczne pobieranie z postępem,

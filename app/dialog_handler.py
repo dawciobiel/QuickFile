@@ -627,8 +627,13 @@ class DialogHandler:
         favorites = self.favorites_manager.get_favorites()
         dialog = FavoritesDialog(favorites, self.main_window)
         if dialog.exec() == QDialog.DialogCode.Accepted and dialog.selected_favorite:
-            action_logger.log_action("navigate_favorite", path=dialog.selected_favorite)
-            self.ui_state_provider.folder_browser.navigate_to_path(dialog.selected_favorite)
+            selected = dialog.selected_favorite
+            action_logger.log_action("navigate_favorite", path=selected)
+            browser = self.ui_state_provider.folder_browser
+            if is_remote_path(selected):
+                browser.open_remote_path(selected)
+            else:
+                browser.navigate_to_path(selected)
 
     def create_archive(self, checked=False):
         paths_to_archive = self.ui_state_provider.get_selected_paths()

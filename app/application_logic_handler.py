@@ -472,9 +472,9 @@ class ApplicationLogicHandler(QObject):
     ):
         """Stops a local-file operation when the panel shows a remote path.
 
-        Browsing, transfers and the create/rename/delete actions have their own
-        remote handlers. Every other operation still refuses to pass
-        ``ftp://...`` to ``os`` and to local plugins.
+        Browsing, transfers, favorites and the create/rename/delete actions
+        have their own remote handlers. Every other operation still refuses
+        to pass ``ftp://...`` to ``os`` and to local plugins.
         """
         paths = []
         selected_paths = self.ui_state_provider.get_selected_paths()
@@ -620,8 +620,8 @@ class ApplicationLogicHandler(QObject):
 
     @handle_error
     def add_favorite(self, checked=False):
-        if self._remote_action_blocked():
-            return
+        # Remote locations are stored as plain URLs; they never reach local
+        # path helpers. Passwords are not part of the address.
         current_path = self.ui_state_provider.get_active_panel_path()
         if current_path:
             self.favorites_manager.add_favorite(current_path)
