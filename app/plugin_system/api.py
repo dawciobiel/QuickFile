@@ -442,6 +442,17 @@ class RemoteFileSystem(ABC):
             "This remote file system does not support renaming."
         )
 
+    def create_file(self, path: str) -> None:
+        """Creates an empty file at ``path``.
+
+        The caller is responsible for rejecting the remote root and existing
+        entries before calling the provider. Providers that cannot create a
+        file raise :class:`RemoteFileSystemError`.
+        """
+        raise RemoteFileSystemError(
+            "This remote file system does not support creating files."
+        )
+
     def create_symlink(self, link_path: str, target_path: str) -> None:
         """Creates a symbolic link at ``link_path`` pointing to ``target_path``.
 

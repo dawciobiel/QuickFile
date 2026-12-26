@@ -463,7 +463,7 @@ Provider implementuje `listdir(path)`, `home()` i `close()`, transfery
 `download_file()`/`upload_file()` oraz strumieniowe
 `download_stream()`/`upload_stream()`/`copy_file()`, opcjonalne
 `set_modified_time()` i mutacje
-`mkdir()`/`rename()`/`remove()`/`create_symlink()`/`set_permissions()`/
+`mkdir()`/`create_file()`/`rename()`/`remove()`/`create_symlink()`/`set_permissions()`/
 `set_ownership()`.
 `RemoteEntry` przenosi metadane `owner`, `group` i `mode`. Pełny
 kontrakt i zachowanie wbudowanego klienta FTP/FTPS/SFTP:

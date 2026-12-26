@@ -405,7 +405,7 @@ def test_plugin_metadata_declares_the_schemes_it_handles(plugin_dir):
     with open(os.path.join(plugin_dir, "metadata.json"), encoding="utf-8") as handle:
         metadata = json.load(handle)
 
-    assert metadata["version"] == "1.15.0"
+    assert metadata["version"] == "1.16.0"
     assert metadata["type"] == "remote_filesystem"
     assert metadata["schemes"] == ["ftp", "ftps", "sftp"]
     assert metadata["sandboxed"] is False
@@ -1339,6 +1339,38 @@ def test_mkdir_rename_and_remove_change_the_server(provider_module, ftp_server, 
         filesystem.close()
 
     assert not (tmp_path / "renamed").exists()
+
+
+def test_create_file_creates_an_empty_file(provider_module, ftp_server):
+    filesystem = provider_module.FtpFileSystem(_profile(ftp_server), "pass")
+    try:
+        filesystem.create_file("/empty.txt")
+    finally:
+        filesystem.close()
+
+    target = os.path.join(ftp_server["root"], "empty.txt")
+    assert os.path.isfile(target)
+    assert os.path.getsize(target) == 0
+
+
+def test_create_file_rejects_invalid_paths_before_connecting(
+    provider_module, ftp_server
+):
+    class FakeClient:
+        def storbinary(self, command, reader, rest=None):
+            pytest.fail(f"unexpected command: {command}")
+
+    filesystem = provider_module.FtpFileSystem(_profile(ftp_server), "pass")
+    filesystem._ensure_connected = lambda: FakeClient()
+    try:
+        with pytest.raises(RemoteFileSystemError, match="without a path"):
+            filesystem.create_file("")
+        with pytest.raises(RemoteFileSystemError, match="line break"):
+            filesystem.create_file("/a\nDELE /hello.txt")
+        with pytest.raises(RemoteFileSystemError, match="line break"):
+            filesystem.create_file("/a\r\nDELE /hello.txt")
+    finally:
+        filesystem.close()
 
 
 def test_cancelling_a_download_drops_the_connection(

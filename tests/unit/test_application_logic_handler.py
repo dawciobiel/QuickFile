@@ -622,10 +622,14 @@ def test_remote_create_rename_delete_delegate_to_the_dialog_handler(
         "ftp://Work/pub/old.txt"
     )
 
+    app_logic_handler.create_new_file("ftp://Work/pub")
     app_logic_handler.create_new_directory("ftp://Work/pub")
     app_logic_handler.rename_selected_item()
     app_logic_handler.delete_selected_item()
 
+    app_logic_handler.dialog_handler.create_new_file.assert_called_once_with(
+        "ftp://Work/pub"
+    )
     app_logic_handler.dialog_handler.create_new_directory.assert_called_once_with(
         "ftp://Work/pub"
     )
