@@ -210,6 +210,28 @@ def _validated_mode(mode):
     return parsed
 
 
+def _validated_identity(value, label):
+    """Parses a numeric UID/GID for SFTP's SETSTAT attributes."""
+    if value is None or value == "":
+        return None
+    if isinstance(value, bool):
+        raise RemoteFileSystemError(f"Invalid {label}: {value!r}")
+    if isinstance(value, int):
+        parsed = value
+    elif isinstance(value, str):
+        text = value.strip()
+        if not text:
+            return None
+        if not (text.isascii() and text.isdigit()):
+            raise RemoteFileSystemError(f"Invalid {label}: {value!r}")
+        parsed = int(text)
+    else:
+        raise RemoteFileSystemError(f"Invalid {label}: {value!r}")
+    if parsed < 0 or parsed > 0xFFFFFFFF:
+        raise RemoteFileSystemError(f"Invalid {label}: {value!r}")
+    return parsed
+
+
 def _mtime_epoch(value):
     if value is None:
         return 0.0
@@ -830,6 +852,38 @@ class SftpFileSystem(RemoteFileSystem):
         self._transfer(
             f"Could not change permissions of '{path}'",
             lambda sftp: sftp.chmod(path, mode),
+        )
+
+    def set_ownership(self, path, owner="", group=""):
+        if not path:
+            raise RemoteFileSystemError(
+                "Could not change ownership without a path."
+            )
+        if "\r" in path or "\n" in path:
+            raise RemoteFileSystemError(
+                "Could not change ownership for a path with a line break."
+            )
+        uid = _validated_identity(owner, "owner")
+        gid = _validated_identity(group, "group")
+        if uid is None and gid is None:
+            raise RemoteFileSystemError(
+                "Could not change ownership without an owner or group."
+            )
+
+        def operation(sftp):
+            target_uid, target_gid = uid, gid
+            if target_uid is None or target_gid is None:
+                # Paramiko's chown() always sends UID and GID together, so
+                # preserve the side the caller left unchanged.
+                current = sftp.stat(path)
+                if target_uid is None:
+                    target_uid = int(current.st_uid)
+                if target_gid is None:
+                    target_gid = int(current.st_gid)
+            sftp.chown(path, target_uid, target_gid)
+
+        self._transfer(
+            f"Could not change ownership of '{path}'", operation
         )
 
     def mkdir(self, path):

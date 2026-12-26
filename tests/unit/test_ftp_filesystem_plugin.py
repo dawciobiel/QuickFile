@@ -405,7 +405,7 @@ def test_plugin_metadata_declares_the_schemes_it_handles(plugin_dir):
     with open(os.path.join(plugin_dir, "metadata.json"), encoding="utf-8") as handle:
         metadata = json.load(handle)
 
-    assert metadata["version"] == "1.14.0"
+    assert metadata["version"] == "1.15.0"
     assert metadata["type"] == "remote_filesystem"
     assert metadata["schemes"] == ["ftp", "ftps", "sftp"]
     assert metadata["sandboxed"] is False
@@ -1696,5 +1696,147 @@ def test_set_permissions_reports_a_server_without_site_chmod_support(
             RemoteFileSystemError, match="does not support changing permissions"
         ):
             filesystem.set_permissions("/hello.txt", 0o644)
+    finally:
+        filesystem.close()
+
+
+def test_set_ownership_sends_chown_and_chgrp_commands(
+    provider_module, ftp_server
+):
+    class FakeClient:
+        def __init__(self):
+            self.commands = []
+
+        def sendcmd(self, command):
+            self.commands.append(command)
+            return "200 OK"
+
+    filesystem = provider_module.FtpFileSystem(_profile(ftp_server), "pass")
+    client = FakeClient()
+    filesystem._ensure_connected = lambda: client
+    try:
+        filesystem.set_ownership(
+            "/pub/hello.txt", owner="alice", group="staff"
+        )
+    finally:
+        filesystem.close()
+
+    assert client.commands == [
+        "SITE CHOWN alice /pub/hello.txt",
+        "SITE CHGRP staff /pub/hello.txt",
+    ]
+
+
+@pytest.mark.parametrize(
+    "owner, group, expected",
+    [
+        ("1001", "", ["SITE CHOWN 1001 /hello.txt"]),
+        ("", "1002", ["SITE CHGRP 1002 /hello.txt"]),
+        (" 1001 ", " ", ["SITE CHOWN 1001 /hello.txt"]),
+    ],
+)
+def test_set_ownership_supports_changing_only_one_side(
+    provider_module, ftp_server, owner, group, expected
+):
+    class FakeClient:
+        def __init__(self):
+            self.commands = []
+
+        def sendcmd(self, command):
+            self.commands.append(command)
+            return "200 OK"
+
+    filesystem = provider_module.FtpFileSystem(_profile(ftp_server), "pass")
+    client = FakeClient()
+    filesystem._ensure_connected = lambda: client
+    try:
+        filesystem.set_ownership("/hello.txt", owner=owner, group=group)
+    finally:
+        filesystem.close()
+
+    assert client.commands == expected
+
+
+def test_set_ownership_rejects_invalid_input_before_connecting(
+    provider_module, ftp_server
+):
+    class FakeClient:
+        def sendcmd(self, command):
+            pytest.fail(f"unexpected command: {command}")
+
+    filesystem = provider_module.FtpFileSystem(_profile(ftp_server), "pass")
+    filesystem._ensure_connected = lambda: FakeClient()
+    try:
+        for owner, group in (
+            ("", ""),
+            (" ", None),
+            ("alice smith", ""),
+            ("", "staff\nDELE /x"),
+            (True, ""),
+            ("", 1000),
+        ):
+            with pytest.raises(RemoteFileSystemError):
+                filesystem.set_ownership(
+                    "/hello.txt", owner=owner, group=group
+                )
+        with pytest.raises(RemoteFileSystemError, match="line break"):
+            filesystem.set_ownership(
+                "/hello\nDELE /x", owner="alice", group=""
+            )
+        with pytest.raises(RemoteFileSystemError, match="without a path"):
+            filesystem.set_ownership("", owner="alice", group="")
+    finally:
+        filesystem.close()
+
+
+@pytest.mark.parametrize(
+    "command_prefix, error_code, expected",
+    [
+        ("SITE CHOWN", "500", "SITE CHOWN"),
+        ("SITE CHOWN", "502", "SITE CHOWN"),
+        ("SITE CHOWN", "504", "SITE CHOWN"),
+        ("SITE CHGRP", "500", "SITE CHGRP"),
+        ("SITE CHGRP", "502", "SITE CHGRP"),
+        ("SITE CHGRP", "504", "SITE CHGRP"),
+    ],
+)
+def test_set_ownership_reports_servers_without_site_chown_or_chgrp(
+    provider_module,
+    ftp_server,
+    command_prefix,
+    error_code,
+    expected,
+):
+    class FakeClient:
+        def sendcmd(self, command):
+            if command.startswith(command_prefix):
+                raise ftplib.error_perm(
+                    f"{error_code} {command_prefix} not implemented"
+                )
+            return "200 OK"
+
+    filesystem = provider_module.FtpFileSystem(_profile(ftp_server), "pass")
+    filesystem._ensure_connected = lambda: FakeClient()
+    try:
+        with pytest.raises(
+            RemoteFileSystemError, match=f"does not support changing ownership \\({expected}\\)"
+        ):
+            filesystem.set_ownership(
+                "/hello.txt", owner="alice", group="staff"
+            )
+    finally:
+        filesystem.close()
+
+
+def test_set_ownership_reports_a_real_server_without_site_chown(
+    provider_module, ftp_server
+):
+    filesystem = provider_module.FtpFileSystem(_profile(ftp_server), "pass")
+    try:
+        with pytest.raises(
+            RemoteFileSystemError,
+            match="does not support changing ownership",
+        ):
+            filesystem.set_ownership("/hello.txt", owner="1000", group="")
     finally:
         filesystem.close()

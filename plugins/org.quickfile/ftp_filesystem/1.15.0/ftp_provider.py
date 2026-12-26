@@ -181,6 +181,23 @@ def _validated_mode(mode):
     return parsed
 
 
+def _validated_identity(value, label):
+    """Validates one owner/group token for an FTP SITE command."""
+    if value is None or value == "":
+        return ""
+    if not isinstance(value, str):
+        raise RemoteFileSystemError(f"Invalid {label}: {value!r}")
+    text = value.strip()
+    if not text:
+        return ""
+    if len(text) > 255 or any(
+        character.isspace() or not character.isprintable()
+        for character in text
+    ):
+        raise RemoteFileSystemError(f"Invalid {label}: {value!r}")
+    return text
+
+
 def _parse_mlsd_time(value):
     value = str(value or "")
     for pattern in ("%Y%m%d%H%M%S", "%Y%m%d%H%M%S.%f"):
@@ -884,6 +901,46 @@ class FtpFileSystem(RemoteFileSystem):
 
         self._transfer(
             f"Could not change permissions of '{path}'", operation
+        )
+
+    def set_ownership(self, path, owner="", group=""):
+        if not path:
+            raise RemoteFileSystemError(
+                "Could not change ownership without a path."
+            )
+        if "\r" in path or "\n" in path:
+            raise RemoteFileSystemError(
+                "Could not change ownership for a path with a line break."
+            )
+        owner = _validated_identity(owner, "owner")
+        group = _validated_identity(group, "group")
+        if not owner and not group:
+            raise RemoteFileSystemError(
+                "Could not change ownership without an owner or group."
+            )
+
+        def operation(client):
+            if owner:
+                try:
+                    client.sendcmd(f"SITE CHOWN {owner} {path}")
+                except ftplib.error_perm as error:
+                    if str(error)[:3] in ("500", "502", "504"):
+                        raise RemoteFileSystemError(
+                            "The FTP server does not support changing ownership (SITE CHOWN)."
+                        ) from error
+                    raise
+            if group:
+                try:
+                    client.sendcmd(f"SITE CHGRP {group} {path}")
+                except ftplib.error_perm as error:
+                    if str(error)[:3] in ("500", "502", "504"):
+                        raise RemoteFileSystemError(
+                            "The FTP server does not support changing ownership (SITE CHGRP)."
+                        ) from error
+                    raise
+
+        self._transfer(
+            f"Could not change ownership of '{path}'", operation
         )
 
     def mkdir(self, path):

@@ -561,11 +561,14 @@ class ApplicationLogicHandler(QObject):
 
     @handle_error
     def change_owner(self, checked=False):
-        if self._remote_action_blocked():
-            return
         selected_path = self.ui_state_provider.get_current_selected_path()
         if not selected_path:
             raise ValueError(translation_manager.translate("MenuPanel", "No file or folder selected."))
+        if is_remote_path(selected_path):
+            self.dialog_handler.set_remote_ownership(selected_path)
+            return
+        if self._remote_action_blocked():
+            return
 
         plugin = self.task_queue_manager.plugin_manager.get_attribute_editor_plugin()
         if plugin:

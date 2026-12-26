@@ -767,10 +767,33 @@ def test_show_properties_for_a_remote_path_delegates(app_logic_handler):
 
 
 @patch("app.application_logic_handler.show_info_message")
-def test_change_owner_keeps_blocking_remote_paths(
+def test_change_owner_on_a_remote_path_uses_the_remote_dialog(
     mock_show_info, app_logic_handler
 ):
-    app_logic_handler.ui_state_provider.get_selected_paths.return_value = []
+    app_logic_handler.ui_state_provider.get_current_selected_path.return_value = (
+        "ftp://Work/pub/script.sh"
+    )
+
+    app_logic_handler.change_owner()
+
+    app_logic_handler.dialog_handler.set_remote_ownership.assert_called_once_with(
+        "ftp://Work/pub/script.sh"
+    )
+    plugin_manager = app_logic_handler.task_queue_manager.plugin_manager
+    plugin_manager.get_attribute_editor_plugin.assert_not_called()
+    mock_show_info.assert_not_called()
+
+
+@patch("app.application_logic_handler.show_info_message")
+def test_change_owner_keeps_blocking_remote_panels_for_local_paths(
+    mock_show_info, app_logic_handler
+):
+    app_logic_handler.ui_state_provider.get_current_selected_path.return_value = (
+        "/tmp/script.sh"
+    )
+    app_logic_handler.ui_state_provider.get_selected_paths.return_value = [
+        "ftp://Work/pub"
+    ]
     app_logic_handler.ui_state_provider.get_active_panel_path.return_value = (
         "ftp://Work/pub"
     )
@@ -779,4 +802,5 @@ def test_change_owner_keeps_blocking_remote_paths(
 
     plugin_manager = app_logic_handler.task_queue_manager.plugin_manager
     plugin_manager.get_attribute_editor_plugin.assert_not_called()
+    app_logic_handler.dialog_handler.set_remote_ownership.assert_not_called()
     mock_show_info.assert_called_once()

@@ -41,6 +41,7 @@ from utils.create_archive_dialog import CreateArchiveDialog
 from utils.delete_dialog import DeleteDialog
 from utils.favorites_dialog import FavoritesDialog
 from utils.move_dialog import MoveDialog
+from utils.remote_ownership_dialog import RemoteOwnershipDialog
 from utils.remote_permissions_dialog import RemotePermissionsDialog
 from utils.remote_transfer_dialog import RemoteTransferDialog
 from utils.properties_dialog import PropertiesDialog
@@ -387,6 +388,79 @@ class DialogHandler:
 
     def change_remote_permissions(self, remote_url):
         return self.set_remote_permissions(remote_url)
+
+    def set_remote_ownership(self, remote_url):
+        """Opens the owner/group dialog and queues a remote chown operation."""
+        parsed = parse_remote_path(remote_url)
+        if parsed is None:
+            return False
+        if parsed.path == "/":
+            QMessageBox.warning(
+                self.main_window,
+                translation_manager.translate("DialogHandler", "Remote Connection"),
+                translation_manager.translate(
+                    "DialogHandler",
+                    "The remote root cannot be changed.",
+                ),
+            )
+            return False
+        browser = getattr(self.main_window, "folder_browser", None)
+        if browser is None:
+            return False
+        try:
+            entry = self._get_remote_entry(remote_url)
+        except Exception as error:  # noqa: BLE001 - shown as warning
+            QMessageBox.warning(
+                self.main_window,
+                translation_manager.translate("DialogHandler", "Remote Connection"),
+                str(error),
+            )
+            return False
+        if entry is None:
+            QMessageBox.warning(
+                self.main_window,
+                translation_manager.translate("DialogHandler", "Remote Connection"),
+                translation_manager.translate(
+                    "DialogHandler", "Remote entry not found: {path}"
+                ).format(path=remote_url),
+            )
+            return False
+
+        dialog = RemoteOwnershipDialog(
+            self.main_window,
+            path=remote_url,
+            owner=entry.owner,
+            group=entry.group,
+            numeric_ids=parsed.scheme == "sftp",
+        )
+        if dialog.exec() != QDialog.DialogCode.Accepted:
+            return False
+        values = dialog.get_ownership()
+        if values is None:
+            return False
+        new_owner, new_group = values
+        options = {}
+        if new_owner and new_owner != entry.owner:
+            options["owner"] = new_owner
+        if new_group and new_group != entry.group:
+            options["group"] = new_group
+        if not options:
+            return False
+        action_logger.log_action(
+            "set_ownership",
+            path=remote_url,
+            owner=options.get("owner", ""),
+            group=options.get("group", ""),
+        )
+        return self._queue_remote_operation(
+            browser,
+            "set_ownership",
+            [remote_url],
+            options=options,
+        )
+
+    def change_remote_ownership(self, remote_url):
+        return self.set_remote_ownership(remote_url)
 
     def open_remote_connection_dialog(self, checked=False):
         """Creates a remote profile and opens it in the active panel."""
