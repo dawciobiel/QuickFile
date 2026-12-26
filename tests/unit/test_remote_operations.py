@@ -375,6 +375,149 @@ def test_set_permissions_rejects_an_invalid_mode(mode):
         )
 
 
+class _OwnershipProvider:
+    def __init__(self):
+        self.calls = []
+        self.entries = {
+            "/": [
+                RemoteEntry(
+                    "hello.txt",
+                    "/hello.txt",
+                    False,
+                    5,
+                    owner="1000",
+                    group="100",
+                )
+            ]
+        }
+
+    def listdir(self, path):
+        return list(self.entries.get(path, []))
+
+    def set_ownership(self, path, owner="", group=""):
+        self.calls.append((path, owner, group))
+
+    def close(self):
+        pass
+
+
+def test_set_ownership_sends_owner_and_group_to_the_provider():
+    provider = _OwnershipProvider()
+    manager = RemoteOperationManager(_SessionManager(provider))
+    task = _Task(
+        ["ftp://Test/hello.txt"],
+        None,
+        {"action": "set_ownership", "owner": " 2000 ", "group": " 2001 "},
+    )
+
+    result = manager.execute(task)
+
+    assert result == {
+        "action": "set_ownership",
+        "path": "/hello.txt",
+        "owner": "2000",
+        "group": "2001",
+    }
+    assert task.details == ["hello.txt"]
+    assert provider.calls == [("/hello.txt", "2000", "2001")]
+
+
+def test_set_ownership_supports_changing_only_one_side():
+    provider = _OwnershipProvider()
+    manager = RemoteOperationManager(_SessionManager(provider))
+
+    result = manager.execute(
+        _Task(
+            ["ftp://Test/hello.txt"],
+            None,
+            {"action": "set_ownership", "owner": "", "group": "2001"},
+        )
+    )
+
+    assert result["owner"] == ""
+    assert result["group"] == "2001"
+    assert provider.calls == [("/hello.txt", "", "2001")]
+
+
+def test_set_ownership_rejects_the_remote_root():
+    provider = _OwnershipProvider()
+    manager = RemoteOperationManager(_SessionManager(provider))
+
+    with pytest.raises(RemoteOperationError, match="root"):
+        manager.execute(
+            _Task(
+                ["ftp://Test/"],
+                None,
+                {"action": "set_ownership", "owner": "1000"},
+            )
+        )
+    assert provider.calls == []
+
+
+def test_set_ownership_reports_a_missing_entry():
+    provider = _OwnershipProvider()
+    manager = RemoteOperationManager(_SessionManager(provider))
+
+    with pytest.raises(RemoteOperationError, match="not found"):
+        manager.execute(
+            _Task(
+                ["ftp://Test/missing.txt"],
+                None,
+                {"action": "set_ownership", "owner": "1000"},
+            )
+        )
+    assert provider.calls == []
+
+
+@pytest.mark.parametrize(
+    "options",
+    [
+        {},
+        {"owner": "", "group": ""},
+        {"owner": "   ", "group": None},
+    ],
+)
+def test_set_ownership_rejects_an_empty_request(options):
+    provider = _OwnershipProvider()
+    manager = RemoteOperationManager(_SessionManager(provider))
+
+    with pytest.raises(
+        RemoteOperationError, match="cannot both be empty"
+    ):
+        manager.execute(
+            _Task(
+                ["ftp://Test/hello.txt"],
+                None,
+                {"action": "set_ownership", **options},
+            )
+        )
+    assert provider.calls == []
+
+
+@pytest.mark.parametrize(
+    "options",
+    [
+        {"owner": 1000},
+        {"owner": True},
+        {"group": "1000\nDELE /x"},
+        {"owner": "x" * 256},
+    ],
+)
+def test_set_ownership_rejects_invalid_values(options):
+    provider = _OwnershipProvider()
+    manager = RemoteOperationManager(_SessionManager(provider))
+
+    with pytest.raises(RemoteOperationError, match="Invalid owner or group"):
+        manager.execute(
+            _Task(
+                ["ftp://Test/hello.txt"],
+                None,
+                {"action": "set_ownership", **options},
+            )
+        )
+    assert provider.calls == []
+
+
 class _AuthFailureProvider:
     def __init__(self):
         self.closed = False

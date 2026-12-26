@@ -465,6 +465,22 @@ class RemoteFileSystem(ABC):
             "This remote file system does not support permissions."
         )
 
+    def set_ownership(
+        self, path: str, owner: str = "", group: str = ""
+    ) -> None:
+        """Changes the owner and/or group of one remote entry.
+
+        Non-empty ``owner``/``group`` values are passed to the server; an
+        empty value leaves that side unchanged. SFTP expects numeric UIDs and
+        GIDs, while FTP/FTPS servers may accept names or IDs in their
+        ``SITE CHOWN``/``SITE CHGRP`` commands. The provider must never
+        resolve names through the local passwd/group databases. Providers
+        that cannot change ownership raise :class:`RemoteFileSystemError`.
+        """
+        raise RemoteFileSystemError(
+            "This remote file system does not support changing ownership."
+        )
+
     def home(self) -> str:
         """The directory a panel opens for this profile."""
         return self.profile.get("start_path") or "/"

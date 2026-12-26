@@ -1354,5 +1354,16 @@
     "RemotePermissionsDialog.Invalid permission mode: {mode}": "Invalid permission mode: {mode}",
     "RemoteOperation.Invalid permission mode: {mode}": "Invalid permission mode: {mode}",
     "DialogHandler.The remote root cannot be changed.": "The remote root cannot be changed.",
-    "DialogHandler.Remote entry not found: {path}": "Remote entry not found: {path}"
+    "DialogHandler.Remote entry not found: {path}": "Remote entry not found: {path}",
+    "RemoteOwnershipDialog.Change Owner & Group": "Change Owner & Group",
+    "RemoteOwnershipDialog.Remote path:": "Remote path:",
+    "RemoteOwnershipDialog.Owner:": "Owner:",
+    "RemoteOwnershipDialog.Group:": "Group:",
+    "RemoteOwnershipDialog.e.g. 1000": "e.g. 1000",
+    "RemoteOwnershipDialog.Enter an owner or group.": "Enter an owner or group.",
+    "RemoteOwnershipDialog.Owner and group must be numeric IDs for SFTP.": "Owner and group must be numeric IDs for SFTP.",
+    "RemoteOwnershipDialog.Invalid owner or group.": "Invalid owner or group.",
+    "RemoteOwnershipDialog.Invalid Owner & Group": "Invalid Owner & Group",
+    "RemoteOperation.Owner and group cannot both be empty.": "Owner and group cannot both be empty.",
+    "RemoteOperation.Invalid owner or group: {value}": "Invalid owner or group: {value}"
 }

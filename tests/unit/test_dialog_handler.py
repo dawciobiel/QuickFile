@@ -956,6 +956,180 @@ def test_cancelled_permissions_dialog_queues_nothing(dialog_handler, mocker):
     dialog_handler.task_queue_manager.add_task.assert_not_called()
 
 
+def test_set_remote_ownership_queues_changed_owner_and_group(
+    dialog_handler, mocker
+):
+    browser = _remote_browser_with_entry(
+        RemoteEntry(
+            "hello.txt",
+            "ftp://Work/pub/hello.txt",
+            False,
+            5,
+            "2026-01-02 03:04:05",
+            "rw-r--r--",
+            owner="alice",
+            group="staff",
+        )
+    )
+    dialog_handler.main_window.folder_browser = browser
+    dialog_class = mocker.patch("app.dialog_handler.RemoteOwnershipDialog")
+    dialog_class.return_value.exec.return_value = QDialog.DialogCode.Accepted
+    dialog_class.return_value.get_ownership.return_value = (
+        "bob",
+        "users",
+    )
+
+    result = dialog_handler.set_remote_ownership(
+        "ftp://Work/pub/hello.txt"
+    )
+
+    assert result is True
+    dialog_class.assert_called_once_with(
+        dialog_handler.main_window,
+        path="ftp://Work/pub/hello.txt",
+        owner="alice",
+        group="staff",
+        numeric_ids=False,
+    )
+    task = dialog_handler.task_queue_manager.add_task.call_args.args[0]
+    assert task.type == TaskType.REMOTE_OPERATION
+    assert task.source_paths == ["ftp://Work/pub/hello.txt"]
+    assert task.options == {
+        "action": "set_ownership",
+        "owner": "bob",
+        "group": "users",
+    }
+
+
+def test_set_remote_ownership_sends_only_changed_sides_for_sftp(
+    dialog_handler, mocker
+):
+    browser = _remote_browser_with_entry(
+        RemoteEntry(
+            "script.sh",
+            "sftp://Work/pub/script.sh",
+            False,
+            5,
+            owner="1000",
+            group="1001",
+        )
+    )
+    dialog_handler.main_window.folder_browser = browser
+    dialog_class = mocker.patch("app.dialog_handler.RemoteOwnershipDialog")
+    dialog_class.return_value.exec.return_value = QDialog.DialogCode.Accepted
+    dialog_class.return_value.get_ownership.return_value = (
+        "2000",
+        "1001",
+    )
+
+    assert (
+        dialog_handler.set_remote_ownership(
+            "sftp://Work/pub/script.sh"
+        )
+        is True
+    )
+
+    assert dialog_class.call_args.kwargs["numeric_ids"] is True
+    task = dialog_handler.task_queue_manager.add_task.call_args.args[0]
+    assert task.options == {
+        "action": "set_ownership",
+        "owner": "2000",
+    }
+
+
+def test_set_remote_ownership_skips_unchanged_values(
+    dialog_handler, mocker
+):
+    browser = _remote_browser_with_entry(
+        RemoteEntry(
+            "script.sh",
+            "sftp://Work/pub/script.sh",
+            False,
+            5,
+            owner="1000",
+            group="1001",
+        )
+    )
+    dialog_handler.main_window.folder_browser = browser
+    dialog_class = mocker.patch("app.dialog_handler.RemoteOwnershipDialog")
+    dialog_class.return_value.exec.return_value = QDialog.DialogCode.Accepted
+    dialog_class.return_value.get_ownership.return_value = (
+        "1000",
+        "1001",
+    )
+
+    result = dialog_handler.set_remote_ownership(
+        "sftp://Work/pub/script.sh"
+    )
+
+    assert result is False
+    dialog_handler.task_queue_manager.add_task.assert_not_called()
+
+
+def test_set_remote_ownership_rejects_the_remote_root(
+    dialog_handler, mocker
+):
+    browser = _remote_browser_with_entry()
+    dialog_handler.main_window.folder_browser = browser
+    warning = mocker.patch("app.dialog_handler.QMessageBox.warning")
+
+    result = dialog_handler.set_remote_ownership("ftp://Work/")
+
+    assert result is False
+    warning.assert_called_once()
+    browser.remote_sessions.listdir.assert_not_called()
+    dialog_handler.task_queue_manager.add_task.assert_not_called()
+
+
+def test_set_remote_ownership_reports_a_missing_entry(
+    dialog_handler, mocker
+):
+    browser = _remote_browser_with_entry()
+    dialog_handler.main_window.folder_browser = browser
+    warning = mocker.patch("app.dialog_handler.QMessageBox.warning")
+
+    result = dialog_handler.set_remote_ownership(
+        "ftp://Work/pub/missing.txt"
+    )
+
+    assert result is False
+    warning.assert_called_once()
+    dialog_handler.task_queue_manager.add_task.assert_not_called()
+
+
+def test_set_remote_ownership_reports_a_listing_error(
+    dialog_handler, mocker
+):
+    browser = _remote_browser_with_entry()
+    browser.remote_sessions.listdir.side_effect = OSError("connection lost")
+    dialog_handler.main_window.folder_browser = browser
+    warning = mocker.patch("app.dialog_handler.QMessageBox.warning")
+
+    result = dialog_handler.set_remote_ownership(
+        "ftp://Work/pub/hello.txt"
+    )
+
+    assert result is False
+    warning.assert_called_once()
+    dialog_handler.task_queue_manager.add_task.assert_not_called()
+
+
+def test_cancelled_ownership_dialog_queues_nothing(dialog_handler, mocker):
+    browser = _remote_browser_with_entry(
+        RemoteEntry("hello.txt", "ftp://Work/pub/hello.txt", False, 5)
+    )
+    dialog_handler.main_window.folder_browser = browser
+    dialog_class = mocker.patch("app.dialog_handler.RemoteOwnershipDialog")
+    dialog_class.return_value.exec.return_value = QDialog.DialogCode.Rejected
+
+    result = dialog_handler.set_remote_ownership(
+        "ftp://Work/pub/hello.txt"
+    )
+
+    assert result is False
+    dialog_handler.task_queue_manager.add_task.assert_not_called()
+
+
 @patch("app.dialog_handler.get_file_properties")
 @patch("app.dialog_handler.PropertiesDialog")
 def test_remote_properties_use_the_remote_entry_without_local_stat(

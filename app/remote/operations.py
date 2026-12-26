@@ -54,6 +54,8 @@ class RemoteOperationManager:
                 result = self._rename(task)
             elif action == "set_permissions":
                 result = self._set_permissions(task)
+            elif action == "set_ownership":
+                result = self._set_ownership(task)
             elif action == "delete":
                 result = self._delete(task, progress_callback, task_context)
             else:
@@ -218,6 +220,54 @@ class RemoteOperationManager:
                 ).format(mode=value)
             )
         return parsed
+
+    @staticmethod
+    def _ownership_value(value):
+        if value is None:
+            return ""
+        if not isinstance(value, str):
+            raise RemoteOperationError(
+                translation_manager.translate(
+                    "RemoteOperation", "Invalid owner or group: {value}"
+                ).format(value=value)
+            )
+        text = value.strip()
+        if len(text) > 255 or any(
+            ord(character) < 32 or ord(character) == 127
+            for character in text
+        ):
+            raise RemoteOperationError(
+                translation_manager.translate(
+                    "RemoteOperation", "Invalid owner or group: {value}"
+                ).format(value=value)
+            )
+        return text
+
+    def _set_ownership(self, task):
+        parsed = self._parsed(task.source_paths[0])
+        if parsed.path == "/":
+            raise self._root_error()
+        owner = self._ownership_value(task.options.get("owner"))
+        group = self._ownership_value(task.options.get("group"))
+        if not owner and not group:
+            raise RemoteOperationError(
+                translation_manager.translate(
+                    "RemoteOperation",
+                    "Owner and group cannot both be empty.",
+                )
+            )
+        provider = self._provider_for(parsed)
+        parent, name = posixpath.split(parsed.path)
+        if self._entry(provider, parent or "/", name) is None:
+            raise self._missing_error(str(parsed))
+        provider.set_ownership(parsed.path, owner=owner, group=group)
+        task.set_details(name)
+        return {
+            "action": "set_ownership",
+            "path": parsed.path,
+            "owner": owner,
+            "group": group,
+        }
 
     def _delete(self, task, progress_callback, task_context):
         plan = []

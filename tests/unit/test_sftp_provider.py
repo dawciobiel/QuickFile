@@ -1459,6 +1459,162 @@ def test_set_permissions_rejects_an_invalid_mode(provider_module, sftp_server):
         filesystem.close()
 
 
+def test_set_ownership_uses_chown_with_numeric_ids(
+    provider_module, sftp_server
+):
+    class FakeSftp:
+        def __init__(self):
+            self.calls = []
+
+        def stat(self, path):
+            pytest.fail("stat should not be needed with both values")
+
+        def chown(self, path, uid, gid):
+            self.calls.append(("chown", path, uid, gid))
+
+    filesystem = _trusted(provider_module, _profile(sftp_server), "pass")
+    fake = FakeSftp()
+    filesystem._ensure_connected = lambda: fake
+    try:
+        filesystem.set_ownership(
+            "/hello.txt", owner="1000", group="1001"
+        )
+    finally:
+        filesystem.close()
+
+    assert fake.calls == [("chown", "/hello.txt", 1000, 1001)]
+
+
+def test_set_ownership_preserves_the_unchanged_side(
+    provider_module, sftp_server
+):
+    class FakeSftp:
+        def __init__(self):
+            self.calls = []
+
+        def stat(self, path):
+            self.calls.append(("stat", path))
+            return type(
+                "Attrs", (), {"st_uid": 1000, "st_gid": 1001}
+            )()
+
+        def chown(self, path, uid, gid):
+            self.calls.append(("chown", path, uid, gid))
+
+    filesystem = _trusted(provider_module, _profile(sftp_server), "pass")
+    fake = FakeSftp()
+    filesystem._ensure_connected = lambda: fake
+    try:
+        filesystem.set_ownership("/hello.txt", owner="2000")
+        filesystem.set_ownership("/hello.txt", group="2001")
+    finally:
+        filesystem.close()
+
+    assert fake.calls == [
+        ("stat", "/hello.txt"),
+        ("chown", "/hello.txt", 2000, 1001),
+        ("stat", "/hello.txt"),
+        ("chown", "/hello.txt", 1000, 2001),
+    ]
+
+
+def test_set_ownership_accepts_integer_ids_and_whitespace(
+    provider_module, sftp_server
+):
+    class FakeSftp:
+        def __init__(self):
+            self.calls = []
+
+        def chown(self, path, uid, gid):
+            self.calls.append((path, uid, gid))
+
+    filesystem = _trusted(provider_module, _profile(sftp_server), "pass")
+    fake = FakeSftp()
+    filesystem._ensure_connected = lambda: fake
+    try:
+        filesystem.set_ownership("/hello.txt", owner=1000, group=" 1001 ")
+    finally:
+        filesystem.close()
+
+    assert fake.calls == [("/hello.txt", 1000, 1001)]
+
+
+def test_set_ownership_rejects_invalid_input_before_connecting(
+    provider_module, sftp_server
+):
+    class FakeSftp:
+        def stat(self, path):
+            pytest.fail("unexpected stat")
+
+        def chown(self, path, uid, gid):
+            pytest.fail("unexpected chown")
+
+    filesystem = _trusted(provider_module, _profile(sftp_server), "pass")
+    filesystem._ensure_connected = lambda: FakeSftp()
+    try:
+        with pytest.raises(
+            RemoteFileSystemError, match="without an owner or group"
+        ):
+            filesystem.set_ownership("/hello.txt", owner="", group="")
+        for owner, group in (
+            ("alice", ""),
+            ("", "-1"),
+            ("", "1.5"),
+            (True, ""),
+            ("4294967296", ""),
+            ("", "1000\nDELE /x"),
+        ):
+            with pytest.raises(
+                RemoteFileSystemError, match="Invalid (owner|group)"
+            ):
+                filesystem.set_ownership(
+                    "/hello.txt", owner=owner, group=group
+                )
+        with pytest.raises(RemoteFileSystemError, match="line break"):
+            filesystem.set_ownership(
+                "/hello\nDELE /x", owner="1000", group=""
+            )
+        with pytest.raises(RemoteFileSystemError, match="without a path"):
+            filesystem.set_ownership("", owner="1000", group="")
+    finally:
+        filesystem.close()
+
+
+def test_set_ownership_reports_a_server_error(provider_module, sftp_server):
+    class FakeSftp:
+        def chown(self, path, uid, gid):
+            raise OSError("Permission denied")
+
+    filesystem = _trusted(provider_module, _profile(sftp_server), "pass")
+    filesystem._ensure_connected = lambda: FakeSftp()
+    try:
+        with pytest.raises(
+            RemoteFileSystemError, match="Could not change ownership"
+        ):
+            filesystem.set_ownership(
+                "/hello.txt", owner="1000", group=""
+            )
+    finally:
+        filesystem.close()
+
+
+def test_set_ownership_updates_the_remote_file(provider_module, sftp_server):
+    local = (sftp_server["root"] / "hello.txt").stat()
+    filesystem = _trusted(provider_module, _profile(sftp_server), "pass")
+    try:
+        filesystem.set_ownership(
+            "/hello.txt",
+            owner=str(local.st_uid),
+            group=str(local.st_gid),
+        )
+        entries = {entry.name: entry for entry in filesystem.listdir("/")}
+    finally:
+        filesystem.close()
+
+    assert entries["hello.txt"].owner == str(local.st_uid)
+    assert entries["hello.txt"].group == str(local.st_gid)
+
+
 def test_first_login_prompts_for_and_saves_the_host_key_with_owner_only_permissions(
     provider_module, sftp_server, host_key
 ):
