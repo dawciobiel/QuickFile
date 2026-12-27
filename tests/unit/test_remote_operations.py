@@ -11,10 +11,12 @@ together over the loopback.
 Specification: ``docs/architecture/plugins/ftp-filesystem.md``.
 """
 
+import hashlib
 import importlib.util
 import os
 import stat
 import threading
+import zlib
 
 import pytest
 from pyftpdlib.authorizers import DummyAuthorizer
@@ -942,3 +944,260 @@ def test_directory_size_skips_symlinks_and_never_follows_links():
         )
 
     assert provider.listings == []
+
+
+class _ChecksumProvider:
+    def __init__(self, files, entries):
+        self.files = files
+        self.entries = entries
+        self.listings = []
+        self.streamed = []
+        self.checkpoints = 0
+        self.closed = 0
+
+    def listdir(self, path):
+        self.listings.append(path)
+        return list(self.entries.get(path, []))
+
+    def download_stream(
+        self, remote_path, writable, progress=None, checkpoint=None, offset=0
+    ):
+        self.streamed.append(remote_path)
+        data = self.files[remote_path]
+        for index in range(0, len(data), 4):
+            if checkpoint is not None:
+                self.checkpoints += 1
+                checkpoint()
+            chunk = data[index:index + 4]
+            writable.write(chunk)
+            if progress is not None:
+                progress(len(chunk))
+        return len(data)
+
+    def close(self):
+        self.closed += 1
+
+
+def _expected_digests(data, algorithms):
+    expected = {}
+    for algorithm in algorithms:
+        if algorithm == "crc32":
+            expected[algorithm] = f"{zlib.crc32(data) & 0xFFFFFFFF:08x}"
+        else:
+            expected[algorithm] = hashlib.new(algorithm, data).hexdigest()
+    return expected
+
+
+def test_calculate_checksum_streams_remote_files_without_local_io(mocker):
+    open_local = mocker.patch(
+        "builtins.open", side_effect=AssertionError("local file opened")
+    )
+    files = {
+        "/alpha.txt": b"hello",
+        "/dir/beta.bin": b"\x00\x01\x02\x03\x04",
+    }
+    provider = _ChecksumProvider(
+        files,
+        {
+            "/": [RemoteEntry("alpha.txt", "/alpha.txt", False, 5)],
+            "/dir": [RemoteEntry("beta.bin", "/dir/beta.bin", False, 5)],
+        },
+    )
+    sessions = _SessionManager(provider)
+    manager = RemoteOperationManager(sessions)
+    algorithms = ["crc32", "md5", "sha1", "sha256"]
+    task = _Task(
+        ["ftp://Test/alpha.txt", "ftp://Test/dir/beta.bin"],
+        None,
+        {"action": "calculate_checksum", "algorithms": algorithms},
+    )
+    progress = []
+
+    result = manager.execute(task, progress_callback=progress.append)
+
+    open_local.assert_not_called()
+    assert result == {
+        "action": "calculate_checksum",
+        "results": {
+            "ftp://Test/alpha.txt": _expected_digests(
+                files["/alpha.txt"], algorithms
+            ),
+            "ftp://Test/dir/beta.bin": _expected_digests(
+                files["/dir/beta.bin"], algorithms
+            ),
+        },
+    }
+    assert provider.listings == ["/", "/dir"]
+    assert provider.streamed == ["/alpha.txt", "/dir/beta.bin"]
+    assert task.details == ["1/2 alpha.txt", "2/2 beta.bin"]
+    assert provider.checkpoints == 4
+    assert progress == [40, 50, 90, 99, 100]
+    assert sessions.closed == []
+
+
+def test_calculate_checksum_accepts_one_hyphenated_algorithm():
+    data = b"abc"
+    provider = _ChecksumProvider(
+        {"/file.txt": data},
+        {"/": [RemoteEntry("file.txt", "/file.txt", False, len(data))]},
+    )
+    manager = RemoteOperationManager(_SessionManager(provider))
+
+    result = manager.execute(
+        _Task(
+            ["ftp://Test/file.txt"],
+            None,
+            {"action": "calculate_checksum", "algorithm": "SHA-256"},
+        )
+    )
+
+    assert result["results"]["ftp://Test/file.txt"] == {
+        "sha256": hashlib.sha256(data).hexdigest()
+    }
+
+
+def test_calculate_checksum_rejects_missing_or_invalid_inputs():
+    files = {"/dir/file.txt": b"data"}
+    provider = _ChecksumProvider(
+        files,
+        {
+            "/": [RemoteEntry("dir", "/dir", True)],
+            "/dir": [
+                RemoteEntry("file.txt", "/dir/file.txt", False, len(b"data"))
+            ],
+        },
+    )
+    manager = RemoteOperationManager(_SessionManager(provider))
+
+    cases = [
+        (
+            ["ftp://Test/"],
+            {"action": "calculate_checksum", "algorithm": "md5"},
+            "not a file",
+        ),
+        (
+            ["ftp://Test/dir"],
+            {"action": "calculate_checksum", "algorithm": "md5"},
+            "not a file",
+        ),
+        (
+            ["ftp://Test/missing.txt"],
+            {"action": "calculate_checksum", "algorithm": "md5"},
+            "not found",
+        ),
+        (
+            ["/tmp/local.txt"],
+            {"action": "calculate_checksum", "algorithm": "md5"},
+            "Invalid remote location",
+        ),
+        (
+            [],
+            {"action": "calculate_checksum", "algorithm": "md5"},
+            "No remote files selected",
+        ),
+        (
+            ["ftp://Test/dir/file.txt"],
+            {"action": "calculate_checksum"},
+            "No checksum algorithm selected",
+        ),
+        (
+            ["ftp://Test/dir/file.txt"],
+            {"action": "calculate_checksum", "algorithms": []},
+            "No checksum algorithm selected",
+        ),
+        (
+            ["ftp://Test/dir/file.txt"],
+            {"action": "calculate_checksum", "algorithms": ["md5", "bogus"]},
+            "Unsupported checksum algorithm: bogus",
+        ),
+        (
+            ["ftp://Test/dir/file.txt"],
+            {"action": "calculate_checksum", "algorithms": [123]},
+            "Unsupported checksum algorithm: 123",
+        ),
+    ]
+    for source_paths, options, message in cases:
+        with pytest.raises(RemoteOperationError, match=message):
+            manager.execute(_Task(source_paths, None, options))
+
+    assert provider.streamed == []
+    assert provider.closed == 0
+
+
+class _CancelDuringStreamContext:
+    def __init__(self):
+        self.is_cancelled = False
+        self.wait_calls = 0
+
+    def wait_if_paused(self):
+        self.wait_calls += 1
+        if self.wait_calls >= 3:
+            self.is_cancelled = True
+
+
+def test_calculate_checksum_cancellation_closes_the_stream_session():
+    provider = _ChecksumProvider(
+        {"/file.txt": b"12345678"},
+        {"/": [RemoteEntry("file.txt", "/file.txt", False, 8)]},
+    )
+    sessions = _SessionManager(provider)
+    manager = RemoteOperationManager(sessions)
+    task = _Task(
+        ["ftp://Test/file.txt"],
+        None,
+        {"action": "calculate_checksum", "algorithm": "sha256"},
+    )
+
+    with pytest.raises(RemoteOperationCancelled):
+        manager.execute(task, task_context=_CancelDuringStreamContext())
+
+    assert provider.streamed == ["/file.txt"]
+    assert sessions.closed == [("ftp", "test")]
+    assert provider.closed == 1
+
+
+def test_calculate_checksum_stops_before_connecting_when_already_cancelled():
+    provider = _ChecksumProvider(
+        {"/file.txt": b"data"},
+        {"/": [RemoteEntry("file.txt", "/file.txt", False, 4)]},
+    )
+    sessions = _SessionManager(provider)
+    manager = RemoteOperationManager(sessions)
+
+    with pytest.raises(RemoteOperationCancelled):
+        manager.execute(
+            _Task(
+                ["ftp://Test/file.txt"],
+                None,
+                {"action": "calculate_checksum", "algorithm": "md5"},
+            ),
+            task_context=_CancelledContext(),
+        )
+
+    assert provider.listings == []
+    assert provider.streamed == []
+    assert sessions.closed == []
+
+
+def test_calculate_checksum_streams_from_the_real_ftp_provider(
+    provider_module, ftp_server
+):
+    provider = _provider(provider_module, ftp_server)
+    manager, _sessions = _manager(provider)
+    expected = hashlib.sha256(
+        (ftp_server["root"] / "hello.txt").read_bytes()
+    ).hexdigest()
+    try:
+        result = manager.execute(
+            _Task(
+                ["ftp://Test/hello.txt"],
+                None,
+                {"action": "calculate_checksum", "algorithm": "sha256"},
+            )
+        )
+    finally:
+        provider.close()
+
+    assert result["results"]["ftp://Test/hello.txt"] == {
+        "sha256": expected
+    }

@@ -1366,5 +1366,11 @@
     "RemoteOwnershipDialog.Invalid owner or group.": "Invalid owner or group.",
     "RemoteOwnershipDialog.Invalid Owner & Group": "Invalid Owner & Group",
     "RemoteOperation.Owner and group cannot both be empty.": "Owner and group cannot both be empty.",
-    "RemoteOperation.Invalid owner or group: {value}": "Invalid owner or group: {value}"
+    "RemoteOperation.Invalid owner or group: {value}": "Invalid owner or group: {value}",
+    "ChecksumResultDialog.Checksum Result": "Checksum Result",
+    "DialogHandler.Calculating a checksum for a mix of local and remote files is not supported.": "Calculating a checksum for a mix of local and remote files is not supported.",
+    "RemoteOperation.No checksum algorithm selected.": "No checksum algorithm selected.",
+    "RemoteOperation.No remote files selected for checksum calculation.": "No remote files selected for checksum calculation.",
+    "RemoteOperation.Remote entry is not a file: {path}": "Remote entry is not a file: {path}",
+    "RemoteOperation.Unsupported checksum algorithm: {algorithm}": "Unsupported checksum algorithm: {algorithm}"
 }

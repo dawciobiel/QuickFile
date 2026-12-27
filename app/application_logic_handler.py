@@ -98,6 +98,16 @@ class ApplicationLogicHandler(QObject):
                 self.ui_state_provider.folder_browser.update_directory_size(
                     path, size
                 )
+        elif (
+            task.type == TaskType.REMOTE_OPERATION
+            and task.options.get("action") == "calculate_checksum"
+            and isinstance(task.result, dict)
+        ):
+            self.dialog_handler.show_checksum_results(
+                task.source_paths,
+                task.result,
+                task.options.get("show_in_dialog", True),
+            )
 
     def _execute_external_command(self, command_template: str, file_path: str):
         try:
@@ -833,8 +843,6 @@ class ApplicationLogicHandler(QObject):
 
     @handle_error
     def calculate_checksum(self, checked=False):
-        if self._remote_action_blocked(include_active_path=False):
-            return
         self.dialog_handler.calculate_checksum()
 
     @handle_error

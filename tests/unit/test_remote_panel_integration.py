@@ -7,13 +7,20 @@
 Specification: ``docs/architecture/plugins/ftp-filesystem.md``.
 """
 
+import hashlib
 from unittest.mock import MagicMock
 
 from PyQt6.QtCore import Qt
 from PyQt6.QtWidgets import QDialog
 
-from app.plugin_system.api import RemoteEntry, RemoteFileSystem
+from app.enums import TaskStatus, TaskType
+from app.plugin_system.api import (
+    RemoteEntry,
+    RemoteFileSystem,
+    RemoteFileSystemError,
+)
 from app.remote.profiles import RemoteProfile
+from app.task_queue_manager import Task
 from browser.remote_view import RemoteFileView
 
 
@@ -29,6 +36,19 @@ class FakeFileSystem(RemoteFileSystem):
                 "2026-01-02 03:04:05",
             )
         ]
+
+    def download_stream(
+        self, remote_path, writable, progress=None, checkpoint=None, offset=0
+    ):
+        if remote_path != "/pub/remote.txt":
+            raise RemoteFileSystemError(f"Missing file: {remote_path}")
+        if checkpoint is not None:
+            checkpoint()
+        data = b"data"
+        writable.write(data)
+        if progress is not None:
+            progress(len(data))
+        return len(data)
 
     def close(self):
         pass
@@ -197,3 +217,105 @@ def test_remote_path_is_stored_and_opened_from_favorites(
         timeout=3000,
     )
     assert panel.path_edit.text() == "ftp://Work/pub"
+
+
+def test_remote_checksum_is_computed_and_shown(main_window, qtbot, mocker):
+    window, _env = main_window
+    browser = window.folder_browser
+    panel = browser.get_left_panel_widget()
+    browser.set_active_panel(panel)
+
+    profile = browser.remote_profiles.save(
+        RemoteProfile("Work", "ftp", "example.com", 21, "user", "/")
+    )
+    browser.remote_sessions.register(
+        "ftp", profile.name, FakeFileSystem(profile.to_dict())
+    )
+
+    browser.set_active_panel(panel)
+    browser.navigate_to_path("ftp://Work/pub")
+    qtbot.waitUntil(
+        lambda: isinstance(panel.file_view, RemoteFileView)
+        and panel.file_view.model.rowCount() > 1,
+        timeout=3000,
+    )
+
+    model = panel.file_view.model
+    row = next(
+        row
+        for row in range(model.rowCount())
+        if model.fileName(model.index(row, 0)) == "remote.txt"
+    )
+    panel.file_view.view.selectRow(row)
+    browser.set_active_panel(panel)
+    assert (
+        window.app_handler.ui_state_provider.get_selected_paths()
+        == ["ftp://Work/pub/remote.txt"]
+    )
+
+    dialog_class = mocker.patch("app.dialog_handler.ChecksumDialog")
+    dialog_class.return_value.exec.return_value = QDialog.DialogCode.Accepted
+    dialog_class.return_value.get_options.return_value = {
+        "algorithm": "sha256",
+        "show_in_dialog": True,
+        "save_to_file": False,
+    }
+    shown = mocker.patch.object(
+        window.dialog_handler, "show_checksum_results"
+    )
+
+    window.app_handler.calculate_checksum()
+
+    qtbot.waitUntil(lambda: shown.called, timeout=3000)
+    source_paths, result, show_in_dialog = shown.call_args.args
+    assert source_paths == ["ftp://Work/pub/remote.txt"]
+    assert result == {
+        "action": "calculate_checksum",
+        "results": {
+            "ftp://Work/pub/remote.txt": {
+                "sha256": hashlib.sha256(b"data").hexdigest(),
+            },
+        },
+    }
+    assert show_in_dialog is True
+
+
+def test_completed_remote_checksum_does_not_refresh_the_views(
+    main_window, mocker
+):
+    window, _env = main_window
+    refresh = mocker.patch.object(
+        window.folder_browser, "refresh_all_views"
+    )
+    task = Task(
+        TaskType.REMOTE_OPERATION,
+        ["ftp://Work/pub/remote.txt"],
+        options={"action": "calculate_checksum"},
+    )
+    task.set_status(TaskStatus.FINISHED)
+
+    window.folder_browser.handle_task_completion(task)
+
+    refresh.assert_not_called()
+
+
+def test_main_window_local_checksum_completion_passes_show_option(
+    main_window, mocker
+):
+    window, _env = main_window
+    shown = mocker.patch.object(
+        window.dialog_handler, "show_checksum_results"
+    )
+    task = Task(
+        TaskType.CHECKSUM,
+        ["/tmp/local.txt"],
+        options={"show_in_dialog": False},
+    )
+    task.result = {"md5": "abc"}
+    task.set_status(TaskStatus.FINISHED)
+
+    window.on_task_completed(task)
+
+    shown.assert_called_once_with(
+        ["/tmp/local.txt"], {"md5": "abc"}, False
+    )

@@ -21,7 +21,12 @@ from app.remote.documents import (
     RemoteDocumentError,
     RemoteDocumentManager,
 )
-from app.remote.paths import build_remote_path, is_remote_path, parse_remote_path
+from app.remote.paths import (
+    RemotePathError,
+    build_remote_path,
+    is_remote_path,
+    parse_remote_path,
+)
 from app.remote.session import RemoteSessionError
 from app.remote.vault import RemoteVaultError
 from app.settings_manager import SettingsManager
@@ -35,6 +40,7 @@ from file_operations.file_manager import FileManager
 from file_operations.properties_manager import get_file_properties
 from utils.about_dialog import AboutDialog
 from utils.checksum_dialog import ChecksumDialog
+from utils.checksum_result_dialog import ChecksumResultDialog
 from utils.compare_dialog import CompareDialog
 from utils.copy_dialog import CopyDialog
 from utils.create_archive_dialog import CreateArchiveDialog
@@ -730,38 +736,183 @@ class DialogHandler:
             for status in missing
         )
 
+    def _available_checksum_algorithms(self):
+        algorithms = set()
+        plugin_manager = getattr(
+            getattr(self.task_queue_manager, "plugin_manager", None),
+            "get_checksum_plugins",
+            None,
+        )
+        if callable(plugin_manager):
+            for plugin in plugin_manager():
+                algorithms.update(plugin.get_supported_algorithms())
+        if not algorithms:
+            raise ValueError(
+                translation_manager.translate(
+                    "DialogHandler", "No checksum plugins available."
+                )
+            )
+        return sorted(algorithms)
+
+    def _calculate_remote_checksum(self, remote_paths):
+        browser = getattr(self.main_window, "folder_browser", None)
+        if browser is None:
+            return False
+        for remote_url in remote_paths:
+            try:
+                parsed = parse_remote_path(remote_url)
+            except RemotePathError:
+                parsed = None
+            if parsed is None:
+                QMessageBox.warning(
+                    self.main_window,
+                    translation_manager.translate(
+                        "DialogHandler", "Remote Connection"
+                    ),
+                    translation_manager.translate(
+                        "DialogHandler", "Not a remote path: {path}"
+                    ).format(path=remote_url),
+                )
+                return False
+            try:
+                entry = self._get_remote_entry(remote_url)
+            except Exception as error:  # noqa: BLE001 - shown as warning
+                QMessageBox.warning(
+                    self.main_window,
+                    translation_manager.translate(
+                        "DialogHandler", "Remote Connection"
+                    ),
+                    str(error),
+                )
+                return False
+            if entry is None:
+                QMessageBox.warning(
+                    self.main_window,
+                    translation_manager.translate(
+                        "DialogHandler", "Remote Connection"
+                    ),
+                    translation_manager.translate(
+                        "DialogHandler",
+                        "Remote entry not found: {path}",
+                    ).format(path=remote_url),
+                )
+                return False
+            if entry.is_dir:
+                QMessageBox.warning(
+                    self.main_window,
+                    translation_manager.translate(
+                        "DialogHandler", "Remote Connection"
+                    ),
+                    translation_manager.translate(
+                        "DialogHandler",
+                        "Checksum can only be calculated for files.",
+                    ),
+                )
+                return False
+
+        algorithms = self._available_checksum_algorithms()
+        dialog = ChecksumDialog(
+            self.main_window, list(remote_paths), algorithms
+        )
+        if dialog.exec() != QDialog.DialogCode.Accepted:
+            return False
+        options = dialog.get_options()
+        if options.get("algorithm") and not options.get("algorithms"):
+            options["algorithms"] = [options["algorithm"]]
+        action_logger.log_action(
+            "calculate_checksum", paths=list(remote_paths), options=options
+        )
+        return self._queue_remote_operation(
+            browser,
+            "calculate_checksum",
+            list(remote_paths),
+            options=options,
+        )
+
     def calculate_checksum(self, checked=False):
         selected_paths = self.ui_state_provider.get_selected_paths()
         if not selected_paths:
             raise ValueError(
-                translation_manager.translate("DialogHandler", "No file selected for checksum calculation.")
+                translation_manager.translate(
+                    "DialogHandler",
+                    "No file selected for checksum calculation.",
+                )
             )
-        
+
+        remote_flags = [is_remote_path(path) for path in selected_paths]
+        if any(remote_flags):
+            if not all(remote_flags):
+                QMessageBox.information(
+                    self.main_window,
+                    translation_manager.translate(
+                        "DialogHandler", "Remote Connection"
+                    ),
+                    translation_manager.translate(
+                        "DialogHandler",
+                        "Calculating a checksum for a mix of local and remote files is not supported.",
+                    ),
+                )
+                return
+            self._calculate_remote_checksum(selected_paths)
+            return
+
         files_only = [p for p in selected_paths if os.path.isfile(p)]
         if not files_only:
             raise ValueError(
-                translation_manager.translate("DialogHandler", "Checksum can only be calculated for files.")
+                translation_manager.translate(
+                    "DialogHandler",
+                    "Checksum can only be calculated for files.",
+                )
             )
 
-        algorithms = set()
-        for plugin in self.task_queue_manager.plugin_manager.get_checksum_plugins():
-            algorithms.update(plugin.get_supported_algorithms())
-        
-        if not algorithms:
-            raise ValueError(
-                translation_manager.translate("DialogHandler", "No checksum plugins available.")
-            )
-
-        dialog = ChecksumDialog(self.main_window, files_only, sorted(list(algorithms)))
+        algorithms = self._available_checksum_algorithms()
+        dialog = ChecksumDialog(self.main_window, files_only, algorithms)
         if dialog.exec() == QDialog.DialogCode.Accepted:
             options = dialog.get_options()
             options['plugin_id'] = CHECKSUM_PLUGIN_ID
+            if options.get("algorithm") and not options.get("algorithms"):
+                options["algorithms"] = [options["algorithm"]]
             action_logger.log_action("calculate_checksum", paths=files_only, options=options)
             
             task = Task(TaskType.CHECKSUM, source_paths=files_only, options=options)
             self.task_queue_manager.add_task(task)
             self._show_task_queued(TaskType.CHECKSUM)
             self.ui_state_provider.folder_browser.clear_selection()
+
+    def _format_checksum_results(self, source_paths, result):
+        lines = []
+        if isinstance(result, dict) and isinstance(
+            result.get("results"), dict
+        ):
+            entries = result["results"].items()
+        else:
+            path = source_paths[0] if source_paths else ""
+            entries = [(path, result)]
+        for path, digests in entries:
+            if lines:
+                lines.append("")
+            lines.append(str(path))
+            if isinstance(digests, dict):
+                for algorithm, digest in digests.items():
+                    lines.append(f"  {algorithm}: {digest}")
+            else:
+                lines.append(f"  {digests}")
+        return "\n".join(lines)
+
+    def show_checksum_results(
+        self, source_paths, result, show_in_dialog=True
+    ):
+        if not show_in_dialog or not result:
+            return None
+        dialog = ChecksumResultDialog(
+            self.main_window,
+            translation_manager.translate(
+                "ChecksumResultDialog", "Checksum Result"
+            ),
+            self._format_checksum_results(source_paths, result),
+        )
+        dialog.exec()
+        return dialog
 
     def start_search(self, checked=False):
         current_path = self.ui_state_provider.get_active_panel_path()

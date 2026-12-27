@@ -1366,5 +1366,11 @@
     "RemoteOwnershipDialog.Invalid owner or group.": "Nieprawidłowy właściciel lub grupa.",
     "RemoteOwnershipDialog.Invalid Owner & Group": "Nieprawidłowy właściciel lub grupa",
     "RemoteOperation.Owner and group cannot both be empty.": "Właściciel i grupa nie mogą być jednocześnie puste.",
-    "RemoteOperation.Invalid owner or group: {value}": "Nieprawidłowy właściciel lub grupa: {value}"
+    "RemoteOperation.Invalid owner or group: {value}": "Nieprawidłowy właściciel lub grupa: {value}",
+    "ChecksumResultDialog.Checksum Result": "Wynik sumy kontrolnej",
+    "DialogHandler.Calculating a checksum for a mix of local and remote files is not supported.": "Obliczanie sumy kontrolnej dla mieszanki plików lokalnych i zdalnych nie jest obsługiwane.",
+    "RemoteOperation.No checksum algorithm selected.": "Nie wybrano algorytmu sumy kontrolnej.",
+    "RemoteOperation.No remote files selected for checksum calculation.": "Nie wybrano plików zdalnych do obliczenia sumy kontrolnej.",
+    "RemoteOperation.Remote entry is not a file: {path}": "Zdalny element nie jest plikiem: {path}",
+    "RemoteOperation.Unsupported checksum algorithm: {algorithm}": "Nieobsługiwany algorytm sumy kontrolnej: {algorithm}"
 }

@@ -14,8 +14,10 @@ Specification: ``docs/architecture/plugins/ftp-filesystem.md``.
 
 from __future__ import annotations
 
+import hashlib
 import posixpath
 import threading
+import zlib
 
 from app.plugin_system.api import (
     RemoteAuthenticationError,
@@ -24,6 +26,39 @@ from app.plugin_system.api import (
 )
 from app.remote.paths import parse_remote_path
 from app.translation_manager import translation_manager
+
+_CHECKSUM_ALGORITHMS = ("crc32", "md5", "sha1", "sha256")
+
+
+class _ChecksumSink:
+    """Receives streamed chunks and updates every requested checksum."""
+
+    def __init__(self, algorithms):
+        self._algorithms = tuple(algorithms)
+        self._hashers = {
+            algorithm: hashlib.new(algorithm)
+            for algorithm in self._algorithms
+            if algorithm != "crc32"
+        }
+        self._crc32 = 0 if "crc32" in self._algorithms else None
+
+    def write(self, chunk):
+        if not chunk:
+            return 0
+        if self._crc32 is not None:
+            self._crc32 = zlib.crc32(chunk, self._crc32)
+        for hasher in self._hashers.values():
+            hasher.update(chunk)
+        return len(chunk)
+
+    def hexdigests(self):
+        results = {}
+        for algorithm in self._algorithms:
+            if algorithm == "crc32":
+                results[algorithm] = f"{self._crc32 & 0xFFFFFFFF:08x}"
+            else:
+                results[algorithm] = self._hashers[algorithm].hexdigest()
+        return results
 
 
 class RemoteOperationError(RuntimeError):
@@ -60,6 +95,10 @@ class RemoteOperationManager:
                 result = self._set_ownership(task)
             elif action == "directory_size":
                 result = self._directory_size(
+                    task, progress_callback, task_context
+                )
+            elif action == "calculate_checksum":
+                result = self._calculate_checksum(
                     task, progress_callback, task_context
                 )
             elif action == "delete":
@@ -323,6 +362,140 @@ class RemoteOperationManager:
             "action": "directory_size",
             "path": str(parsed),
             "size": total_size,
+        }
+
+    @staticmethod
+    def _checksum_algorithms(options):
+        raw = options.get("algorithms")
+        if not raw:
+            raw = options.get("algorithm")
+        if isinstance(raw, str):
+            values = [raw]
+        elif isinstance(raw, (list, tuple)):
+            values = list(raw)
+        elif raw is None:
+            values = []
+        else:
+            raise RemoteOperationError(
+                translation_manager.translate(
+                    "RemoteOperation",
+                    "Unsupported checksum algorithm: {algorithm}",
+                ).format(algorithm=raw)
+            )
+
+        algorithms = []
+        for value in values:
+            if not isinstance(value, str):
+                raise RemoteOperationError(
+                    translation_manager.translate(
+                        "RemoteOperation",
+                        "Unsupported checksum algorithm: {algorithm}",
+                    ).format(algorithm=value)
+                )
+            name = value.strip().lower().replace("-", "")
+            if name not in _CHECKSUM_ALGORITHMS:
+                raise RemoteOperationError(
+                    translation_manager.translate(
+                        "RemoteOperation",
+                        "Unsupported checksum algorithm: {algorithm}",
+                    ).format(algorithm=value)
+                )
+            if name not in algorithms:
+                algorithms.append(name)
+        if not algorithms:
+            raise RemoteOperationError(
+                translation_manager.translate(
+                    "RemoteOperation", "No checksum algorithm selected."
+                )
+            )
+        return algorithms
+
+    def _calculate_checksum(self, task, progress_callback, task_context):
+        if not task.source_paths:
+            raise RemoteOperationError(
+                translation_manager.translate(
+                    "RemoteOperation",
+                    "No remote files selected for checksum calculation.",
+                )
+            )
+        algorithms = self._checksum_algorithms(task.options)
+
+        plan = []
+        total_size = 0
+        for remote_url in task.source_paths:
+            self._checkpoint(task_context)
+            parsed = self._parsed(remote_url)
+            provider = self._provider_for(parsed)
+            if parsed.path == "/":
+                raise RemoteOperationError(
+                    translation_manager.translate(
+                        "RemoteOperation",
+                        "Remote entry is not a file: {path}",
+                    ).format(path=parsed.path)
+                )
+            parent, name = posixpath.split(parsed.path)
+            if not name:
+                raise RemoteOperationError(
+                    translation_manager.translate(
+                        "RemoteOperation",
+                        "Remote entry is not a file: {path}",
+                    ).format(path=parsed.path)
+                )
+            entry = self._entry(provider, parent or "/", name)
+            if entry is None:
+                raise self._missing_error(str(parsed))
+            if entry.is_dir:
+                raise RemoteOperationError(
+                    translation_manager.translate(
+                        "RemoteOperation",
+                        "Remote entry is not a file: {path}",
+                    ).format(path=parsed.path)
+                )
+            size = max(0, int(entry.size or 0))
+            plan.append((parsed, provider, name, size))
+            total_size += size
+
+        results = {}
+        processed = 0
+        last_percent = -1
+        try:
+            for index, (parsed, provider, name, _size) in enumerate(
+                plan, start=1
+            ):
+                self._checkpoint(task_context)
+                task.set_details(f"{index}/{len(plan)} {name}")
+                sink = _ChecksumSink(algorithms)
+
+                def on_chunk(count):
+                    nonlocal processed, last_percent
+                    processed += max(0, int(count or 0))
+                    if progress_callback is None or total_size <= 0:
+                        return
+                    percent = min(99, int(processed * 100 / total_size))
+                    if percent != last_percent:
+                        last_percent = percent
+                        progress_callback(percent)
+
+                provider.download_stream(
+                    parsed.path,
+                    sink,
+                    progress=on_chunk if progress_callback is not None else None,
+                    checkpoint=lambda: self._checkpoint(task_context),
+                )
+                self._checkpoint(task_context)
+                results[str(parsed)] = sink.hexdigests()
+        except RemoteOperationCancelled:
+            # An interrupted stream can leave the control connection busy or
+            # the data channel open; drop the session so the next use opens
+            # a clean connection.
+            self._close_targets()
+            raise
+
+        if progress_callback is not None:
+            progress_callback(100)
+        return {
+            "action": "calculate_checksum",
+            "results": results,
         }
 
     def _delete(self, task, progress_callback, task_context):
