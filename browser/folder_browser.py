@@ -12,7 +12,12 @@ from PyQt6.QtWidgets import QWidget, QVBoxLayout, QHBoxLayout, QLineEdit, QCombo
 from app.plugin_manager import PluginManager
 from app.remote.keychain import VaultKeychain
 from app.remote.operations import RemoteOperationManager
-from app.remote.paths import build_remote_path, is_remote_path, parse_remote_path
+from app.remote.paths import (
+    build_remote_path,
+    is_remote_path,
+    parse_remote_path,
+    remote_parent,
+)
 from app.remote.profiles import RemoteProfileStore
 from app.remote.session import RemoteSessionManager
 from app.remote.vault import RemotePasswordVault
@@ -915,19 +920,44 @@ class FolderBrowser(QWidget):
         pass
 
     def update_directory_size(self, path, size):
-        for i in range(self.leftTabWidget.count()):
-            panel = self.leftTabWidget.widget(i)
-            if isinstance(panel.file_view, AbstractFileView) and panel.file_view.get_current_path() == os.path.dirname(path):
-                 panel.file_view.model.update_directory_size(path, size)
-        
-        for i in range(self.rightTabWidget.count()):
-            panel = self.rightTabWidget.widget(i)
-            if isinstance(panel.file_view, AbstractFileView) and panel.file_view.get_current_path() == os.path.dirname(path):
-                 panel.file_view.model.update_directory_size(path, size)
+        if is_remote_path(path):
+            try:
+                parsed = parse_remote_path(path)
+            except ValueError:
+                return
+            if parsed is None:
+                return
+            target_path = str(parsed)
+            parent_path = build_remote_path(
+                parsed.scheme,
+                parsed.profile,
+                remote_parent(parsed.path),
+            )
+        else:
+            target_path = path
+            parent_path = os.path.dirname(path)
+
+        panels = [
+            self.leftTabWidget.widget(i)
+            for i in range(self.leftTabWidget.count())
+        ] + [
+            self.rightTabWidget.widget(i)
+            for i in range(self.rightTabWidget.count())
+        ]
+        for panel in panels:
+            if (
+                isinstance(panel.file_view, AbstractFileView)
+                and panel.file_view.get_current_path() == parent_path
+            ):
+                panel.file_view.model.update_directory_size(target_path, size)
 
     def handle_task_completion(self, task):
         if task.type in (TaskType.REMOTE_TRANSFER, TaskType.REMOTE_OPERATION):
-            if task.status == TaskStatus.FINISHED:
+            directory_size = (
+                task.type == TaskType.REMOTE_OPERATION
+                and task.options.get("action") == "directory_size"
+            )
+            if task.status == TaskStatus.FINISHED and not directory_size:
                 self.refresh_all_views()
             return
 

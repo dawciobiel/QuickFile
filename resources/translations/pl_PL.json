@@ -1191,6 +1191,7 @@
     "RemoteOperation.The remote root cannot be changed.": "Zdalny katalog główny nie może być zmieniany.",
     "RemoteOperation.A remote entry named '{name}' already exists.": "Zdalny element o nazwie „{name}” już istnieje.",
     "RemoteOperation.Remote entry not found: {path}": "Nie znaleziono zdalnego elementu: {path}",
+    "RemoteOperation.Remote entry is not a directory: {path}": "Zdalny element nie jest katalogiem: {path}",
     "DialogHandler.Invalid Name": "Nieprawidłowa nazwa",
     "DialogHandler.Enter a name without '/' or '\\'.": "Podaj nazwę bez „/” i „\\”.",
     "DialogHandler.Delete Remote Items": "Usuń zdalne elementy",

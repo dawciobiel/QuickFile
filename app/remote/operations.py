@@ -58,6 +58,10 @@ class RemoteOperationManager:
                 result = self._set_permissions(task)
             elif action == "set_ownership":
                 result = self._set_ownership(task)
+            elif action == "directory_size":
+                result = self._directory_size(
+                    task, progress_callback, task_context
+                )
             elif action == "delete":
                 result = self._delete(task, progress_callback, task_context)
             else:
@@ -281,6 +285,44 @@ class RemoteOperationManager:
             "path": parsed.path,
             "owner": owner,
             "group": group,
+        }
+
+    def _directory_size(self, task, progress_callback, task_context):
+        parsed = self._parsed(task.source_paths[0])
+        provider = self._provider_for(parsed)
+        if parsed.path != "/":
+            parent, name = posixpath.split(parsed.path)
+            entry = self._entry(provider, parent or "/", name)
+            if entry is None:
+                raise self._missing_error(str(parsed))
+            if not entry.is_dir:
+                raise RemoteOperationError(
+                    translation_manager.translate(
+                        "RemoteOperation",
+                        "Remote entry is not a directory: {path}",
+                    ).format(path=parsed.path)
+                )
+
+        total_size = 0
+        pending = [parsed.path]
+        while pending:
+            self._checkpoint(task_context)
+            directory = pending.pop()
+            task.set_details(directory)
+            for entry in provider.listdir(directory):
+                self._checkpoint(task_context)
+                if entry.is_symlink:
+                    continue
+                if entry.is_dir:
+                    pending.append(entry.path)
+                else:
+                    total_size += entry.size or 0
+        if progress_callback is not None:
+            progress_callback(100)
+        return {
+            "action": "directory_size",
+            "path": str(parsed),
+            "size": total_size,
         }
 
     def _delete(self, task, progress_callback, task_context):

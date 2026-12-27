@@ -804,3 +804,141 @@ def test_create_symlink_reports_a_provider_without_symlink_support():
                 {"action": "create_symlink"},
             )
         )
+
+
+def test_directory_size_sums_nested_files_and_reports_progress(
+    provider_module, ftp_server
+):
+    provider = _provider(provider_module, ftp_server)
+    manager, _sessions = _manager(provider)
+    progress = []
+    try:
+        result = manager.execute(
+            _Task(
+                ["ftp://Test/"],
+                None,
+                {"action": "directory_size"},
+            ),
+            progress_callback=progress.append,
+        )
+    finally:
+        provider.close()
+
+    assert result == {
+        "action": "directory_size",
+        "path": "ftp://Test/",
+        "size": 16,
+    }
+    assert progress[-1] == 100
+
+
+def test_directory_size_scans_a_subdirectory(provider_module, ftp_server):
+    provider = _provider(provider_module, ftp_server)
+    manager, _sessions = _manager(provider)
+    try:
+        result = manager.execute(
+            _Task(
+                ["ftp://Test/subdir"],
+                None,
+                {"action": "directory_size"},
+            )
+        )
+    finally:
+        provider.close()
+
+    assert result == {
+        "action": "directory_size",
+        "path": "ftp://Test/subdir",
+        "size": 11,
+    }
+
+
+def test_directory_size_rejects_a_file_and_a_missing_entry(
+    provider_module, ftp_server
+):
+    provider = _provider(provider_module, ftp_server)
+    manager, _sessions = _manager(provider)
+    try:
+        with pytest.raises(RemoteOperationError, match="not a directory"):
+            manager.execute(
+                _Task(
+                    ["ftp://Test/hello.txt"],
+                    None,
+                    {"action": "directory_size"},
+                )
+            )
+        with pytest.raises(RemoteOperationError, match="not found"):
+            manager.execute(
+                _Task(
+                    ["ftp://Test/missing"],
+                    None,
+                    {"action": "directory_size"},
+                )
+            )
+    finally:
+        provider.close()
+
+
+class _DirectorySizeProvider:
+    def __init__(self):
+        self.listings = []
+        self.entries = {
+            "/": [
+                RemoteEntry("tree", "/tree", True),
+                RemoteEntry("link", "/link", True, is_symlink=True),
+            ],
+            "/tree": [
+                RemoteEntry("file.txt", "/tree/file.txt", False, 10),
+                RemoteEntry("nested", "/tree/nested", True),
+                RemoteEntry(
+                    "file_link",
+                    "/tree/file_link",
+                    False,
+                    100,
+                    is_symlink=True,
+                ),
+            ],
+            "/tree/nested": [
+                RemoteEntry("inner.txt", "/tree/nested/inner.txt", False, 5),
+            ],
+        }
+
+    def listdir(self, path):
+        self.listings.append(path)
+        return list(self.entries.get(path, []))
+
+    def close(self):
+        pass
+
+
+def test_directory_size_skips_symlinks_and_never_follows_links():
+    provider = _DirectorySizeProvider()
+    manager = RemoteOperationManager(_SessionManager(provider))
+
+    result = manager.execute(
+        _Task(
+            ["ftp://Test/tree"],
+            None,
+            {"action": "directory_size"},
+        )
+    )
+
+    assert result == {
+        "action": "directory_size",
+        "path": "ftp://Test/tree",
+        "size": 15,
+    }
+    assert provider.listings == ["/", "/tree", "/tree/nested"]
+
+    provider.listings.clear()
+    with pytest.raises(RemoteOperationCancelled):
+        manager.execute(
+            _Task(
+                ["ftp://Test/"],
+                None,
+                {"action": "directory_size"},
+            ),
+            task_context=_CancelledContext(),
+        )
+
+    assert provider.listings == []

@@ -737,8 +737,8 @@ po jego sukcesie:
 ## Operacje zdalne
 
 Tworzenie pliku, katalogu, dowiązania symbolicznego, zmiana nazwy, zmiana
-uprawnień i usuwanie są dostępne z tych samych menu i skrótów co dla plików
-lokalnych.
+uprawnień, pomiar rozmiaru katalogu i usuwanie są dostępne z tych samych menu
+i skrótów co dla plików lokalnych.
 `DialogHandler` rozpoznaje ścieżkę zdalną i zamiast `FileManager` kolejkuje
 zadanie `TaskType.REMOTE_OPERATION`; lokalna ścieżka nadal trafia do
 dotychczasowego kodu.
@@ -801,6 +801,22 @@ dotychczasowego kodu.
   grupa i cel dowiązania), bez lokalnego `os.stat`, `pwd` ani `grp`. Dla
   korzenia zdalnego pokazuje wyłącznie pełną ścieżkę; błąd listowania trafia
   do pola błędu okna właściwości.
+* **Rozmiar katalogu** — `ApplicationLogicHandler.calculate_directory_size()`
+  dla ścieżki zdalnej kolejkuje `TaskType.REMOTE_OPERATION` z akcją
+  `directory_size` zamiast lokalnego `TaskType.CALCULATE_SIZE`.
+  `RemoteOperationManager._directory_size()` sprawdza istnienie wpisu i typ
+  katalogu dla ścieżki innej niż `/` (korzeń może być skanowany, bo operacja
+  tylko czyta), a następnie iteracyjnie przegląda drzewo przez
+  `provider.listdir()`. Dowiązania symboliczne są pomijane bez podążania za
+  celem, a do sumy trafiają wyłącznie rozmiary plików (`entry.size or 0`).
+  Przed każdym katalogiem i wpisem wywoływany jest `_checkpoint(task_context)`
+  (pauza i anulowanie), a `task.set_details(directory)` pokazuje bieżąco
+  skanowany katalog. Wynik `{"action": "directory_size", "path": "<adres>",
+  "size": <bajty>}` aktualizuje model paneli pokazujących katalog nadrzędny
+  przez `FolderBrowser.update_directory_size()` i
+  `RemoteFileSystemModel.update_directory_size()` (kolumna rozmiaru),
+  bez wywoływania `os.path` na adresie zdalnym. Rozmiar pozostaje widoczny do
+  odświeżenia lub zmiany katalogu.
 * **Usuń** — okno potwierdzenia informuje, że operacja jest trwała, a katalogi
   są usuwane wraz z zawartością. **Zdalny panel nie ma kosza** — usunięcie
   jest zawsze nieodwracalne i nie tworzy kopii lokalnej ani zdalnej; nie ma
@@ -815,7 +831,10 @@ dotychczasowego kodu.
 Wszystkie akcje wywołują `ensure_session()`, więc brak hasła jest uzupełniany
 przed rozpoczęciem zadania. Operacje działają w wątku puli zadań, raportują
 postęp i mogą być wstrzymane lub anulowane. Po sukcesie oba panele są
-odświeżane. Korzeń zdalny (`/`) nie może być zmieniany ani usunięty.
+odświeżane; wyjątkiem jest pomiar rozmiaru katalogu, który aktualizuje tylko
+kolumnę rozmiaru w panelach pokazujących katalog nadrzędny, żeby nie wyczyścić
+wyniku. Korzeń zdalny (`/`) nie może być zmieniany ani usunięty, ale może być
+skanowany przez pomiar rozmiaru.
 
 ## Ulubione zdalne
 
@@ -872,7 +891,7 @@ panelu oraz — dla operacji dwupanelowych — panel nieaktywny. Gdy którakolwi
 „Ta operacja nie jest jeszcze obsługiwana dla plików zdalnych.”
 
 Dotyczy to m.in. terminala, wyszukiwania, archiwizacji, sum kontrolnych,
-rozmiaru katalogu, synchronizacji oraz lokalnego edytora atrybutów. Dzięki
+synchronizacji oraz lokalnego edytora atrybutów. Dzięki
 temu `ftp://...` nigdy nie trafia do `os`, `shutil`, `pwd`/`grp` ani lokalnych
 wtyczek.
 
@@ -883,10 +902,11 @@ kierunki — lokalny↔zdalny oraz zdalny↔zdalny — a pozostałe operacje nad
 trafiają do kodu lokalnego.
 
 Tworzenie pliku, katalogu, dowiązania symbolicznego, zmiana nazwy, zmiana
-uprawnień, zmiana właściciela/grupy, właściwości, ulubione i usuwanie również
-mają osobne gałęzie zdalne (`RemoteOperationManager`, `DialogHandler`,
-`FolderBrowser.open_remote_path()`). Ich lokalne odpowiedniki pozostają bez
-zmian, a mieszane zaznaczenie lokalno-zdalne jest odrzucane z komunikatem.
+uprawnień, zmiana właściciela/grupy, pomiar rozmiaru katalogu, właściwości,
+ulubione i usuwanie również mają osobne gałęzie zdalne (`RemoteOperationManager`,
+`DialogHandler`, `FolderBrowser.open_remote_path()`). Ich lokalne odpowiedniki
+pozostają bez zmian, a mieszane zaznaczenie lokalno-zdalne jest odrzucane z
+komunikatem.
 `ActionLogger` nie przepuszcza adresów zdalnych przez lokalne sprawdzanie
 ścieżek (`os.path`/`pathlib`).
 
@@ -943,6 +963,11 @@ zmian, a mieszane zaznaczenie lokalno-zdalne jest odrzucane z komunikatem.
   właściciela/grupy `SITE CHOWN`/`SITE CHGRP` (serwer bez wsparcia zwraca
   czytelny błąd). Dla SFTP wymagane są numeryczne UID/GID, a nazwy właściciela
   i grupy nie są rozwiązywane lokalnie.
+* Pomiar rozmiaru katalogu zdalnego sumuje rozmiary plików zwracane przez
+  `listdir()` i pomija dowiązania symboliczne bez podążania za nimi. Wymaga
+  prawa odczytu każdego skanowanego katalogu; błąd listowania przerywa zadanie.
+  Wynik jest trzymany w modelu panelu tylko do następnego odświeżenia lub
+  zmiany katalogu i nie jest zapisywany w ustawieniach.
 
 ## Testy
 
@@ -1079,13 +1104,19 @@ zmian, a mieszane zaznaczenie lokalno-zdalne jest odrzucane z komunikatem.
   korzeń, anulowanie, utrata sesji przy błędzie logowania, zmianę uprawnień
   (`set_permissions`, walidację trybu, brak wpisu i korzeń), zmianę
   właściciela/grupy (`set_ownership`, walidację wartości, tylko zmienione
-  strony, brak wpisu i korzeń) oraz usuwanie dowiązań symbolicznych jako
-  liści bez wchodzenia w cel.
+  strony, brak wpisu i korzeń), usuwanie dowiązań symbolicznych jako
+  liści bez wchodzenia w cel oraz pomiar rozmiaru katalogu zdalnego
+  (`directory_size`: suma zagnieżdżonych plików, korzeń, podkatalog, odrzucenie
+  pliku i brakującego wpisu, pomijanie dowiązań bez podążania za celem,
+  postęp i anulowanie przed skanowaniem).
 * `tests/unit/test_dialog_handler.py` i
   `tests/unit/test_application_logic_handler.py` — routing operacji zdalnych i
   lokalnych, w tym tworzenie nowego pliku zdalnego, tworzenie dowiązania
   między panelami zdalnymi, odrzucanie mieszanych lokalizacji i różnych
-  połączeń, zmiana właściciela/grupy przez `set_remote_ownership()`, dodawanie
+  połączeń, zmiana właściciela/grupy przez `set_remote_ownership()`, pomiar
+  rozmiaru katalogu zdalnego przez zadanie `REMOTE_OPERATION` z akcją
+  `directory_size` (obok lokalnego `CALCULATE_SIZE`), aktualizacja panelu po
+  zakończeniu zadania, dodawanie
   adresu zdalnego do ulubionych, otwieranie ulubionego adresu zdalnego przez
   `open_remote_path()` (obok lokalnej nawigacji), blokada pozostałych operacji
   lokalnych oraz domyślna ścieżka lokalnego dowiązania.
@@ -1097,9 +1128,11 @@ zmian, a mieszane zaznaczenie lokalno-zdalne jest odrzucane z komunikatem.
   frazy, profilu agenta i niezaszyfrowanego klucza z `~/.ssh/config`, pytanie
   o frazę dla zaszyfrowanego klucza z configu oraz pytanie o hasło głównego
   i fallback po odrzuceniu; testuje też typ, ikonę, podpowiedź celu i dwuklik
-  dla dowiązań symbolicznych.
+  dla dowiązań symbolicznych oraz wyświetlanie zmierzonego rozmiaru katalogu
+  w kolumnie rozmiaru do odświeżenia modelu.
 * `tests/unit/test_remote_panel_integration.py` — przełączanie panelu między
-  widokiem lokalnym i zdalnym, stan błędu dla niepoprawnego adresu oraz zapis
+  widokiem lokalnym i zdalnym, stan błędu dla niepoprawnego adresu, pomiar
+  rozmiaru katalogu zdalnego i pokazanie wyniku w panelu oraz zapis
   adresu zdalnego w ulubionych i ponowne otwarcie go z okna ulubionych.
 * `tests/unit/test_remote_documents.py` — prywatna kopia tymczasowa, wspólne
   otwarcie w podglądzie i edytorze, wysyłanie zapisu, wykrywanie konfliktów,

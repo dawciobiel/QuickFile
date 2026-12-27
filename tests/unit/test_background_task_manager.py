@@ -134,3 +134,20 @@ def test_queue_resume_moves_the_task_back_to_in_progress(queue, manager):
 
     assert task.status == TaskStatus.IN_PROGRESS
     assert wrapper.resumed == [task.id]
+
+
+def test_run_task_gives_the_target_a_callable_progress_callback(manager, qtbot):
+    task = Task(TaskType.CHECKSUM, ["/tmp/source"])
+    received = []
+
+    def target(task, progress_callback, task_context=None):
+        progress_callback(50)
+        progress_callback.emit(70)
+        received.append((50, 70))
+        return "done"
+
+    with qtbot.waitSignal(manager.task_succeeded, timeout=3000) as blocker:
+        manager.run_task(task, target=target)
+
+    assert blocker.args == [task.id, "done"]
+    assert received == [(50, 70)]

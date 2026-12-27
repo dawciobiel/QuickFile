@@ -69,6 +69,24 @@ class TaskContext:
         self._mutex.unlock()
 
 
+class _ProgressCallback:
+    """Bridges the worker progress signal to both calling conventions.
+
+    Older targets (synchronization, some plugins) call
+    ``progress_callback.emit(value)`` while remote managers call
+    ``progress_callback(value)``.
+    """
+
+    def __init__(self, signal):
+        self._signal = signal
+
+    def emit(self, *args):
+        self._signal.emit(*args)
+
+    def __call__(self, *args):
+        self.emit(*args)
+
+
 class Worker(QRunnable):
     def __init__(self, fn, *args, **kwargs):
         super(Worker, self).__init__()
@@ -78,7 +96,9 @@ class Worker(QRunnable):
         self.signals = WorkerSignals()
 
         if 'progress_callback' not in self.kwargs:
-            self.kwargs['progress_callback'] = self.signals.progress
+            self.kwargs['progress_callback'] = _ProgressCallback(
+                self.signals.progress
+            )
 
     def run(self):
         try:

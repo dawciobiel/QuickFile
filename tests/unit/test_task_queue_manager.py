@@ -143,7 +143,24 @@ def test_remote_operation_is_dispatched_to_the_remote_manager(queue):
     queue.add_task(task)
 
     queue.background_task_manager.run_task.assert_called_once_with(
-        task, target=manager.execute, task=task
+        task, target=manager.execute
+    )
+    assert task.status == TaskStatus.IN_PROGRESS
+
+
+def test_remote_transfer_is_dispatched_to_the_remote_manager(queue):
+    manager = MagicMock()
+    queue.remote_transfer_manager = manager
+    task = Task(
+        TaskType.REMOTE_TRANSFER,
+        ["ftp://Work/pub/old.txt"],
+        "ftp://Work/pub/new.txt",
+    )
+
+    queue.add_task(task)
+
+    queue.background_task_manager.run_task.assert_called_once_with(
+        task, target=manager.transfer
     )
     assert task.status == TaskStatus.IN_PROGRESS
 

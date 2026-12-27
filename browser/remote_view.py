@@ -88,6 +88,7 @@ class RemoteFileSystemModel(AbstractFileSystemModel):
         self._show_permissions_column = show_permissions_column
         self._show_uid_column = show_uid_column
         self._show_gid_column = show_gid_column
+        self._directory_sizes = {}
         self.insert_selected_items = set()
 
     def set_file_permissions_display_mode(self, mode):
@@ -113,6 +114,7 @@ class RemoteFileSystemModel(AbstractFileSystemModel):
     def set_directory(self, path, entries):
         self.beginResetModel()
         self._current_path = path
+        self._directory_sizes = {}
         self._entries = {entry.path: entry for entry in entries}
         items = []
 
@@ -168,6 +170,16 @@ class RemoteFileSystemModel(AbstractFileSystemModel):
         # The view owns the asynchronous reload; a model reset without data
         # would only flicker.
         pass
+
+    def update_directory_size(self, path, size):
+        self._directory_sizes[path] = size
+        for row, item in enumerate(self._items):
+            if item[1] == path and item[2]:
+                index = self.index(row, 1)
+                self.dataChanged.emit(
+                    index, index, [Qt.ItemDataRole.DisplayRole]
+                )
+                break
 
     def rowCount(self, parent=QModelIndex()):
         if parent.isValid():
@@ -270,7 +282,14 @@ class RemoteFileSystemModel(AbstractFileSystemModel):
             if column_key == "name":
                 return name
             if column_key == "size":
-                return "" if is_dir else _format_size(size)
+                if is_dir:
+                    directory_size = self._directory_sizes.get(path)
+                    return (
+                        ""
+                        if directory_size is None
+                        else _format_size(directory_size)
+                    )
+                return _format_size(size)
             if column_key == "type":
                 if is_symlink:
                     if is_broken_symlink:
