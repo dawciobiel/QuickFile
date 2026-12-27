@@ -1191,6 +1191,7 @@
     "RemoteOperation.The remote root cannot be changed.": "The remote root cannot be changed.",
     "RemoteOperation.A remote entry named '{name}' already exists.": "A remote entry named '{name}' already exists.",
     "RemoteOperation.Remote entry not found: {path}": "Remote entry not found: {path}",
+    "RemoteOperation.Remote entry is not a directory: {path}": "Remote entry is not a directory: {path}",
     "DialogHandler.Invalid Name": "Invalid Name",
     "DialogHandler.Enter a name without '/' or '\\'.": "Enter a name without '/' or '\\'.",
     "DialogHandler.Delete Remote Items": "Delete Remote Items",

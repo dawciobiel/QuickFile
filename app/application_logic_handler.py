@@ -87,6 +87,17 @@ class ApplicationLogicHandler(QObject):
             path = task.source_paths[0]
             size = task.result
             self.ui_state_provider.folder_browser.update_directory_size(path, size)
+        elif (
+            task.type == TaskType.REMOTE_OPERATION
+            and task.options.get("action") == "directory_size"
+            and isinstance(task.result, dict)
+        ):
+            path = task.result.get("path")
+            size = task.result.get("size")
+            if path is not None and size is not None:
+                self.ui_state_provider.folder_browser.update_directory_size(
+                    path, size
+                )
 
     def _execute_external_command(self, command_template: str, file_path: str):
         try:
@@ -828,9 +839,17 @@ class ApplicationLogicHandler(QObject):
 
     @handle_error
     def calculate_directory_size(self, checked=False):
+        path = self.ui_state_provider.get_current_selected_path()
+        if path and is_remote_path(path):
+            task = Task(
+                TaskType.REMOTE_OPERATION,
+                [path],
+                options={"action": "directory_size"},
+            )
+            self.task_queue_manager.add_task(task)
+            return
         if self._remote_action_blocked():
             return
-        path = self.ui_state_provider.get_current_selected_path()
         if path and os.path.isdir(path):
             task = Task(TaskType.CALCULATE_SIZE, [path])
             self.task_queue_manager.add_task(task)

@@ -96,6 +96,25 @@ def test_model_shows_parent_entry_and_remote_columns(qapp):
     assert model.filePath(model.index(0, 0)) == "ftp://Work/"
 
 
+def test_model_shows_a_measured_directory_size_until_reloaded(qapp):
+    model = remote_view.RemoteFileSystemModel()
+    entries = [
+        RemoteEntry("a", "ftp://Work/pub/a", True),
+        RemoteEntry("b.txt", "ftp://Work/pub/b.txt", False, 2048),
+    ]
+    model.set_directory("ftp://Work/pub", entries)
+    assert model.data(model.index(1, 1), Qt.ItemDataRole.DisplayRole) == ""
+
+    model.update_directory_size("ftp://Work/pub/a", 1536)
+
+    assert model.data(model.index(1, 1), Qt.ItemDataRole.DisplayRole) == "1.5 KB"
+    assert model.data(model.index(2, 1), Qt.ItemDataRole.DisplayRole) == "2.0 KB"
+
+    model.set_directory("ftp://Work/pub", entries)
+
+    assert model.data(model.index(1, 1), Qt.ItemDataRole.DisplayRole) == ""
+
+
 def test_model_marks_symlink_targets_and_broken_links(
     qapp, qtbot, monkeypatch, view
 ):

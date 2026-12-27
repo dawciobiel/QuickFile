@@ -9,6 +9,7 @@ Specification: ``docs/architecture/plugins/ftp-filesystem.md``.
 
 from unittest.mock import MagicMock
 
+from PyQt6.QtCore import Qt
 from PyQt6.QtWidgets import QDialog
 
 from app.plugin_system.api import RemoteEntry, RemoteFileSystem
@@ -73,6 +74,77 @@ def test_remote_path_switches_the_panel_to_the_remote_view(
     browser.navigate_to_path("ftp:///pub")
     assert panel.path_edit.text() == "ftp:///pub"
     assert panel.file_view.isEnabled() is False
+
+
+class TreeFileSystem(RemoteFileSystem):
+    def _listdir(self, path):
+        if path == "/pub":
+            return [
+                RemoteEntry("docs", "/pub/docs", True),
+                RemoteEntry("root.txt", "/pub/root.txt", False, 3),
+            ]
+        if path == "/pub/docs":
+            return [
+                RemoteEntry("a.txt", "/pub/docs/a.txt", False, 1024),
+                RemoteEntry("deep", "/pub/docs/deep", True),
+            ]
+        if path == "/pub/docs/deep":
+            return [
+                RemoteEntry("b.txt", "/pub/docs/deep/b.txt", False, 2048)
+            ]
+        return []
+
+    def close(self):
+        pass
+
+
+def test_remote_directory_size_is_measured_and_shown(
+    main_window, qtbot
+):
+    window, _env = main_window
+    browser = window.folder_browser
+    panel = browser.get_left_panel_widget()
+    browser.set_active_panel(panel)
+
+    profile = browser.remote_profiles.save(
+        RemoteProfile("Work", "ftp", "example.com", 21, "user", "/")
+    )
+    browser.remote_sessions.register(
+        "ftp", profile.name, TreeFileSystem(profile.to_dict())
+    )
+
+    browser.set_active_panel(panel)
+    browser.navigate_to_path("ftp://Work/pub")
+    qtbot.waitUntil(
+        lambda: isinstance(panel.file_view, RemoteFileView)
+        and panel.file_view.model.rowCount() == 3,
+        timeout=3000,
+    )
+
+    model = panel.file_view.model
+    docs_row = next(
+        row
+        for row in range(model.rowCount())
+        if model.fileName(model.index(row, 0)) == "docs"
+    )
+    panel.file_view.view.selectRow(docs_row)
+    browser.set_active_panel(panel)
+    assert (
+        window.app_handler.ui_state_provider.get_current_selected_path()
+        == "ftp://Work/pub/docs"
+    )
+
+    window.app_handler.calculate_directory_size()
+
+    size_index = model.index(docs_row, 1)
+    qtbot.waitUntil(
+        lambda: model.data(size_index, Qt.ItemDataRole.DisplayRole)
+        == "3.0 KB",
+        timeout=3000,
+    )
+    assert (
+        model.data(size_index, Qt.ItemDataRole.DisplayRole) == "3.0 KB"
+    )
 
 
 def test_remote_path_is_stored_and_opened_from_favorites(

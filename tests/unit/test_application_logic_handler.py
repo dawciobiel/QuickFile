@@ -5,6 +5,8 @@
 import pytest
 from unittest.mock import MagicMock, patch
 from app.application_logic_handler import ApplicationLogicHandler
+from app.enums import TaskStatus, TaskType
+from app.task_queue_manager import Task
 
 @pytest.fixture
 def mock_dependencies(mocker):
@@ -77,22 +79,74 @@ def test_remote_path_can_be_added_to_favorites(mock_show_info, app_logic_handler
 
 
 @patch('app.application_logic_handler.show_info_message')
-def test_remote_path_still_blocks_local_directory_size(
-    mock_show_info, app_logic_handler
+def test_remote_directory_size_is_queued_as_a_remote_operation(
+    mock_show_info, app_logic_handler, mocker
 ):
-    """Other local-file operations still refuse remote panels."""
+    """A remote folder is measured by the provider, never by local os."""
+    local_isdir = mocker.patch(
+        "app.application_logic_handler.os.path.isdir",
+        side_effect=AssertionError("local lookup"),
+    )
     app_logic_handler.ui_state_provider.get_selected_paths.return_value = []
     app_logic_handler.ui_state_provider.get_active_panel_path.return_value = (
         "ftp://Work/pub"
     )
     app_logic_handler.ui_state_provider.get_current_selected_path.return_value = (
-        "ftp://Work/pub/file.txt"
+        "ftp://Work/pub/data"
     )
 
     app_logic_handler.calculate_directory_size()
 
-    mock_show_info.assert_called_once()
-    app_logic_handler.task_queue_manager.add_task.assert_not_called()
+    mock_show_info.assert_not_called()
+    local_isdir.assert_not_called()
+    task = app_logic_handler.task_queue_manager.add_task.call_args.args[0]
+    assert task.type == TaskType.REMOTE_OPERATION
+    assert task.source_paths == ["ftp://Work/pub/data"]
+    assert task.options == {"action": "directory_size"}
+
+
+@patch('app.application_logic_handler.show_info_message')
+def test_local_directory_size_keeps_using_the_size_plugin(
+    mock_show_info, app_logic_handler, mocker
+):
+    local_isdir = mocker.patch(
+        "app.application_logic_handler.os.path.isdir", return_value=True
+    )
+    app_logic_handler.ui_state_provider.get_selected_paths.return_value = [
+        "/tmp/data"
+    ]
+    app_logic_handler.ui_state_provider.get_active_panel_path.return_value = "/tmp"
+    app_logic_handler.ui_state_provider.get_current_selected_path.return_value = (
+        "/tmp/data"
+    )
+
+    app_logic_handler.calculate_directory_size()
+
+    local_isdir.assert_called_once_with("/tmp/data")
+    mock_show_info.assert_not_called()
+    task = app_logic_handler.task_queue_manager.add_task.call_args.args[0]
+    assert task.type == TaskType.CALCULATE_SIZE
+    assert task.source_paths == ["/tmp/data"]
+
+
+def test_completed_remote_directory_size_updates_the_panel(app_logic_handler):
+    task = Task(
+        TaskType.REMOTE_OPERATION,
+        ["ftp://Work/pub/data"],
+        options={"action": "directory_size"},
+    )
+    task.result = {
+        "action": "directory_size",
+        "path": "ftp://Work/pub/data",
+        "size": 2048,
+    }
+    task.set_status(TaskStatus.FINISHED)
+
+    app_logic_handler._on_task_completed(task)
+
+    app_logic_handler.ui_state_provider.folder_browser.update_directory_size.assert_called_once_with(
+        "ftp://Work/pub/data", 2048
+    )
 
 
 @patch('app.application_logic_handler.show_info_message')

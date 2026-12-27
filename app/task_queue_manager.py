@@ -145,7 +145,6 @@ class TaskQueueManager(QObject):
             self.background_task_manager.run_task(
                 task,
                 target=self.remote_transfer_manager.transfer,
-                task=task,
             )
             return
 
@@ -163,7 +162,6 @@ class TaskQueueManager(QObject):
             self.background_task_manager.run_task(
                 task,
                 target=self.remote_operation_manager.execute,
-                task=task,
             )
             return
 
