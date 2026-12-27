@@ -14,8 +14,8 @@ zdalnego (wysyłanie) albo między dwoma panelami zdalnymi (kopiowanie
 zdalne strumieniowe bez użycia dysku lokalnego). F6/przenoszenie korzysta
 z tej samej ścieżki i usuwa źródło dopiero po skopiowaniu wszystkich plików.
 Na zdalnym panelu działają też tworzenie katalogu, zmiana nazwy, zmiana
-uprawnień, zmiana właściciela i grupy, podgląd właściwości i trwałe usuwanie
-z potwierdzeniem. Zdalny
+uprawnień, zmiana właściciela i grupy, podgląd właściwości, obliczanie sum
+kontrolnych i trwałe usuwanie z potwierdzeniem. Zdalny
 panel nie ma kosza: usuwanie elementów zdalnych jest zawsze trwałe, a katalogi
 są usuwane razem z zawartością. Kolumny `Permissions`, `Owner` i `Group`
 pokazują metadane zwrócone przez serwer (FTP/FTPS lub SFTP); brak danych
@@ -817,6 +817,27 @@ dotychczasowego kodu.
   `RemoteFileSystemModel.update_directory_size()` (kolumna rozmiaru),
   bez wywoływania `os.path` na adresie zdalnym. Rozmiar pozostaje widoczny do
   odświeżenia lub zmiany katalogu.
+* **Suma kontrolna** — `ApplicationLogicHandler.calculate_checksum()` dla
+  zaznaczonych plików zdalnych przekazuje wybór do
+  `DialogHandler.calculate_checksum()`. Mieszanie plików lokalnych i zdalnych
+  jest odrzucane komunikatem, a `_calculate_remote_checksum()` sprawdza
+  składnię adresu, istnienie wpisu i typ pliku (katalog oraz korzeń są
+  odrzucane) bez lokalnego `os.path.isfile`. Okno `ChecksumDialog` pobiera
+  dostępne algorytmy z wtyczek sum kontrolnych (`crc32`, `md5`, `sha1`,
+  `sha256`) i kolejkuje `TaskType.REMOTE_OPERATION` z akcją
+  `calculate_checksum`; wybrane `algorithm`/`algorithms`, `show_in_dialog` i
+  `save_to_file` trafiają do opcji zadania (etap obsługuje wynik w oknie
+  dialogowym). `RemoteOperationManager._calculate_checksum()` strumieniuje
+  każdy plik przez `provider.download_stream()` do obiektu `_ChecksumSink`
+  (`hashlib`/`zlib`), nie zapisując danych na dysku lokalnym. Postęp wynika z
+  rozmiarów wpisów, a `_checkpoint(task_context)` sprawdza pauzę i anulowanie
+  przed każdym fragmentem; po anulowaniu strumienia sesja jest zamykana.
+  Wynik `{"action": "calculate_checksum", "results": {"<adres>": {"<algorytm>":
+  "<hex>"}}}` trafia w `ApplicationLogicHandler._on_task_completed()` do
+  `DialogHandler.show_checksum_results()`, który formatuje tekst i otwiera
+  `ChecksumResultDialog` (bez okna, gdy `show_in_dialog` jest wyłączone).
+  Lokalna ścieżka sumy kontrolnej również korzysta z
+  `show_checksum_results()` i uzupełnia `algorithms` z wybranego `algorithm`.
 * **Usuń** — okno potwierdzenia informuje, że operacja jest trwała, a katalogi
   są usuwane wraz z zawartością. **Zdalny panel nie ma kosza** — usunięcie
   jest zawsze nieodwracalne i nie tworzy kopii lokalnej ani zdalnej; nie ma
@@ -831,10 +852,12 @@ dotychczasowego kodu.
 Wszystkie akcje wywołują `ensure_session()`, więc brak hasła jest uzupełniany
 przed rozpoczęciem zadania. Operacje działają w wątku puli zadań, raportują
 postęp i mogą być wstrzymane lub anulowane. Po sukcesie oba panele są
-odświeżane; wyjątkiem jest pomiar rozmiaru katalogu, który aktualizuje tylko
-kolumnę rozmiaru w panelach pokazujących katalog nadrzędny, żeby nie wyczyścić
-wyniku. Korzeń zdalny (`/`) nie może być zmieniany ani usunięty, ale może być
-skanowany przez pomiar rozmiaru.
+odświeżane; wyjątkiem są operacje tylko do odczytu — pomiar rozmiaru katalogu
+aktualizuje wyłącznie kolumnę rozmiaru w panelach pokazujących katalog
+nadrzędny, żeby nie wyczyścić wyniku, a obliczanie sumy kontrolnej nie
+odświeża paneli i pokazuje wynik w `ChecksumResultDialog`. Korzeń zdalny (`/`)
+nie może być zmieniany ani usunięty, ale może być skanowany przez pomiar
+rozmiaru, a przy obliczaniu sumy kontrolnej jest odrzucany jako nieplik.
 
 ## Ulubione zdalne
 
@@ -1105,10 +1128,14 @@ komunikatem.
   (`set_permissions`, walidację trybu, brak wpisu i korzeń), zmianę
   właściciela/grupy (`set_ownership`, walidację wartości, tylko zmienione
   strony, brak wpisu i korzeń), usuwanie dowiązań symbolicznych jako
-  liści bez wchodzenia w cel oraz pomiar rozmiaru katalogu zdalnego
+  liści bez wchodzenia w cel, pomiar rozmiaru katalogu zdalnego
   (`directory_size`: suma zagnieżdżonych plików, korzeń, podkatalog, odrzucenie
   pliku i brakującego wpisu, pomijanie dowiązań bez podążania za celem,
-  postęp i anulowanie przed skanowaniem).
+  postęp i anulowanie przed skanowaniem) oraz strumieniowe sumy kontrolne
+  (`calculate_checksum`: wszystkie obsługiwane algorytmy, wiele plików,
+  postęp, brak lokalnego otwierania plików, walidacja algorytmów i typów
+  wpisów, anulowanie przed połączeniem i w trakcie strumienia z zamknięciem
+  sesji oraz rzeczywisty provider FTP).
 * `tests/unit/test_dialog_handler.py` i
   `tests/unit/test_application_logic_handler.py` — routing operacji zdalnych i
   lokalnych, w tym tworzenie nowego pliku zdalnego, tworzenie dowiązania
@@ -1116,7 +1143,8 @@ komunikatem.
   połączeń, zmiana właściciela/grupy przez `set_remote_ownership()`, pomiar
   rozmiaru katalogu zdalnego przez zadanie `REMOTE_OPERATION` z akcją
   `directory_size` (obok lokalnego `CALCULATE_SIZE`), aktualizacja panelu po
-  zakończeniu zadania, dodawanie
+  zakończeniu zadania, routing sum kontrolnych dla plików zdalnych i
+  lokalnych, formatowanie i pomijanie okna wyniku, dodawanie
   adresu zdalnego do ulubionych, otwieranie ulubionego adresu zdalnego przez
   `open_remote_path()` (obok lokalnej nawigacji), blokada pozostałych operacji
   lokalnych oraz domyślna ścieżka lokalnego dowiązania.
@@ -1132,8 +1160,10 @@ komunikatem.
   w kolumnie rozmiaru do odświeżenia modelu.
 * `tests/unit/test_remote_panel_integration.py` — przełączanie panelu między
   widokiem lokalnym i zdalnym, stan błędu dla niepoprawnego adresu, pomiar
-  rozmiaru katalogu zdalnego i pokazanie wyniku w panelu oraz zapis
-  adresu zdalnego w ulubionych i ponowne otwarcie go z okna ulubionych.
+  rozmiaru katalogu zdalnego i pokazanie wyniku w panelu, obliczanie sumy
+  kontrolnej pliku zdalnego bez odświeżania paneli, przekazanie opcji wyniku
+  lokalnej sumy kontrolnej oraz zapis adresu zdalnego w ulubionych i ponowne
+  otwarcie go z okna ulubionych.
 * `tests/unit/test_remote_documents.py` — prywatna kopia tymczasowa, wspólne
   otwarcie w podglądzie i edytorze, wysyłanie zapisu, wykrywanie konfliktów,
   sprzątanie po zamknięciu oraz asynchroniczne pobieranie z postępem,

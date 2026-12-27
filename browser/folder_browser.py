@@ -953,11 +953,12 @@ class FolderBrowser(QWidget):
 
     def handle_task_completion(self, task):
         if task.type in (TaskType.REMOTE_TRANSFER, TaskType.REMOTE_OPERATION):
-            directory_size = (
+            read_only = (
                 task.type == TaskType.REMOTE_OPERATION
-                and task.options.get("action") == "directory_size"
+                and task.options.get("action")
+                in ("directory_size", "calculate_checksum")
             )
-            if task.status == TaskStatus.FINISHED and not directory_size:
+            if task.status == TaskStatus.FINISHED and not read_only:
                 self.refresh_all_views()
             return
 

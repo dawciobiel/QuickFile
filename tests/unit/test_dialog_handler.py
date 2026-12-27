@@ -1320,3 +1320,251 @@ def test_open_favorites_cancelled_does_not_navigate(dialog_handler, mocker):
 
     browser.open_remote_path.assert_not_called()
     browser.navigate_to_path.assert_not_called()
+
+
+def _configure_checksum_plugins(dialog_handler):
+    plugin = MagicMock()
+    plugin.get_supported_algorithms.return_value = [
+        "crc32",
+        "md5",
+        "sha1",
+        "sha256",
+    ]
+    dialog_handler.task_queue_manager.plugin_manager.get_checksum_plugins.return_value = [
+        plugin
+    ]
+    return dialog_handler
+
+
+def test_calculate_checksum_for_a_remote_file_queues_a_remote_operation(
+    dialog_handler, mocker
+):
+    _configure_checksum_plugins(dialog_handler)
+    browser = _remote_browser_with_entry(
+        RemoteEntry("hello.txt", "ftp://Work/pub/hello.txt", False, 5)
+    )
+    dialog_handler.main_window.folder_browser = browser
+    dialog_class = mocker.patch("app.dialog_handler.ChecksumDialog")
+    dialog_class.return_value.exec.return_value = QDialog.DialogCode.Accepted
+    dialog_class.return_value.get_options.return_value = {
+        "algorithm": "sha256",
+        "show_in_dialog": True,
+        "save_to_file": False,
+    }
+    local_isfile = mocker.patch(
+        "app.dialog_handler.os.path.isfile",
+        side_effect=AssertionError("local lookup"),
+    )
+    dialog_handler.ui_state_provider.get_selected_paths.return_value = [
+        "ftp://Work/pub/hello.txt"
+    ]
+
+    dialog_handler.calculate_checksum()
+
+    local_isfile.assert_not_called()
+    browser.remote_sessions.listdir.assert_called_once_with(
+        "ftp", "Work", "/pub"
+    )
+    dialog_class.assert_called_once_with(
+        dialog_handler.main_window,
+        ["ftp://Work/pub/hello.txt"],
+        ["crc32", "md5", "sha1", "sha256"],
+    )
+    task = dialog_handler.task_queue_manager.add_task.call_args.args[0]
+    assert task.type == TaskType.REMOTE_OPERATION
+    assert task.source_paths == ["ftp://Work/pub/hello.txt"]
+    assert task.options == {
+        "action": "calculate_checksum",
+        "algorithm": "sha256",
+        "algorithms": ["sha256"],
+        "show_in_dialog": True,
+        "save_to_file": False,
+    }
+
+
+def test_calculate_checksum_rejects_a_remote_directory(dialog_handler, mocker):
+    browser = _remote_browser_with_entry(
+        RemoteEntry("pub", "ftp://Work/pub", True)
+    )
+    dialog_handler.main_window.folder_browser = browser
+    warning = mocker.patch("app.dialog_handler.QMessageBox.warning")
+    dialog_class = mocker.patch("app.dialog_handler.ChecksumDialog")
+    dialog_handler.ui_state_provider.get_selected_paths.return_value = [
+        "ftp://Work/pub"
+    ]
+
+    dialog_handler.calculate_checksum()
+
+    warning.assert_called_once()
+    dialog_class.assert_not_called()
+    dialog_handler.task_queue_manager.add_task.assert_not_called()
+
+
+def test_calculate_checksum_reports_a_missing_remote_entry(
+    dialog_handler, mocker
+):
+    browser = _remote_browser_with_entry()
+    dialog_handler.main_window.folder_browser = browser
+    warning = mocker.patch("app.dialog_handler.QMessageBox.warning")
+    dialog_class = mocker.patch("app.dialog_handler.ChecksumDialog")
+    dialog_handler.ui_state_provider.get_selected_paths.return_value = [
+        "ftp://Work/pub/missing.txt"
+    ]
+
+    dialog_handler.calculate_checksum()
+
+    warning.assert_called_once()
+    dialog_class.assert_not_called()
+    dialog_handler.task_queue_manager.add_task.assert_not_called()
+
+
+def test_calculate_checksum_reports_a_remote_listing_error(
+    dialog_handler, mocker
+):
+    browser = _remote_browser_with_entry()
+    browser.remote_sessions.listdir.side_effect = OSError("connection lost")
+    dialog_handler.main_window.folder_browser = browser
+    warning = mocker.patch("app.dialog_handler.QMessageBox.warning")
+    dialog_class = mocker.patch("app.dialog_handler.ChecksumDialog")
+    dialog_handler.ui_state_provider.get_selected_paths.return_value = [
+        "ftp://Work/pub/hello.txt"
+    ]
+
+    dialog_handler.calculate_checksum()
+
+    warning.assert_called_once()
+    dialog_class.assert_not_called()
+    dialog_handler.task_queue_manager.add_task.assert_not_called()
+
+
+def test_calculate_checksum_rejects_a_mixed_local_and_remote_selection(
+    dialog_handler, mocker
+):
+    information = mocker.patch("app.dialog_handler.QMessageBox.information")
+    dialog_class = mocker.patch("app.dialog_handler.ChecksumDialog")
+    dialog_handler.ui_state_provider.get_selected_paths.return_value = [
+        "/tmp/local.txt",
+        "ftp://Work/pub/hello.txt",
+    ]
+
+    dialog_handler.calculate_checksum()
+
+    information.assert_called_once()
+    dialog_class.assert_not_called()
+    dialog_handler.task_queue_manager.add_task.assert_not_called()
+
+
+def test_calculate_checksum_rejects_a_malformed_remote_path(
+    dialog_handler, mocker
+):
+    browser = _remote_browser()
+    dialog_handler.main_window.folder_browser = browser
+    warning = mocker.patch("app.dialog_handler.QMessageBox.warning")
+    dialog_class = mocker.patch("app.dialog_handler.ChecksumDialog")
+    dialog_handler.ui_state_provider.get_selected_paths.return_value = [
+        "ftp:///pub/hello.txt"
+    ]
+
+    dialog_handler.calculate_checksum()
+
+    warning.assert_called_once()
+    dialog_class.assert_not_called()
+    dialog_handler.task_queue_manager.add_task.assert_not_called()
+
+
+def test_cancelled_remote_checksum_dialog_queues_nothing(
+    dialog_handler, mocker
+):
+    _configure_checksum_plugins(dialog_handler)
+    browser = _remote_browser_with_entry(
+        RemoteEntry("hello.txt", "ftp://Work/pub/hello.txt", False, 5)
+    )
+    dialog_handler.main_window.folder_browser = browser
+    dialog_class = mocker.patch("app.dialog_handler.ChecksumDialog")
+    dialog_class.return_value.exec.return_value = QDialog.DialogCode.Rejected
+    dialog_handler.ui_state_provider.get_selected_paths.return_value = [
+        "ftp://Work/pub/hello.txt"
+    ]
+
+    dialog_handler.calculate_checksum()
+
+    dialog_handler.task_queue_manager.add_task.assert_not_called()
+
+
+def test_local_calculate_checksum_fills_algorithms_from_the_selected_one(
+    dialog_handler, mocker, tmp_path
+):
+    _configure_checksum_plugins(dialog_handler)
+    source = tmp_path / "local.txt"
+    source.write_text("local", encoding="utf-8")
+    dialog_class = mocker.patch("app.dialog_handler.ChecksumDialog")
+    dialog_class.return_value.exec.return_value = QDialog.DialogCode.Accepted
+    dialog_class.return_value.get_options.return_value = {
+        "algorithm": "sha256",
+        "show_in_dialog": True,
+        "save_to_file": False,
+    }
+    dialog_handler.ui_state_provider.get_selected_paths.return_value = [
+        str(source)
+    ]
+
+    dialog_handler.calculate_checksum()
+
+    task = dialog_handler.task_queue_manager.add_task.call_args.args[0]
+    assert task.type == TaskType.CHECKSUM
+    assert task.source_paths == [str(source)]
+    assert task.options == {
+        "algorithm": "sha256",
+        "algorithms": ["sha256"],
+        "show_in_dialog": True,
+        "save_to_file": False,
+        "plugin_id": "org.quickfile.checksum_standard",
+    }
+    dialog_handler.ui_state_provider.folder_browser.clear_selection.assert_called_once_with()
+
+
+def test_show_checksum_results_formats_remote_digests(dialog_handler, mocker):
+    dialog_class = mocker.patch("app.dialog_handler.ChecksumResultDialog")
+    result = {
+        "action": "calculate_checksum",
+        "results": {
+            "ftp://Work/pub/a.txt": {
+                "md5": "abc",
+                "sha256": "def",
+            },
+            "ftp://Work/pub/b.txt": {
+                "crc32": "12345678",
+            },
+        },
+    }
+
+    dialog = dialog_handler.show_checksum_results(
+        ["ftp://Work/pub/a.txt", "ftp://Work/pub/b.txt"], result, True
+    )
+
+    assert dialog is dialog_class.return_value
+    dialog_class.assert_called_once_with(
+        dialog_handler.main_window,
+        "Checksum Result",
+        "ftp://Work/pub/a.txt\n  md5: abc\n  sha256: def\n\n"
+        "ftp://Work/pub/b.txt\n  crc32: 12345678",
+    )
+    dialog.exec.assert_called_once()
+
+
+def test_show_checksum_results_can_skip_the_dialog(dialog_handler, mocker):
+    dialog_class = mocker.patch("app.dialog_handler.ChecksumResultDialog")
+
+    assert (
+        dialog_handler.show_checksum_results(
+            ["ftp://Work/pub/a.txt"], {"results": {}}, False
+        )
+        is None
+    )
+    assert (
+        dialog_handler.show_checksum_results(
+            ["ftp://Work/pub/a.txt"], {}, True
+        )
+        is None
+    )
+    dialog_class.assert_not_called()

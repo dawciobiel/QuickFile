@@ -202,7 +202,11 @@ class MainWindow(QMainWindow):
         if task.type == TaskType.SEARCH:
             self.switchToSearchResultsTab()
         elif task.type == TaskType.CHECKSUM:
-            self.dialog_handler.show_checksum_results(task.source_paths, task.result)
+            self.dialog_handler.show_checksum_results(
+                task.source_paths,
+                task.result,
+                task.options.get("show_in_dialog", True),
+            )
 
     def on_task_finished(self, task):
         """Notify about a finished task, honouring the per-type setting."""

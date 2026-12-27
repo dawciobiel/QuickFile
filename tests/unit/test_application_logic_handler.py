@@ -884,3 +884,55 @@ def test_change_owner_keeps_blocking_remote_panels_for_local_paths(
     plugin_manager.get_attribute_editor_plugin.assert_not_called()
     app_logic_handler.dialog_handler.set_remote_ownership.assert_not_called()
     mock_show_info.assert_called_once()
+
+
+@patch("app.application_logic_handler.show_info_message")
+def test_calculate_checksum_delegates_for_remote_paths(
+    mock_show_info, app_logic_handler
+):
+    app_logic_handler.ui_state_provider.get_selected_paths.return_value = [
+        "ftp://Work/pub/hello.txt"
+    ]
+    app_logic_handler.ui_state_provider.get_active_panel_path.return_value = (
+        "ftp://Work/pub"
+    )
+
+    app_logic_handler.calculate_checksum()
+
+    app_logic_handler.dialog_handler.calculate_checksum.assert_called_once_with()
+    mock_show_info.assert_not_called()
+
+
+def test_completed_remote_checksum_shows_the_results(app_logic_handler):
+    task = Task(
+        TaskType.REMOTE_OPERATION,
+        ["ftp://Work/pub/hello.txt"],
+        options={"action": "calculate_checksum", "show_in_dialog": False},
+    )
+    task.result = {
+        "action": "calculate_checksum",
+        "results": {
+            "ftp://Work/pub/hello.txt": {"md5": "abc"},
+        },
+    }
+    task.set_status(TaskStatus.FINISHED)
+
+    app_logic_handler._on_task_completed(task)
+
+    app_logic_handler.dialog_handler.show_checksum_results.assert_called_once_with(
+        ["ftp://Work/pub/hello.txt"], task.result, False
+    )
+
+
+def test_unfinished_remote_checksum_does_not_show_results(app_logic_handler):
+    task = Task(
+        TaskType.REMOTE_OPERATION,
+        ["ftp://Work/pub/hello.txt"],
+        options={"action": "calculate_checksum"},
+    )
+    task.result = {"action": "calculate_checksum", "results": {}}
+    task.set_status(TaskStatus.ERROR)
+
+    app_logic_handler._on_task_completed(task)
+
+    app_logic_handler.dialog_handler.show_checksum_results.assert_not_called()
