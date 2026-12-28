@@ -955,10 +955,23 @@ class FolderBrowser(QWidget):
         if task.type in (TaskType.REMOTE_TRANSFER, TaskType.REMOTE_OPERATION):
             read_only = (
                 task.type == TaskType.REMOTE_OPERATION
-                and task.options.get("action")
-                in ("directory_size", "calculate_checksum")
+                and (
+                    task.options.get("action") == "directory_size"
+                    or (
+                        task.options.get("action") == "calculate_checksum"
+                        and not task.options.get("save_to_file")
+                    )
+                )
             )
             if task.status == TaskStatus.FINISHED and not read_only:
+                self.refresh_all_views()
+            return
+
+        if task.type == TaskType.CHECKSUM:
+            if (
+                task.status == TaskStatus.FINISHED
+                and task.options.get("save_to_file")
+            ):
                 self.refresh_all_views()
             return
 

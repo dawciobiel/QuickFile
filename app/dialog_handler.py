@@ -873,9 +873,14 @@ class DialogHandler:
             if options.get("algorithm") and not options.get("algorithms"):
                 options["algorithms"] = [options["algorithm"]]
             action_logger.log_action("calculate_checksum", paths=files_only, options=options)
-            
-            task = Task(TaskType.CHECKSUM, source_paths=files_only, options=options)
-            self.task_queue_manager.add_task(task)
+
+            for file_path in files_only:
+                task = Task(
+                    TaskType.CHECKSUM,
+                    source_paths=[file_path],
+                    options=dict(options),
+                )
+                self.task_queue_manager.add_task(task)
             self._show_task_queued(TaskType.CHECKSUM)
             self.ui_state_provider.folder_browser.clear_selection()
 

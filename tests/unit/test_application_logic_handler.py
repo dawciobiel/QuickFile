@@ -936,3 +936,85 @@ def test_unfinished_remote_checksum_does_not_show_results(app_logic_handler):
     app_logic_handler._on_task_completed(task)
 
     app_logic_handler.dialog_handler.show_checksum_results.assert_not_called()
+
+
+def test_completed_local_checksum_saves_the_result_file(
+    app_logic_handler, tmp_path
+):
+    source = tmp_path / "report.txt"
+    source.write_text("data", encoding="utf-8")
+    task = Task(
+        TaskType.CHECKSUM,
+        [str(source)],
+        options={"save_to_file": True},
+    )
+    task.result = {"sha256": "abc123"}
+    task.set_status(TaskStatus.FINISHED)
+
+    app_logic_handler._on_task_completed(task)
+
+    assert (tmp_path / "report.txt.checksum").read_text(
+        encoding="utf-8"
+    ) == "abc123  report.txt\n"
+
+
+def test_completed_local_checksum_without_save_option_writes_nothing(
+    app_logic_handler, tmp_path
+):
+    source = tmp_path / "report.txt"
+    source.write_text("data", encoding="utf-8")
+    task = Task(
+        TaskType.CHECKSUM,
+        [str(source)],
+        options={"save_to_file": False},
+    )
+    task.result = {"sha256": "abc123"}
+    task.set_status(TaskStatus.FINISHED)
+
+    app_logic_handler._on_task_completed(task)
+
+    assert not (tmp_path / "report.txt.checksum").exists()
+
+
+def test_completed_local_checksum_reports_a_save_error(
+    app_logic_handler, tmp_path, mocker
+):
+    source = tmp_path / "report.txt"
+    source.write_text("data", encoding="utf-8")
+    (tmp_path / "report.txt.checksum").mkdir()
+    show_error = mocker.patch(
+        "app.application_logic_handler.show_error_message"
+    )
+    task = Task(
+        TaskType.CHECKSUM,
+        [str(source)],
+        options={"save_to_file": True},
+    )
+    task.result = {"sha256": "abc123"}
+    task.set_status(TaskStatus.FINISHED)
+
+    app_logic_handler._on_task_completed(task)
+
+    show_error.assert_called_once()
+    _notification_manager, title, message = show_error.call_args.args
+    assert title == "Could not save checksum file"
+    assert str(source) in message
+
+
+def test_completed_local_checksum_never_writes_a_remote_address(
+    app_logic_handler, mocker
+):
+    writer = mocker.patch(
+        "app.application_logic_handler.write_local_checksum"
+    )
+    task = Task(
+        TaskType.CHECKSUM,
+        ["ftp://Work/pub/hello.txt"],
+        options={"save_to_file": True},
+    )
+    task.result = {"sha256": "abc123"}
+    task.set_status(TaskStatus.FINISHED)
+
+    app_logic_handler._on_task_completed(task)
+
+    writer.assert_not_called()

@@ -1372,5 +1372,8 @@
     "RemoteOperation.No checksum algorithm selected.": "No checksum algorithm selected.",
     "RemoteOperation.No remote files selected for checksum calculation.": "No remote files selected for checksum calculation.",
     "RemoteOperation.Remote entry is not a file: {path}": "Remote entry is not a file: {path}",
-    "RemoteOperation.Unsupported checksum algorithm: {algorithm}": "Unsupported checksum algorithm: {algorithm}"
+    "RemoteOperation.Unsupported checksum algorithm: {algorithm}": "Unsupported checksum algorithm: {algorithm}",
+    "RemoteOperation.Cannot write the checksum file because the target is not a regular file: {path}": "Cannot write the checksum file because the target is not a regular file: {path}",
+    "ApplicationLogicHandler.Could not save checksum file": "Could not save checksum file",
+    "ApplicationLogicHandler.Could not save checksum file for '{path}': {error}": "Could not save checksum file for '{path}': {error}"
 }

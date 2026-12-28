@@ -826,8 +826,7 @@ dotychczasowego kodu.
   dostępne algorytmy z wtyczek sum kontrolnych (`crc32`, `md5`, `sha1`,
   `sha256`) i kolejkuje `TaskType.REMOTE_OPERATION` z akcją
   `calculate_checksum`; wybrane `algorithm`/`algorithms`, `show_in_dialog` i
-  `save_to_file` trafiają do opcji zadania (etap obsługuje wynik w oknie
-  dialogowym). `RemoteOperationManager._calculate_checksum()` strumieniuje
+  `save_to_file` trafiają do opcji zadania. `RemoteOperationManager._calculate_checksum()` strumieniuje
   każdy plik przez `provider.download_stream()` do obiektu `_ChecksumSink`
   (`hashlib`/`zlib`), nie zapisując danych na dysku lokalnym. Postęp wynika z
   rozmiarów wpisów, a `_checkpoint(task_context)` sprawdza pauzę i anulowanie
@@ -836,8 +835,22 @@ dotychczasowego kodu.
   "<hex>"}}}` trafia w `ApplicationLogicHandler._on_task_completed()` do
   `DialogHandler.show_checksum_results()`, który formatuje tekst i otwiera
   `ChecksumResultDialog` (bez okna, gdy `show_in_dialog` jest wyłączone).
-  Lokalna ścieżka sumy kontrolnej również korzysta z
-  `show_checksum_results()` i uzupełnia `algorithms` z wybranego `algorithm`.
+  Z opcją `save_to_file` wynik jest dodatkowo zapisywany obok pliku jako
+  `<nazwa>.checksum` przez `provider.upload_stream()` (istniejąca metoda
+  wtyczki 1.16.0) — bez lokalnego `os.path` na adresie zdalnym. Pojedynczy
+  algorytm ma format `<hex>  <nazwa>\n`, a wiele algorytmów zapisuje
+  posortowane wiersze `<algorytm>: <hex>  <nazwa>\n`
+  (`app/checksum_files.py`). Istniejący plik `.checksum` jest nadpisywany;
+  katalog lub dowiązanie pod celem oraz błąd `upload_stream()` kończą zadanie
+  błędem `RemoteOperationError`. `FolderBrowser.handle_task_completion()`
+  odświeża panele po zapisie, a bez `save_to_file` obliczanie sumy pozostaje
+  operacją tylko do odczytu. Lokalna ścieżka sumy kontrolnej kolejkuje jedno
+  zadanie `TaskType.CHECKSUM` na plik, korzysta z
+  `show_checksum_results()` i uzupełnia `algorithms` z wybranego `algorithm`;
+  przy `save_to_file` `ApplicationLogicHandler._on_task_completed()` zapisuje
+  plik `write_local_checksum()` (z `extended_path` dla długich ścieżek
+  Windows), nadpisuje istniejący `.checksum`, a błąd zapisu zgłasza
+  przetłumaczonym komunikatem bez lokalnego I/O na adresach zdalnych.
 * **Usuń** — okno potwierdzenia informuje, że operacja jest trwała, a katalogi
   są usuwane wraz z zawartością. **Zdalny panel nie ma kosza** — usunięcie
   jest zawsze nieodwracalne i nie tworzy kopii lokalnej ani zdalnej; nie ma
@@ -854,8 +867,10 @@ przed rozpoczęciem zadania. Operacje działają w wątku puli zadań, raportuj�
 postęp i mogą być wstrzymane lub anulowane. Po sukcesie oba panele są
 odświeżane; wyjątkiem są operacje tylko do odczytu — pomiar rozmiaru katalogu
 aktualizuje wyłącznie kolumnę rozmiaru w panelach pokazujących katalog
-nadrzędny, żeby nie wyczyścić wyniku, a obliczanie sumy kontrolnej nie
-odświeża paneli i pokazuje wynik w `ChecksumResultDialog`. Korzeń zdalny (`/`)
+nadrzędny, żeby nie wyczyścić wyniku, a obliczanie sumy kontrolnej bez
+`save_to_file` nie odświeża paneli i pokazuje wynik w
+`ChecksumResultDialog`; z zapisem `.checksum` panele są odświeżane, żeby
+nowy plik był widoczny. Korzeń zdalny (`/`)
 nie może być zmieniany ani usunięty, ale może być skanowany przez pomiar
 rozmiaru, a przy obliczaniu sumy kontrolnej jest odrzucany jako nieplik.
 

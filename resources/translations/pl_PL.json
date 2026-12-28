@@ -1372,5 +1372,8 @@
     "RemoteOperation.No checksum algorithm selected.": "Nie wybrano algorytmu sumy kontrolnej.",
     "RemoteOperation.No remote files selected for checksum calculation.": "Nie wybrano plików zdalnych do obliczenia sumy kontrolnej.",
     "RemoteOperation.Remote entry is not a file: {path}": "Zdalny element nie jest plikiem: {path}",
-    "RemoteOperation.Unsupported checksum algorithm: {algorithm}": "Nieobsługiwany algorytm sumy kontrolnej: {algorithm}"
+    "RemoteOperation.Unsupported checksum algorithm: {algorithm}": "Nieobsługiwany algorytm sumy kontrolnej: {algorithm}",
+    "RemoteOperation.Cannot write the checksum file because the target is not a regular file: {path}": "Nie można zapisać pliku sumy kontrolnej, ponieważ cel nie jest zwykłym plikiem: {path}",
+    "ApplicationLogicHandler.Could not save checksum file": "Nie udało się zapisać pliku sumy kontrolnej",
+    "ApplicationLogicHandler.Could not save checksum file for '{path}': {error}": "Nie udało się zapisać pliku sumy kontrolnej dla '{path}': {error}"
 }
