@@ -178,3 +178,59 @@ def test_remote_operation_fails_clearly_without_a_panel(queue):
     assert task.status == TaskStatus.ERROR
     assert "not available" in task.details
     assert task.id not in queue.active_tasks
+
+
+def test_remote_search_is_dispatched_to_the_remote_manager(queue):
+    manager = MagicMock()
+    queue.remote_operation_manager = manager
+    task = Task(
+        TaskType.SEARCH,
+        ["ftp://Work/pub"],
+        options={"file_name": "*.txt"},
+    )
+
+    queue.add_task(task)
+
+    queue.background_task_manager.run_task.assert_called_once_with(
+        task, target=manager.execute
+    )
+    assert task.options["action"] == "search"
+    assert task.status == TaskStatus.IN_PROGRESS
+
+
+def test_remote_search_fails_clearly_without_a_panel(queue):
+    task = Task(
+        TaskType.SEARCH,
+        ["ftp://Work/pub"],
+        options={"file_name": "*.txt"},
+    )
+
+    queue.add_task(task)
+
+    assert task.status == TaskStatus.ERROR
+    assert "not available" in task.details
+    assert task.id not in queue.active_tasks
+
+
+def test_task_data_events_are_relayed_by_the_queue(queue, qapp):
+    events = []
+    queue.task_data_event.connect(
+        lambda task_id, name, payload: events.append(
+            (task_id, name, payload)
+        )
+    )
+    task = Task(
+        TaskType.SEARCH,
+        ["ftp://Work/pub"],
+        options={"action": "search"},
+    )
+    manager = MagicMock()
+    queue.remote_operation_manager = manager
+
+    queue.add_task(task)
+    task.emit_data_event("item_found", {"path": "ftp://Work/pub/a.txt"})
+    qapp.processEvents()
+
+    assert events == [
+        (task.id, "item_found", {"path": "ftp://Work/pub/a.txt"})
+    ]

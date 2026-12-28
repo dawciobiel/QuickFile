@@ -1018,3 +1018,18 @@ def test_completed_local_checksum_never_writes_a_remote_address(
     app_logic_handler._on_task_completed(task)
 
     writer.assert_not_called()
+
+
+@patch('app.application_logic_handler.show_info_message')
+def test_remote_file_search_is_not_blocked(mock_show_info, app_logic_handler):
+    app_logic_handler.ui_state_provider.get_selected_paths.return_value = [
+        "ftp://Work/pub/file.txt"
+    ]
+    app_logic_handler.ui_state_provider.get_active_panel_path.return_value = (
+        "ftp://Work/pub"
+    )
+
+    app_logic_handler.start_file_search()
+
+    app_logic_handler.dialog_handler.start_search.assert_called_once_with()
+    mock_show_info.assert_not_called()

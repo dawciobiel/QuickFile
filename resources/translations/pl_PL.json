@@ -1375,5 +1375,6 @@
     "RemoteOperation.Unsupported checksum algorithm: {algorithm}": "Nieobsługiwany algorytm sumy kontrolnej: {algorithm}",
     "RemoteOperation.Cannot write the checksum file because the target is not a regular file: {path}": "Nie można zapisać pliku sumy kontrolnej, ponieważ cel nie jest zwykłym plikiem: {path}",
     "ApplicationLogicHandler.Could not save checksum file": "Nie udało się zapisać pliku sumy kontrolnej",
-    "ApplicationLogicHandler.Could not save checksum file for '{path}': {error}": "Nie udało się zapisać pliku sumy kontrolnej dla '{path}': {error}"
+    "ApplicationLogicHandler.Could not save checksum file for '{path}': {error}": "Nie udało się zapisać pliku sumy kontrolnej dla '{path}': {error}",
+    "RemoteOperation.No remote directory selected for search.": "Nie wybrano katalogu zdalnego do wyszukiwania."
 }

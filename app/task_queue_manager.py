@@ -9,6 +9,7 @@ from PyQt6.QtCore import QObject, pyqtSignal, Qt
 
 from app.enums import TaskStatus, TaskType
 from app.plugin_ids import plugin_id_for_action
+from app.remote.paths import is_remote_path
 
 
 class Task(QObject):
@@ -19,6 +20,7 @@ class Task(QObject):
     speed_changed = pyqtSignal(float)
     directory_changed = pyqtSignal(str)  # Restored signal
     finished = pyqtSignal()
+    data_event_received = pyqtSignal(str, str, dict)
 
     def __init__(self, task_type: TaskType, source_paths, destination_path=None, options=None):
         super().__init__()
@@ -76,6 +78,9 @@ class Task(QObject):
             self._details = details
             self.details_changed.emit(details)
 
+    def emit_data_event(self, name, payload=None):
+        self.data_event_received.emit(self.id, name, payload or {})
+
     @property
     def speed(self):
         return self._speed
@@ -89,6 +94,7 @@ class TaskQueueManager(QObject):
     task_added = pyqtSignal(Task)
     task_completed = pyqtSignal(Task)
     task_finished = pyqtSignal(Task)
+    task_data_event = pyqtSignal(str, str, dict)
     queue_cleared = pyqtSignal()
 
     def __init__(self, file_manager, directory_synchronizer, plugin_manager, background_task_manager):
@@ -114,6 +120,31 @@ class TaskQueueManager(QObject):
         self.active_tasks[task.id] = task
         self.process_task(task)
 
+    def _on_task_data_event(self, task_id, event_name, payload):
+        """Relays provider events from a worker to the main thread."""
+        self.task_data_event.emit(task_id, event_name, payload)
+
+    def _run_remote_operation(self, task):
+        if hasattr(task, "data_event_received"):
+            task.data_event_received.connect(
+                self._on_task_data_event, Qt.ConnectionType.QueuedConnection
+            )
+        self.background_task_manager.run_task(
+            task, target=self.remote_operation_manager.execute
+        )
+
+    def _fail_remote_operation_unavailable(self, task):
+        from app.translation_manager import translation_manager
+
+        task.set_status(TaskStatus.ERROR)
+        task.set_details(
+            translation_manager.translate(
+                "TaskQueueManager",
+                "Remote operations are not available in this window.",
+            )
+        )
+        self._on_task_finished_cleanup(task.id)
+
     def process_task(self, task: Task):
         task.set_status(TaskStatus.IN_PROGRESS)
 
@@ -129,6 +160,18 @@ class TaskQueueManager(QObject):
                 dir2=task.destination_path,
                 options=task.options
             )
+            return
+
+        if (
+            task.type == TaskType.SEARCH
+            and task.source_paths
+            and is_remote_path(task.source_paths[0])
+        ):
+            task.options.setdefault("action", "search")
+            if self.remote_operation_manager is None:
+                self._fail_remote_operation_unavailable(task)
+                return
+            self._run_remote_operation(task)
             return
 
         if task.type == TaskType.REMOTE_TRANSFER:
@@ -150,19 +193,9 @@ class TaskQueueManager(QObject):
 
         if task.type == TaskType.REMOTE_OPERATION:
             if self.remote_operation_manager is None:
-                task.set_status(TaskStatus.ERROR)
-                task.set_details(
-                    translation_manager.translate(
-                        "TaskQueueManager",
-                        "Remote operations are not available in this window.",
-                    )
-                )
-                self._on_task_finished_cleanup(task.id)
+                self._fail_remote_operation_unavailable(task)
                 return
-            self.background_task_manager.run_task(
-                task,
-                target=self.remote_operation_manager.execute,
-            )
+            self._run_remote_operation(task)
             return
 
         plugin_id = task.options.get("plugin_id")

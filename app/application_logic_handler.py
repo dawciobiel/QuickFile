@@ -664,8 +664,6 @@ class ApplicationLogicHandler(QObject):
 
     @handle_error
     def start_file_search(self, checked=False):
-        if self._remote_action_blocked():
-            return
         self.dialog_handler.start_search()
 
     @handle_error

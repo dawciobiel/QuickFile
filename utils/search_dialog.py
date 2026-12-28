@@ -6,6 +6,7 @@ from PyQt6 import uic
 from PyQt6.QtWidgets import QDialog, QFileDialog
 from app.translation_manager import translation_manager
 from app.plugin_ids import SEARCH_PLUGIN_ID
+from app.remote.paths import is_remote_path
 from app.ui_translation import translate_widgets
 from utils.resource_path import get_resource_path
 
@@ -16,6 +17,8 @@ class SearchDialog(QDialog):
         translate_widgets(self)
         
         self.startPathEdit.setText(start_path)
+        if is_remote_path(start_path):
+            self.browsePathButton.setEnabled(False)
         
         self._connect_signals()
         self._translate_ui()
@@ -68,6 +71,7 @@ class SearchDialog(QDialog):
         return {
             "file_name": self.fileNameEdit.text(),
             "file_name_case_sensitive": self.fileNameCaseSensitiveCheckbox.isChecked(),
+            "case_sensitive": self.fileNameCaseSensitiveCheckbox.isChecked(),
             "extension": self.extensionEdit.text(),
             "extension_case_sensitive": self.extensionCaseSensitiveCheckbox.isChecked(),
             "start_path": self.startPathEdit.text(),
