@@ -737,8 +737,8 @@ po jego sukcesie:
 ## Operacje zdalne
 
 Tworzenie pliku, katalogu, dowiązania symbolicznego, zmiana nazwy, zmiana
-uprawnień, pomiar rozmiaru katalogu i usuwanie są dostępne z tych samych menu
-i skrótów co dla plików lokalnych.
+uprawnień, pomiar rozmiaru katalogu, wyszukiwanie plików i usuwanie są dostępne
+z tych samych menu i skrótów co dla plików lokalnych.
 `DialogHandler` rozpoznaje ścieżkę zdalną i zamiast `FileManager` kolejkuje
 zadanie `TaskType.REMOTE_OPERATION`; lokalna ścieżka nadal trafia do
 dotychczasowego kodu.
@@ -851,6 +851,30 @@ dotychczasowego kodu.
   plik `write_local_checksum()` (z `extended_path` dla długich ścieżek
   Windows), nadpisuje istniejący `.checksum`, a błąd zapisu zgłasza
   przetłumaczonym komunikatem bez lokalnego I/O na adresach zdalnych.
+* **Wyszukiwanie plików** — `ApplicationLogicHandler.start_file_search()` nie
+  jest już blokowane przez panel zdalny. `DialogHandler.start_search()` czyta
+  opcje `SearchDialog` (w tym `file_name`, `file_name_case_sensitive`/`case_sensitive`,
+  `extension`, `extension_case_sensitive` i `exclude_paths`), waliduje początek
+  ścieżki i po `ensure_session()` kolejkuje `TaskType.SEARCH` z akcją `search`
+  i bez `plugin_id` lokalnej wtyczki. Dla `ftp://`/`ftps://`/`sftp://`
+  `SearchDialog` wyłącza lokalny przycisk wyboru katalogu. `TaskQueueManager`
+  kieruje zadania `SEARCH` z adresem zdalnym do `RemoteOperationManager`
+  (bez wtyczki `org.quickfile.search_standard`), a zdarzenia `item_found` z
+  `Task.emit_data_event()` są przekazywane przez `task_data_event` z wątku
+  roboczego do wątku Qt i trafiają do `SearchResultsPanel` tylko dla aktywnego
+  zadania wyszukiwania. `RemoteOperationManager._search()` sprawdza istnienie
+  katalogu startowego (korzeń `/` może być skanowany), iteracyjnie listuje
+  drzewo przez `provider.listdir()` bez lokalnego I/O i pomija katalogi będące
+  dowiązaniami symbolicznymi oraz już odwiedzone ścieżki. Filtr nazwy używa
+  `fnmatchcase` (z `casefold`, gdy wielkość liter jest ignorowana), opcjonalny
+  filtr rozszerzeń rozdziela wpisy przecinkami, średnikami lub spacjami i
+  uwzględnia `extension_case_sensitive`, a `exclude_paths` przyjmuje adresy
+  zdalne tego samego połączenia, ścieżki absolutne i względne. Domyślnie
+  uwzględniane są pliki ukryte (`include_hidden=True`). Przed każdym katalogiem
+  i wpisem wywoływany jest `_checkpoint(task_context)`, a postęp zadania
+  kończy się wartością 100. Wynik akcji to
+  `{"action": "search", "path": "<adres>", "count": <liczba>}`, a wyszukiwanie
+  nie odświeża paneli.
 * **Usuń** — okno potwierdzenia informuje, że operacja jest trwała, a katalogi
   są usuwane wraz z zawartością. **Zdalny panel nie ma kosza** — usunięcie
   jest zawsze nieodwracalne i nie tworzy kopii lokalnej ani zdalnej; nie ma
@@ -867,12 +891,14 @@ przed rozpoczęciem zadania. Operacje działają w wątku puli zadań, raportuj�
 postęp i mogą być wstrzymane lub anulowane. Po sukcesie oba panele są
 odświeżane; wyjątkiem są operacje tylko do odczytu — pomiar rozmiaru katalogu
 aktualizuje wyłącznie kolumnę rozmiaru w panelach pokazujących katalog
-nadrzędny, żeby nie wyczyścić wyniku, a obliczanie sumy kontrolnej bez
+nadrzędny, żeby nie wyczyścić wyniku, wyszukiwanie strumieniuje wyniki do
+`SearchResultsPanel` bez odświeżania paneli, a obliczanie sumy kontrolnej bez
 `save_to_file` nie odświeża paneli i pokazuje wynik w
 `ChecksumResultDialog`; z zapisem `.checksum` panele są odświeżane, żeby
 nowy plik był widoczny. Korzeń zdalny (`/`)
 nie może być zmieniany ani usunięty, ale może być skanowany przez pomiar
-rozmiaru, a przy obliczaniu sumy kontrolnej jest odrzucany jako nieplik.
+rozmiaru i wyszukiwanie, a przy obliczaniu sumy kontrolnej jest odrzucany jako
+nieplik.
 
 ## Ulubione zdalne
 
@@ -928,8 +954,8 @@ panelu oraz — dla operacji dwupanelowych — panel nieaktywny. Gdy którakolwi
 ścieżka jest zdalna, operacja jest przerywana z komunikatem
 „Ta operacja nie jest jeszcze obsługiwana dla plików zdalnych.”
 
-Dotyczy to m.in. terminala, wyszukiwania, archiwizacji, sum kontrolnych,
-synchronizacji oraz lokalnego edytora atrybutów. Dzięki
+Dotyczy to m.in. terminala, archiwizacji, synchronizacji oraz lokalnego
+edytora atrybutów. Dzięki
 temu `ftp://...` nigdy nie trafia do `os`, `shutil`, `pwd`/`grp` ani lokalnych
 wtyczek.
 
@@ -940,11 +966,11 @@ kierunki — lokalny↔zdalny oraz zdalny↔zdalny — a pozostałe operacje nad
 trafiają do kodu lokalnego.
 
 Tworzenie pliku, katalogu, dowiązania symbolicznego, zmiana nazwy, zmiana
-uprawnień, zmiana właściciela/grupy, pomiar rozmiaru katalogu, właściwości,
-ulubione i usuwanie również mają osobne gałęzie zdalne (`RemoteOperationManager`,
-`DialogHandler`, `FolderBrowser.open_remote_path()`). Ich lokalne odpowiedniki
-pozostają bez zmian, a mieszane zaznaczenie lokalno-zdalne jest odrzucane z
-komunikatem.
+uprawnień, zmiana właściciela/grupy, pomiar rozmiaru katalogu, wyszukiwanie,
+właściwości, ulubione i usuwanie również mają osobne gałęzie zdalne
+(`RemoteOperationManager`, `DialogHandler`, `FolderBrowser.open_remote_path()`).
+Ich lokalne odpowiedniki pozostają bez zmian, a mieszane zaznaczenie
+lokalno-zdalne jest odrzucane z komunikatem.
 `ActionLogger` nie przepuszcza adresów zdalnych przez lokalne sprawdzanie
 ścieżek (`os.path`/`pathlib`).
 
@@ -1006,6 +1032,13 @@ komunikatem.
   prawa odczytu każdego skanowanego katalogu; błąd listowania przerywa zadanie.
   Wynik jest trzymany w modelu panelu tylko do następnego odświeżenia lub
   zmiany katalogu i nie jest zapisywany w ustawieniach.
+* Wyszukiwanie zdalne nie korzysta z lokalnej wtyczki `search_standard`, nie
+  otwiera plików i nie sprawdza ich zawartości ani metadanych uprawnień z
+  formularza `SearchDialog` (obsługiwane są nazwa, rozszerzenie i wykluczone
+  ścieżki). Dowiązania symboliczne katalogów nie są przeszukiwane; pliki będące
+  dowiązaniami mogą trafić do wyników, jeśli pasują do filtra. Błąd listowania
+  któregokolwiek katalogu przerywa zadanie, a już znalezione wyniki pozostają w
+  panelu.
 
 ## Testy
 
@@ -1150,7 +1183,11 @@ komunikatem.
   (`calculate_checksum`: wszystkie obsługiwane algorytmy, wiele plików,
   postęp, brak lokalnego otwierania plików, walidacja algorytmów i typów
   wpisów, anulowanie przed połączeniem i w trakcie strumienia z zamknięciem
-  sesji oraz rzeczywisty provider FTP).
+  sesji oraz rzeczywisty provider FTP), a także wyszukiwanie zdalne
+  (`search`: dopasowanie nazw z wielkością liter, rozszerzenia, pliki ukryte,
+  wykluczenia, korzeń, pomijanie dowiązań katalogowych i ochrona przed pętlami,
+  walidacja startu i wykluczeń, anulowanie, brak lokalnego otwierania plików,
+  strumieniowe zdarzenia `item_found` oraz rzeczywisty provider FTP).
 * `tests/unit/test_dialog_handler.py` i
   `tests/unit/test_application_logic_handler.py` — routing operacji zdalnych i
   lokalnych, w tym tworzenie nowego pliku zdalnego, tworzenie dowiązania
@@ -1161,8 +1198,10 @@ komunikatem.
   zakończeniu zadania, routing sum kontrolnych dla plików zdalnych i
   lokalnych, formatowanie i pomijanie okna wyniku, dodawanie
   adresu zdalnego do ulubionych, otwieranie ulubionego adresu zdalnego przez
-  `open_remote_path()` (obok lokalnej nawigacji), blokada pozostałych operacji
-  lokalnych oraz domyślna ścieżka lokalnego dowiązania.
+  `open_remote_path()` (obok lokalnej nawigacji), routing wyszukiwania
+  zdalnego bez wtyczki i lokalnego z wtyczką, zdarzenia `item_found` dla
+  aktywnego zadania, blokada pozostałych operacji lokalnych oraz domyślna
+  ścieżka lokalnego dowiązania.
 * `tests/unit/test_favorites_manager.py` — zapis, odczyt i deduplikacja
   ulubionego adresu zdalnego bez lokalnych sprawdzeń ścieżki.
 * `tests/unit/test_remote_view.py` — model, tło, brak pytania o hasło przy
@@ -1178,7 +1217,8 @@ komunikatem.
   rozmiaru katalogu zdalnego i pokazanie wyniku w panelu, obliczanie sumy
   kontrolnej pliku zdalnego bez odświeżania paneli, przekazanie opcji wyniku
   lokalnej sumy kontrolnej oraz zapis adresu zdalnego w ulubionych i ponowne
-  otwarcie go z okna ulubionych.
+  otwarcie go z okna ulubionych, strumieniowanie wyników wyszukiwania
+  zdalnego do panelu wyników bez odświeżania paneli.
 * `tests/unit/test_remote_documents.py` — prywatna kopia tymczasowa, wspólne
   otwarcie w podglądzie i edytorze, wysyłanie zapisu, wykrywanie konfliktów,
   sprzątanie po zamknięciu oraz asynchroniczne pobieranie z postępem,

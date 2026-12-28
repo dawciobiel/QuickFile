@@ -107,9 +107,13 @@ class _Task:
         self.destination_path = destination_path
         self.options = options
         self.details = []
+        self.events = []
 
     def set_details(self, value):
         self.details.append(value)
+
+    def emit_data_event(self, name, payload=None):
+        self.events.append((name, payload or {}))
 
 
 class _CancelledContext:
@@ -1418,3 +1422,283 @@ def test_calculate_checksum_saves_the_remote_checksum_on_ftp(
         )
         == f"{expected}  hello.txt\n"
     )
+
+
+class _SearchProvider:
+    def __init__(self, entries):
+        self.entries = entries
+        self.listings = []
+        self.closed = 0
+
+    def listdir(self, path):
+        self.listings.append(path)
+        if path not in self.entries:
+            raise RemoteFileSystemError(f"Could not list '{path}'")
+        return list(self.entries[path])
+
+    def close(self):
+        self.closed += 1
+
+
+def _search_tree():
+    return {
+        "/": [
+            RemoteEntry("pub", "/pub", True),
+        ],
+        "/pub": [
+            RemoteEntry("alpha.txt", "/pub/alpha.txt", False, 5),
+            RemoteEntry("Beta.TXT", "/pub/Beta.TXT", False, 6),
+            RemoteEntry(".hidden.txt", "/pub/.hidden.txt", False, 1),
+            RemoteEntry("docs", "/pub/docs", True),
+            RemoteEntry(
+                "linkdir", "/pub/linkdir", True, is_symlink=True
+            ),
+            RemoteEntry(
+                "link.txt", "/pub/link.txt", False, is_symlink=True
+            ),
+        ],
+        "/pub/docs": [
+            RemoteEntry("notes.md", "/pub/docs/notes.md", False, 7),
+            RemoteEntry("nested.txt", "/pub/docs/nested.txt", False, 8),
+            RemoteEntry("secret", "/pub/docs/secret", True),
+        ],
+        "/pub/docs/secret": [
+            RemoteEntry(
+                "hidden_from_search.txt",
+                "/pub/docs/secret/hidden_from_search.txt",
+                False,
+                9,
+            ),
+        ],
+    }
+
+
+def _search_urls(task):
+    return [
+        payload["path"]
+        for name, payload in task.events
+        if name == "item_found"
+    ]
+
+
+def test_search_matches_files_without_local_io_and_skips_symlink_dirs(
+    mocker,
+):
+    open_local = mocker.patch(
+        "builtins.open", side_effect=AssertionError("local file opened")
+    )
+    provider = _SearchProvider(_search_tree())
+    manager = RemoteOperationManager(_SessionManager(provider))
+    task = _Task(
+        ["ftp://Test/pub"],
+        None,
+        {"action": "search", "file_name": "*.txt"},
+    )
+    progress = []
+
+    result = manager.execute(task, progress_callback=progress.append)
+
+    open_local.assert_not_called()
+    assert result == {
+        "action": "search",
+        "path": "ftp://Test/pub",
+        "count": 6,
+    }
+    assert _search_urls(task) == [
+        "ftp://Test/pub/alpha.txt",
+        "ftp://Test/pub/Beta.TXT",
+        "ftp://Test/pub/.hidden.txt",
+        "ftp://Test/pub/link.txt",
+        "ftp://Test/pub/docs/nested.txt",
+        "ftp://Test/pub/docs/secret/hidden_from_search.txt",
+    ]
+    assert provider.listings == [
+        "/",
+        "/pub",
+        "/pub/docs",
+        "/pub/docs/secret",
+    ]
+    assert "/pub/linkdir" not in provider.listings
+    assert progress == [100]
+
+
+def test_search_honours_case_extension_hidden_and_exclusions():
+    provider = _SearchProvider(_search_tree())
+    manager = RemoteOperationManager(_SessionManager(provider))
+    task = _Task(
+        ["ftp://Test/pub"],
+        None,
+        {
+            "action": "search",
+            "file_name": "*.txt",
+            "include_hidden": False,
+            "exclude_paths": [
+                "ftp://Test/pub/docs/secret",
+                "alpha.txt",
+                "ftp://Other/pub/docs",
+            ],
+        },
+    )
+
+    result = manager.execute(task)
+
+    assert _search_urls(task) == [
+        "ftp://Test/pub/Beta.TXT",
+        "ftp://Test/pub/link.txt",
+        "ftp://Test/pub/docs/nested.txt",
+    ]
+    assert result["count"] == 3
+    assert provider.listings == ["/", "/pub", "/pub/docs"]
+
+
+def test_search_filters_names_and_extensions_with_case_sensitivity():
+    provider = _SearchProvider(_search_tree())
+    manager = RemoteOperationManager(_SessionManager(provider))
+    case_sensitive_name = _Task(
+        ["ftp://Test/pub"],
+        None,
+        {
+            "action": "search",
+            "file_name": "*.TXT",
+            "file_name_case_sensitive": True,
+        },
+    )
+
+    manager.execute(case_sensitive_name)
+
+    assert _search_urls(case_sensitive_name) == [
+        "ftp://Test/pub/Beta.TXT",
+    ]
+
+    case_sensitive_extension = _Task(
+        ["ftp://Test/pub"],
+        None,
+        {
+            "action": "search",
+            "file_name": "*",
+            "extension": "md, *.TXT",
+            "extension_case_sensitive": True,
+        },
+    )
+
+    result = manager.execute(case_sensitive_extension)
+
+    assert _search_urls(case_sensitive_extension) == [
+        "ftp://Test/pub/Beta.TXT",
+        "ftp://Test/pub/docs/notes.md",
+    ]
+    assert result["count"] == 2
+
+
+def test_search_can_start_at_the_remote_root():
+    provider = _SearchProvider(
+        {
+            "/": [
+                RemoteEntry("root.txt", "/root.txt", False, 1),
+                RemoteEntry("sub", "/sub", True),
+            ],
+            "/sub": [
+                RemoteEntry("child.log", "/sub/child.log", False, 2),
+            ],
+        }
+    )
+    manager = RemoteOperationManager(_SessionManager(provider))
+    task = _Task(
+        ["ftp://Test/"],
+        None,
+        {"action": "search", "file_name": "*"},
+    )
+
+    result = manager.execute(task)
+
+    assert _search_urls(task) == [
+        "ftp://Test/root.txt",
+        "ftp://Test/sub/child.log",
+    ]
+    assert result["count"] == 2
+
+
+def test_search_rejects_invalid_starts_and_exclusions():
+    provider = _SearchProvider(_search_tree())
+    manager = RemoteOperationManager(_SessionManager(provider))
+
+    cases = [
+        (
+            [],
+            {"action": "search", "file_name": "*"},
+            "No remote directory selected",
+        ),
+        (
+            ["ftp://Test/pub", "ftp://Test/docs"],
+            {"action": "search", "file_name": "*"},
+            "No remote directory selected",
+        ),
+        (
+            ["ftp://Test/pub/missing"],
+            {"action": "search", "file_name": "*"},
+            "not found",
+        ),
+        (
+            ["ftp://Test/pub/alpha.txt"],
+            {"action": "search", "file_name": "*"},
+            "not a directory",
+        ),
+        (
+            ["/tmp/local"],
+            {"action": "search", "file_name": "*"},
+            "Invalid remote location",
+        ),
+        (
+            ["ftp://Test/pub"],
+            {
+                "action": "search",
+                "file_name": "*",
+                "exclude_paths": ["ftp:///secret"],
+            },
+            "Invalid remote location",
+        ),
+    ]
+    for source_paths, options, message in cases:
+        with pytest.raises(RemoteOperationError, match=message):
+            manager.execute(_Task(source_paths, None, options))
+
+    assert provider.listings == ["/pub", "/pub", "/"]
+
+
+def test_search_stops_before_listing_when_cancelled():
+    provider = _SearchProvider(_search_tree())
+    manager = RemoteOperationManager(_SessionManager(provider))
+    task = _Task(
+        ["ftp://Test/pub"],
+        None,
+        {"action": "search", "file_name": "*.txt"},
+    )
+
+    with pytest.raises(RemoteOperationCancelled):
+        manager.execute(task, task_context=_CancelledContext())
+
+    assert provider.listings == []
+    assert task.events == []
+
+
+def test_search_streams_from_the_real_ftp_provider(
+    provider_module, ftp_server
+):
+    provider = _provider(provider_module, ftp_server)
+    manager, _sessions = _manager(provider)
+    task = _Task(
+        ["ftp://Test/"],
+        None,
+        {"action": "search", "file_name": "*.txt"},
+    )
+    try:
+        result = manager.execute(task)
+    finally:
+        provider.close()
+
+    assert set(_search_urls(task)) == {
+        "ftp://Test/hello.txt",
+        "ftp://Test/subdir/nested.txt",
+        "ftp://Test/subdir/deep/inner.txt",
+    }
+    assert result["count"] == 3

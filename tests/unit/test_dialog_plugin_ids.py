@@ -102,3 +102,24 @@ def test_search_dialog_returns_search_plugin_id(qapp):
 
     assert dialog.get_options()["plugin_id"] == SEARCH_PLUGIN_ID
     dialog.deleteLater()
+
+
+def test_search_dialog_marks_case_sensitivity_for_the_task(qapp):
+    dialog = SearchDialog(None, "/src")
+    dialog.fileNameCaseSensitiveCheckbox.setChecked(True)
+
+    options = dialog.get_options()
+
+    assert options["file_name_case_sensitive"] is True
+    assert options["case_sensitive"] is True
+    dialog.deleteLater()
+
+
+def test_search_dialog_disables_local_browsing_for_a_remote_start(qapp):
+    dialog = SearchDialog(None, "ftp://Work/pub")
+    assert dialog.browsePathButton.isEnabled() is False
+    dialog.deleteLater()
+
+    local_dialog = SearchDialog(None, "/src")
+    assert local_dialog.browsePathButton.isEnabled() is True
+    local_dialog.deleteLater()

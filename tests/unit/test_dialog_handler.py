@@ -1608,3 +1608,159 @@ def test_show_checksum_results_can_skip_the_dialog(dialog_handler, mocker):
         is None
     )
     dialog_class.assert_not_called()
+
+
+def _search_options(start_path, **overrides):
+    options = {
+        "file_name": "*.txt",
+        "file_name_case_sensitive": False,
+        "case_sensitive": False,
+        "extension": "",
+        "extension_case_sensitive": False,
+        "start_path": start_path,
+        "exclude_paths": [],
+        "permissions_enabled": False,
+        "perm_owner": "",
+        "perm_group": "",
+        "perm_others": "",
+        "suid": False,
+        "sgid": False,
+        "sticky": False,
+        "plugin_id": "org.quickfile.search_standard",
+    }
+    options.update(overrides)
+    return options
+
+
+def test_remote_search_queues_a_search_task_without_a_plugin(
+    dialog_handler, mocker
+):
+    browser = _remote_browser()
+    browser.active_panel_widget.file_view.ensure_session.return_value = True
+    dialog_handler.main_window.folder_browser = browser
+    dialog_handler.ui_state_provider.get_active_panel_path.return_value = (
+        "ftp://Work/pub"
+    )
+    log = mocker.patch("app.dialog_handler.action_logger.log_action")
+    dialog_class = mocker.patch("app.dialog_handler.SearchDialog")
+    dialog_class.return_value.exec.return_value = QDialog.DialogCode.Accepted
+    dialog_class.return_value.get_options.return_value = _search_options(
+        "ftp://Work/pub", extension="txt, log"
+    )
+
+    dialog_handler.start_search()
+
+    dialog_class.assert_called_once_with(
+        dialog_handler.main_window, "ftp://Work/pub"
+    )
+    log.assert_called_once()
+    browser.active_panel_widget.file_view.ensure_session.assert_called_once_with()
+    dialog_handler.main_window.search_results_panel.clear_results.assert_called_once_with()
+    dialog_handler.main_window.switchToSearchResultsTab.assert_called_once_with()
+    connect = dialog_handler.task_queue_manager.task_data_event.connect
+    connect.assert_called_once()
+    assert connect.call_args.args[0].__self__ is dialog_handler
+    task = dialog_handler.task_queue_manager.add_task.call_args.args[0]
+    assert task.type == TaskType.SEARCH
+    assert task.source_paths == ["ftp://Work/pub"]
+    assert task.options["action"] == "search"
+    assert task.options["start_path"] == "ftp://Work/pub"
+    assert task.options["extension"] == "txt, log"
+    assert "plugin_id" not in task.options
+    dialog_handler.task_queue_manager.plugin_manager.get_plugin_by_id.assert_not_called()
+    dialog_handler._show_task_queued(TaskType.SEARCH)
+
+
+def test_remote_search_stops_when_the_session_is_cancelled(
+    dialog_handler, mocker
+):
+    browser = _remote_browser()
+    browser.active_panel_widget.file_view.ensure_session.return_value = False
+    dialog_handler.main_window.folder_browser = browser
+    dialog_handler.ui_state_provider.get_active_panel_path.return_value = (
+        "ftp://Work/pub"
+    )
+    mocker.patch("app.dialog_handler.action_logger.log_action")
+    dialog_class = mocker.patch("app.dialog_handler.SearchDialog")
+    dialog_class.return_value.exec.return_value = QDialog.DialogCode.Accepted
+    dialog_class.return_value.get_options.return_value = _search_options(
+        "ftp://Work/pub"
+    )
+
+    dialog_handler.start_search()
+
+    dialog_handler.task_queue_manager.add_task.assert_not_called()
+    dialog_handler.main_window.search_results_panel.clear_results.assert_not_called()
+
+
+def test_remote_search_rejects_a_malformed_remote_path(
+    dialog_handler, mocker
+):
+    dialog_handler.ui_state_provider.get_active_panel_path.return_value = (
+        "ftp://Work/pub"
+    )
+    mocker.patch("app.dialog_handler.action_logger.log_action")
+    warning = mocker.patch("app.dialog_handler.QMessageBox.warning")
+    dialog_class = mocker.patch("app.dialog_handler.SearchDialog")
+    dialog_class.return_value.exec.return_value = QDialog.DialogCode.Accepted
+    dialog_class.return_value.get_options.return_value = _search_options(
+        "ftp:///pub"
+    )
+
+    dialog_handler.start_search()
+
+    warning.assert_called_once()
+    dialog_handler.task_queue_manager.add_task.assert_not_called()
+
+
+def test_remote_search_events_add_only_the_active_search_results(
+    dialog_handler,
+):
+    dialog_handler._active_search_task_id = "task-1"
+
+    dialog_handler._on_remote_search_event(
+        "other-task", "item_found", {"path": "ftp://Work/pub/ignored.txt"}
+    )
+    dialog_handler._on_remote_search_event(
+        "task-1", "log", {"message": "ignored"}
+    )
+    dialog_handler._on_remote_search_event(
+        "task-1", "item_found", {"path": "ftp://Work/pub/found.txt"}
+    )
+    dialog_handler._on_remote_search_event(
+        "task-1", "item_found", {}
+    )
+
+    dialog_handler.main_window.search_results_panel.add_search_result.assert_called_once_with(
+        "ftp://Work/pub/found.txt"
+    )
+
+
+def test_local_search_still_uses_the_search_plugin(dialog_handler, mocker):
+    browser = _remote_browser()
+    browser.active_panel_widget.file_view.ensure_session.return_value = True
+    dialog_handler.main_window.folder_browser = browser
+    dialog_handler.ui_state_provider.get_active_panel_path.return_value = "/tmp"
+    log = mocker.patch("app.dialog_handler.action_logger.log_action")
+    dialog_class = mocker.patch("app.dialog_handler.SearchDialog")
+    dialog_class.return_value.exec.return_value = QDialog.DialogCode.Accepted
+    dialog_class.return_value.get_options.return_value = _search_options(
+        "/tmp"
+    )
+
+    dialog_handler.start_search()
+
+    log.assert_called_once()
+    plugin = dialog_handler.task_queue_manager.plugin_manager.get_plugin_by_id.return_value
+    dialog_handler.task_queue_manager.plugin_manager.get_plugin_by_id.assert_called_once_with(
+        "org.quickfile.search_standard"
+    )
+    plugin.data_event_received.connect.assert_called_once_with(
+        dialog_handler._on_search_item_found
+    )
+    task = dialog_handler.task_queue_manager.add_task.call_args.args[0]
+    assert task.type == TaskType.SEARCH
+    assert task.source_paths == ["/tmp"]
+    assert task.options["plugin_id"] == "org.quickfile.search_standard"
+    assert "action" not in task.options
+    browser.active_panel_widget.file_view.ensure_session.assert_not_called()

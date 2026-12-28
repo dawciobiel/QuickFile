@@ -423,3 +423,78 @@ def test_main_window_local_checksum_completion_passes_show_option(
     shown.assert_called_once_with(
         ["/tmp/local.txt"], {"md5": "abc"}, False
     )
+
+class SearchTreeFileSystem(RemoteFileSystem):
+    def _listdir(self, path):
+        if path == "/":
+            return [RemoteEntry("pub", "/pub", True)]
+        if path == "/pub":
+            return [RemoteEntry("docs", "/pub/docs", True)]
+        if path == "/pub/docs":
+            return [
+                RemoteEntry("a.txt", "/pub/docs/a.txt", False, 1024),
+                RemoteEntry("deep", "/pub/docs/deep", True),
+                RemoteEntry(
+                    "link.txt", "/pub/docs/link.txt", False, is_symlink=True
+                ),
+            ]
+        if path == "/pub/docs/deep":
+            return [RemoteEntry("b.log", "/pub/docs/deep/b.log", False, 10)]
+        return []
+
+    def close(self):
+        pass
+
+
+def test_remote_search_streams_results_without_refreshing_views(
+    main_window, qtbot, mocker
+):
+    window, _env = main_window
+    browser = window.folder_browser
+    panel = browser.get_left_panel_widget()
+    browser.set_active_panel(panel)
+
+    profile = browser.remote_profiles.save(
+        RemoteProfile("Work", "ftp", "example.com", 21, "user", "/")
+    )
+    browser.remote_sessions.register(
+        "ftp", profile.name, SearchTreeFileSystem(profile.to_dict())
+    )
+    browser.set_active_panel(panel)
+    browser.navigate_to_path("ftp://Work/pub")
+    qtbot.waitUntil(
+        lambda: isinstance(panel.file_view, RemoteFileView)
+        and panel.file_view.model.rowCount() > 1,
+        timeout=3000,
+    )
+
+    refresh = mocker.patch.object(browser, "refresh_all_views")
+    dialog_class = mocker.patch("app.dialog_handler.SearchDialog")
+    dialog_class.return_value.exec.return_value = QDialog.DialogCode.Accepted
+    dialog_class.return_value.get_options.return_value = {
+        "file_name": "*.txt",
+        "file_name_case_sensitive": False,
+        "case_sensitive": False,
+        "extension": "",
+        "extension_case_sensitive": False,
+        "start_path": "ftp://Work/pub",
+        "exclude_paths": [],
+        "plugin_id": "org.quickfile.search_standard",
+    }
+
+    window.app_handler.start_file_search()
+
+    model = window.search_results_panel.model
+    qtbot.waitUntil(lambda: model.rowCount() == 2, timeout=3000)
+    paths = {model.data(model.index(row, 0)) for row in range(model.rowCount())}
+    assert paths == {
+        "ftp://Work/pub/docs/a.txt",
+        "ftp://Work/pub/docs/link.txt",
+    }
+    qtbot.waitUntil(
+        lambda: window.task_queue_manager.active_tasks == {},
+        timeout=3000,
+    )
+    assert window.mainTabWidget.currentWidget() is window.search_tab
+    refresh.assert_not_called()
+

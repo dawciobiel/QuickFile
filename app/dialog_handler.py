@@ -75,6 +75,7 @@ class DialogHandler:
         self.task_queue_manager = task_queue_manager
         self.theme_manager = theme_manager
         self._remote_document_manager = None
+        self._active_search_task_id = None
 
     def _show_task_queued(self, task_type):
         self.main_window.statusBar().showMessage(task_queued_message(task_type))
@@ -927,38 +928,112 @@ class DialogHandler:
             )
 
         dialog = SearchDialog(self.main_window, current_path)
-        if dialog.exec() == QDialog.DialogCode.Accepted:
-            options = dialog.get_options()
-            options['plugin_id'] = SEARCH_PLUGIN_ID
-            logging.debug(f"DialogHandler: Options from SearchDialog: {options}")
-            query = options.get("file_name")
-            start_path = options.get("start_path", current_path)
+        if dialog.exec() != QDialog.DialogCode.Accepted:
+            return
+        options = dialog.get_options()
+        logging.debug(f"DialogHandler: Options from SearchDialog: {options}")
+        query = options.get("file_name")
+        start_path = options.get("start_path") or current_path
+        options["start_path"] = start_path
 
-            if query:
-                action_logger.log_action("search", path=start_path, query=query, options=options)
-                
-                # Clear previous results and switch to search tab
-                self.main_window.search_results_panel.clear_results()
-                self.main_window.switchToSearchResultsTab()
+        if not query:
+            return
 
-                # Connect to the plugin's data event signal
-                search_plugin = self.task_queue_manager.plugin_manager.get_plugin_by_id(SEARCH_PLUGIN_ID)
-                if search_plugin:
-                    # Disconnect previous handlers to avoid duplicates
-                    try:
-                        search_plugin.data_event_received.disconnect()
-                    except TypeError: # Signal has no slots to disconnect
-                        pass
-                    
-                    search_plugin.data_event_received.connect(self._on_search_item_found)
+        action_logger.log_action("search", path=start_path, query=query, options=options)
 
-                task = Task(TaskType.SEARCH, source_paths=[start_path], options=options)
-                self.task_queue_manager.add_task(task)
-                self._show_task_queued(TaskType.SEARCH)
+        if is_remote_path(start_path):
+            try:
+                parsed = parse_remote_path(start_path)
+            except RemotePathError as error:
+                QMessageBox.warning(
+                    self.main_window,
+                    translation_manager.translate(
+                        "DialogHandler", "Remote Connection"
+                    ),
+                    str(error),
+                )
+                return
+            if parsed is None:
+                QMessageBox.warning(
+                    self.main_window,
+                    translation_manager.translate(
+                        "DialogHandler", "Remote Connection"
+                    ),
+                    translation_manager.translate(
+                        "DialogHandler", "Not a remote path: {path}"
+                    ).format(path=start_path),
+                )
+                return
+            self._start_remote_search(str(parsed), options)
+            return
+
+        options['plugin_id'] = SEARCH_PLUGIN_ID
+        self._active_search_task_id = None
+
+        # Clear previous results and switch to search tab
+        self.main_window.search_results_panel.clear_results()
+        self.main_window.switchToSearchResultsTab()
+
+        # Connect to the plugin's data event signal
+        search_plugin = self.task_queue_manager.plugin_manager.get_plugin_by_id(SEARCH_PLUGIN_ID)
+        if search_plugin:
+            # Disconnect previous handlers to avoid duplicates
+            try:
+                search_plugin.data_event_received.disconnect()
+            except TypeError: # Signal has no slots to disconnect
+                pass
+            search_plugin.data_event_received.connect(self._on_search_item_found)
+
+        task = Task(TaskType.SEARCH, source_paths=[start_path], options=options)
+        self.task_queue_manager.add_task(task)
+        self._show_task_queued(TaskType.SEARCH)
+
+    def _start_remote_search(self, start_url, options):
+        browser = getattr(self.main_window, "folder_browser", None)
+        if browser is None:
+            return False
+        panel = getattr(browser, "active_panel_widget", None)
+        view = getattr(panel, "file_view", None)
+        ensure_session = getattr(view, "ensure_session", None)
+        if callable(ensure_session) and not ensure_session():
+            return False
+
+        self.main_window.search_results_panel.clear_results()
+        self.main_window.switchToSearchResultsTab()
+
+        task_options = dict(options)
+        task_options.pop("plugin_id", None)
+        task_options["action"] = "search"
+        task_options["start_path"] = start_url
+        task = Task(
+            TaskType.SEARCH,
+            source_paths=[start_url],
+            options=task_options,
+        )
+        self._active_search_task_id = task.id
+        signal = getattr(self.task_queue_manager, "task_data_event", None)
+        if signal is not None:
+            try:
+                signal.disconnect(self._on_remote_search_event)
+            except (TypeError, RuntimeError):
+                pass
+            signal.connect(self._on_remote_search_event)
+        self.task_queue_manager.add_task(task)
+        self._show_task_queued(TaskType.SEARCH)
+        return True
 
     def _on_search_item_found(self, task_id, event_name, payload):
         if event_name == "item_found":
             self.main_window.search_results_panel.add_search_result(payload['path'])
+
+    def _on_remote_search_event(self, task_id, event_name, payload):
+        if task_id != self._active_search_task_id:
+            return
+        if event_name != "item_found" or not isinstance(payload, dict):
+            return
+        path = payload.get("path")
+        if isinstance(path, str) and path:
+            self.main_window.search_results_panel.add_search_result(path)
 
     def synchronize_directories(self, checked=False):
         left_path = self.ui_state_provider.folder_browser.get_left_panel_widget().file_view.get_current_path()
