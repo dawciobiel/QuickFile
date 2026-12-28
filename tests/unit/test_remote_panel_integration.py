@@ -25,6 +25,10 @@ from browser.remote_view import RemoteFileView
 
 
 class FakeFileSystem(RemoteFileSystem):
+    def __init__(self, profile, password=""):
+        super().__init__(profile, password)
+        self.uploaded = []
+
     def _listdir(self, path):
         base = path.rstrip("/") or "/"
         return [
@@ -48,6 +52,13 @@ class FakeFileSystem(RemoteFileSystem):
         writable.write(data)
         if progress is not None:
             progress(len(data))
+        return len(data)
+
+    def upload_stream(
+        self, readable, remote_path, progress=None, checkpoint=None, offset=0
+    ):
+        data = readable.read()
+        self.uploaded.append((remote_path, data))
         return len(data)
 
     def close(self):
@@ -280,6 +291,61 @@ def test_remote_checksum_is_computed_and_shown(main_window, qtbot, mocker):
     assert show_in_dialog is True
 
 
+def test_remote_checksum_can_save_the_result_to_a_checksum_file(
+    main_window, qtbot, mocker
+):
+    window, _env = main_window
+    browser = window.folder_browser
+    panel = browser.get_left_panel_widget()
+    browser.set_active_panel(panel)
+
+    profile = browser.remote_profiles.save(
+        RemoteProfile("Work", "ftp", "example.com", 21, "user", "/")
+    )
+    provider = FakeFileSystem(profile.to_dict())
+    browser.remote_sessions.register("ftp", profile.name, provider)
+
+    browser.set_active_panel(panel)
+    browser.navigate_to_path("ftp://Work/pub")
+    qtbot.waitUntil(
+        lambda: isinstance(panel.file_view, RemoteFileView)
+        and panel.file_view.model.rowCount() > 1,
+        timeout=3000,
+    )
+
+    model = panel.file_view.model
+    row = next(
+        row
+        for row in range(model.rowCount())
+        if model.fileName(model.index(row, 0)) == "remote.txt"
+    )
+    panel.file_view.view.selectRow(row)
+    browser.set_active_panel(panel)
+
+    dialog_class = mocker.patch("app.dialog_handler.ChecksumDialog")
+    dialog_class.return_value.exec.return_value = QDialog.DialogCode.Accepted
+    dialog_class.return_value.get_options.return_value = {
+        "algorithm": "sha256",
+        "show_in_dialog": False,
+        "save_to_file": True,
+    }
+    shown = mocker.patch.object(
+        window.dialog_handler, "show_checksum_results"
+    )
+
+    window.app_handler.calculate_checksum()
+
+    qtbot.waitUntil(lambda: shown.called, timeout=3000)
+    assert provider.uploaded == [
+        (
+            "/pub/remote.txt.checksum",
+            (
+                f"{hashlib.sha256(b'data').hexdigest()}  remote.txt\n"
+            ).encode("utf-8"),
+        )
+    ]
+
+
 def test_completed_remote_checksum_does_not_refresh_the_views(
     main_window, mocker
 ):
@@ -297,6 +363,44 @@ def test_completed_remote_checksum_does_not_refresh_the_views(
     window.folder_browser.handle_task_completion(task)
 
     refresh.assert_not_called()
+
+
+def test_completed_remote_checksum_with_save_refreshes_the_views(
+    main_window, mocker
+):
+    window, _env = main_window
+    refresh = mocker.patch.object(
+        window.folder_browser, "refresh_all_views"
+    )
+    task = Task(
+        TaskType.REMOTE_OPERATION,
+        ["ftp://Work/pub/remote.txt"],
+        options={"action": "calculate_checksum", "save_to_file": True},
+    )
+    task.set_status(TaskStatus.FINISHED)
+
+    window.folder_browser.handle_task_completion(task)
+
+    refresh.assert_called_once_with()
+
+
+def test_completed_local_checksum_with_save_refreshes_the_views(
+    main_window, mocker
+):
+    window, _env = main_window
+    refresh = mocker.patch.object(
+        window.folder_browser, "refresh_all_views"
+    )
+    task = Task(
+        TaskType.CHECKSUM,
+        ["/tmp/local.txt"],
+        options={"save_to_file": True},
+    )
+    task.set_status(TaskStatus.FINISHED)
+
+    window.folder_browser.handle_task_completion(task)
+
+    refresh.assert_called_once_with()
 
 
 def test_main_window_local_checksum_completion_passes_show_option(

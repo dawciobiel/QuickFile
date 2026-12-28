@@ -15,16 +15,18 @@ Specification: ``docs/architecture/plugins/ftp-filesystem.md``.
 from __future__ import annotations
 
 import hashlib
+import io
 import posixpath
 import threading
 import zlib
 
+from app.checksum_files import format_checksum_content
 from app.plugin_system.api import (
     RemoteAuthenticationError,
     RemoteFileSystemError,
     RemoteOperationCancelled,
 )
-from app.remote.paths import parse_remote_path
+from app.remote.paths import build_remote_path, parse_remote_path
 from app.translation_manager import translation_manager
 
 _CHECKSUM_ALGORITHMS = ("crc32", "md5", "sha1", "sha256")
@@ -419,6 +421,7 @@ class RemoteOperationManager:
                 )
             )
         algorithms = self._checksum_algorithms(task.options)
+        save_to_file = bool(task.options.get("save_to_file", False))
 
         plan = []
         total_size = 0
@@ -464,6 +467,7 @@ class RemoteOperationManager:
             ):
                 self._checkpoint(task_context)
                 task.set_details(f"{index}/{len(plan)} {name}")
+                parent, _ = posixpath.split(parsed.path)
                 sink = _ChecksumSink(algorithms)
 
                 def on_chunk(count):
@@ -483,7 +487,17 @@ class RemoteOperationManager:
                     checkpoint=lambda: self._checkpoint(task_context),
                 )
                 self._checkpoint(task_context)
-                results[str(parsed)] = sink.hexdigests()
+                digests = sink.hexdigests()
+                results[str(parsed)] = digests
+                if save_to_file:
+                    self._write_remote_checksum(
+                        provider,
+                        parsed,
+                        parent,
+                        name,
+                        digests,
+                        task_context,
+                    )
         except RemoteOperationCancelled:
             # An interrupted stream can leave the control connection busy or
             # the data channel open; drop the session so the next use opens
@@ -497,6 +511,32 @@ class RemoteOperationManager:
             "action": "calculate_checksum",
             "results": results,
         }
+
+    def _write_remote_checksum(
+        self, provider, parsed, parent, name, digests, task_context
+    ):
+        self._checkpoint(task_context)
+        checksum_name = f"{name}.checksum"
+        checksum_path = posixpath.join(parent or "/", checksum_name)
+        checksum_url = build_remote_path(
+            parsed.scheme, parsed.profile, checksum_path
+        )
+        existing = self._entry(provider, parent or "/", checksum_name)
+        if existing is not None and (
+            existing.is_dir or existing.is_symlink
+        ):
+            raise RemoteOperationError(
+                translation_manager.translate(
+                    "RemoteOperation",
+                    "Cannot write the checksum file because the target is not a regular file: {path}",
+                ).format(path=checksum_url)
+            )
+        content = format_checksum_content(digests, name).encode("utf-8")
+        provider.upload_stream(
+            io.BytesIO(content),
+            checksum_path,
+            checkpoint=lambda: self._checkpoint(task_context),
+        )
 
     def _delete(self, task, progress_callback, task_context):
         plan = []

@@ -1523,6 +1523,46 @@ def test_local_calculate_checksum_fills_algorithms_from_the_selected_one(
     dialog_handler.ui_state_provider.folder_browser.clear_selection.assert_called_once_with()
 
 
+def test_local_calculate_checksum_queues_one_task_per_file(
+    dialog_handler, mocker, tmp_path
+):
+    _configure_checksum_plugins(dialog_handler)
+    first = tmp_path / "first.txt"
+    second = tmp_path / "second.txt"
+    first.write_text("one", encoding="utf-8")
+    second.write_text("two", encoding="utf-8")
+    dialog_class = mocker.patch("app.dialog_handler.ChecksumDialog")
+    dialog_class.return_value.exec.return_value = QDialog.DialogCode.Accepted
+    dialog_class.return_value.get_options.return_value = {
+        "algorithm": "sha256",
+        "show_in_dialog": True,
+        "save_to_file": True,
+    }
+    dialog_handler.ui_state_provider.get_selected_paths.return_value = [
+        str(first),
+        str(second),
+    ]
+
+    dialog_handler.calculate_checksum()
+
+    tasks = [
+        call.args[0]
+        for call in dialog_handler.task_queue_manager.add_task.call_args_list
+    ]
+    assert [task.source_paths for task in tasks] == [
+        [str(first)],
+        [str(second)],
+    ]
+    assert all(task.type == TaskType.CHECKSUM for task in tasks)
+    assert all(task.options["save_to_file"] is True for task in tasks)
+    assert all(
+        task.options["plugin_id"] == "org.quickfile.checksum_standard"
+        for task in tasks
+    )
+    assert tasks[0].options is not tasks[1].options
+    dialog_handler.ui_state_provider.folder_browser.clear_selection.assert_called_once_with()
+
+
 def test_show_checksum_results_formats_remote_digests(dialog_handler, mocker):
     dialog_class = mocker.patch("app.dialog_handler.ChecksumResultDialog")
     result = {

@@ -20,6 +20,7 @@ from app.admin_relaunch import (
     remove_ack,
     uses_startup_ack,
 )
+from app.checksum_files import write_local_checksum
 from app.task_queue_manager import Task, TaskType, TaskStatus
 from app.translation_manager import translation_manager
 from app.remote.paths import is_remote_path, parse_remote_path
@@ -107,6 +108,34 @@ class ApplicationLogicHandler(QObject):
                 task.source_paths,
                 task.result,
                 task.options.get("show_in_dialog", True),
+            )
+        elif task.type == TaskType.CHECKSUM:
+            self._save_local_checksum(task)
+
+    def _save_local_checksum(self, task):
+        if not task.options.get("save_to_file"):
+            return
+        if not task.source_paths or not isinstance(task.result, dict):
+            return
+        if not task.result:
+            return
+        path = task.source_paths[0]
+        if is_remote_path(path):
+            return
+        try:
+            write_local_checksum(path, task.result)
+        except OSError as error:
+            logging.exception("Could not save checksum file for %s", path)
+            show_error_message(
+                self.main_window.notification_manager,
+                translation_manager.translate(
+                    "ApplicationLogicHandler",
+                    "Could not save checksum file",
+                ),
+                translation_manager.translate(
+                    "ApplicationLogicHandler",
+                    "Could not save checksum file for '{path}': {error}",
+                ).format(path=path, error=error),
             )
 
     def _execute_external_command(self, command_template: str, file_path: str):
