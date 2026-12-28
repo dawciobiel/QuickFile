@@ -1764,3 +1764,188 @@ def test_local_search_still_uses_the_search_plugin(dialog_handler, mocker):
     assert task.options["plugin_id"] == "org.quickfile.search_standard"
     assert "action" not in task.options
     browser.active_panel_widget.file_view.ensure_session.assert_not_called()
+
+
+def _remote_compare_entries():
+    return [
+        RemoteEntry("a.txt", "/pub/a.txt", False, 4),
+        RemoteEntry("b.txt", "/pub/b.txt", False, 4),
+        RemoteEntry("docs", "/pub/docs", True),
+    ]
+
+
+def test_compare_remote_files_queues_a_compare_operation(dialog_handler, mocker):
+    browser = dialog_handler.main_window.folder_browser
+    active_view = browser.active_panel_widget.file_view
+    inactive_view = browser.get_inactive_panel_widget.return_value.file_view
+    active_view.get_current_path.return_value = "ftp://Work/pub"
+    inactive_view.get_current_path.return_value = "/tmp"
+    active_view.ensure_session.return_value = True
+    browser.remote_sessions.listdir.return_value = _remote_compare_entries()
+
+    queued = dialog_handler.compare_paths(
+        "ftp://Work/pub/a.txt", "ftp://Work/pub/b.txt"
+    )
+
+    assert queued is True
+    active_view.ensure_session.assert_called()
+    inactive_view.ensure_session.assert_not_called()
+    task = dialog_handler.task_queue_manager.add_task.call_args.args[0]
+    assert task.type == TaskType.REMOTE_OPERATION
+    assert task.source_paths == [
+        "ftp://Work/pub/a.txt",
+        "ftp://Work/pub/b.txt",
+    ]
+    assert task.options == {"action": "compare"}
+
+
+def test_compare_local_and_remote_ensures_the_remote_panel_session(
+    dialog_handler, mocker, tmp_path
+):
+    local_file = tmp_path / "local.txt"
+    local_file.write_text("data", encoding="utf-8")
+    browser = dialog_handler.main_window.folder_browser
+    active_view = browser.active_panel_widget.file_view
+    inactive_view = browser.get_inactive_panel_widget.return_value.file_view
+    active_view.get_current_path.return_value = str(tmp_path)
+    inactive_view.get_current_path.return_value = "ftp://Work/pub"
+    active_view.ensure_session.return_value = True
+    inactive_view.ensure_session.return_value = True
+    browser.remote_sessions.listdir.return_value = _remote_compare_entries()
+
+    queued = dialog_handler.compare_paths(
+        str(local_file), "ftp://Work/pub/a.txt"
+    )
+
+    assert queued is True
+    inactive_view.ensure_session.assert_called_once_with()
+    task = dialog_handler.task_queue_manager.add_task.call_args.args[0]
+    assert task.source_paths == [
+        str(local_file),
+        "ftp://Work/pub/a.txt",
+    ]
+    assert task.options == {"action": "compare"}
+
+
+def test_compare_stops_when_a_remote_session_is_cancelled(dialog_handler, mocker):
+    browser = dialog_handler.main_window.folder_browser
+    active_view = browser.active_panel_widget.file_view
+    active_view.get_current_path.return_value = "ftp://Work/pub"
+    active_view.ensure_session.return_value = False
+
+    assert (
+        dialog_handler.compare_paths(
+            "ftp://Work/pub/a.txt", "ftp://Work/pub/b.txt"
+        )
+        is False
+    )
+    browser.remote_sessions.listdir.assert_not_called()
+    dialog_handler.task_queue_manager.add_task.assert_not_called()
+
+
+def test_compare_rejects_a_remote_file_with_a_directory(dialog_handler, mocker):
+    browser = dialog_handler.main_window.folder_browser
+    active_view = browser.active_panel_widget.file_view
+    active_view.get_current_path.return_value = "ftp://Work/pub"
+    active_view.ensure_session.return_value = True
+    browser.remote_sessions.listdir.return_value = _remote_compare_entries()
+    warning = mocker.patch("app.dialog_handler.QMessageBox.warning")
+
+    assert (
+        dialog_handler.compare_paths(
+            "ftp://Work/pub/a.txt", "ftp://Work/pub/docs"
+        )
+        is False
+    )
+
+    warning.assert_called_once()
+    assert warning.call_args.args[2] == "Cannot compare a file with a directory."
+    dialog_handler.task_queue_manager.add_task.assert_not_called()
+
+
+def test_compare_reports_a_missing_remote_entry(dialog_handler, mocker):
+    browser = dialog_handler.main_window.folder_browser
+    active_view = browser.active_panel_widget.file_view
+    active_view.get_current_path.return_value = "ftp://Work/pub"
+    active_view.ensure_session.return_value = True
+    browser.remote_sessions.listdir.return_value = _remote_compare_entries()
+    warning = mocker.patch("app.dialog_handler.QMessageBox.warning")
+
+    assert (
+        dialog_handler.compare_paths(
+            "ftp://Work/pub/missing.txt", "ftp://Work/pub/a.txt"
+        )
+        is False
+    )
+
+    warning.assert_called_once()
+    assert warning.call_args.args[2] == (
+        "Remote entry not found: ftp://Work/pub/missing.txt"
+    )
+    dialog_handler.task_queue_manager.add_task.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    ("identical", "word"),
+    [(True, "identical"), (False, "different")],
+)
+def test_show_comparison_result_for_files_uses_basenames(
+    dialog_handler, mocker, identical, word
+):
+    information = mocker.patch("app.dialog_handler.QMessageBox.information")
+    result = {
+        "action": "compare",
+        "kind": "file",
+        "left": "ftp://Work/pub/a.txt",
+        "right": "ftp://Other/other/b.txt",
+        "identical": identical,
+    }
+
+    assert (
+        dialog_handler.show_comparison_result(
+            ["ftp://Work/pub/a.txt", "ftp://Other/other/b.txt"], result
+        )
+        is None
+    )
+
+    information.assert_called_once_with(
+        dialog_handler.main_window,
+        "File Comparison Result",
+        f"Files 'a.txt' and 'b.txt' are {word}.",
+    )
+
+
+def test_show_comparison_result_for_directories_opens_the_report(
+    dialog_handler, mocker
+):
+    dialog_class = mocker.patch("app.dialog_handler.CompareDialog")
+    report = {
+        "left_only": [],
+        "right_only": [],
+        "diff_files": [],
+        "same_files": ["a.txt"],
+        "common_dirs": [],
+        "common_files": ["a.txt"],
+        "common_funny": [],
+        "subdirs": {},
+    }
+    result = {
+        "action": "compare",
+        "kind": "directory",
+        "left": "ftp://Work/pub",
+        "right": "ftp://Other/pub",
+        "report": report,
+    }
+
+    dialog = dialog_handler.show_comparison_result(
+        ["ftp://Work/pub", "ftp://Other/pub"], result
+    )
+
+    assert dialog is dialog_class.return_value
+    dialog_class.assert_called_once_with(
+        dialog_handler.main_window,
+        report,
+        "ftp://Work/pub",
+        "ftp://Other/pub",
+    )
+    dialog.exec.assert_called_once_with()

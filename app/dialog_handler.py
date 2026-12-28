@@ -276,7 +276,7 @@ class DialogHandler:
             return False
         return True
 
-    def _get_remote_entry(self, remote_url):
+    def _get_remote_entry(self, remote_url, ensure_session=True):
         parsed = parse_remote_path(remote_url)
         if parsed is None:
             return None
@@ -284,7 +284,7 @@ class DialogHandler:
         sessions = getattr(browser, "remote_sessions", None)
         if sessions is None:
             return None
-        if not self._ensure_remote_session(browser):
+        if ensure_session and not self._ensure_remote_session(browser):
             return None
         parent = posixpath.dirname(parsed.path) or "/"
         name = posixpath.basename(parsed.path)
@@ -598,15 +598,264 @@ class DialogHandler:
             action_logger.log_action("save_shortcuts", shortcuts=new_shortcuts)
             self.main_window.shortcuts_manager.apply_shortcuts_settings(new_shortcuts)
 
+    @staticmethod
+    def _comparison_display_name(path):
+        if is_remote_path(path):
+            try:
+                parsed = parse_remote_path(path)
+            except RemotePathError:
+                return path
+            if parsed is not None:
+                return posixpath.basename(parsed.path.rstrip("/")) or parsed.path
+        return os.path.basename(path)
+
+    @staticmethod
+    def _comparison_entry_kind(entry):
+        if entry.is_symlink:
+            return "other"
+        if entry.is_dir:
+            return "dir"
+        return "file"
+
+    def _ensure_compare_sessions(self, browser, paths):
+        """Asks every panel owning one of the compared connections to connect."""
+        wanted = []
+        for path in paths:
+            if not is_remote_path(path):
+                continue
+            try:
+                parsed = parse_remote_path(path)
+            except RemotePathError:
+                continue
+            if parsed is not None:
+                wanted.append((parsed.scheme, parsed.profile.casefold()))
+        if not wanted:
+            return True
+
+        panels = [
+            getattr(browser, "active_panel_widget", None),
+            browser.get_inactive_panel_widget(),
+        ]
+        views = []
+        for panel in panels:
+            if panel is None:
+                continue
+            view = getattr(panel, "file_view", None)
+            if view is None:
+                continue
+            key = None
+            getter = getattr(view, "get_current_path", None)
+            if callable(getter):
+                try:
+                    current_path = getter()
+                except Exception:  # noqa: BLE001 - panel may not be ready
+                    current_path = None
+                if isinstance(current_path, str):
+                    try:
+                        current = parse_remote_path(current_path)
+                    except RemotePathError:
+                        current = None
+                    if current is not None:
+                        key = (
+                            current.scheme,
+                            current.profile.casefold(),
+                        )
+            views.append((key, view))
+
+        active_view = views[0][1] if views else None
+        checked = set()
+        for key in wanted:
+            if key in checked:
+                continue
+            checked.add(key)
+            candidates = [
+                view for view_key, view in views if view_key == key
+            ]
+            if not candidates and active_view is not None:
+                candidates = [active_view]
+            for view in candidates:
+                ensure = getattr(view, "ensure_session", None)
+                if callable(ensure) and not ensure():
+                    return False
+        return True
+
+    def _comparison_item_kind(self, path):
+        if is_remote_path(path):
+            try:
+                parsed = parse_remote_path(path)
+            except RemotePathError as error:
+                QMessageBox.warning(
+                    self.main_window,
+                    translation_manager.translate(
+                        "DialogHandler", "Remote Connection"
+                    ),
+                    str(error),
+                )
+                return None
+            if parsed is None:
+                return None
+            browser = getattr(self.main_window, "folder_browser", None)
+            if browser is None:
+                return None
+            if parsed.path == "/":
+                if not self._ensure_remote_session(browser):
+                    return None
+                return "dir"
+            try:
+                entry = self._get_remote_entry(
+                    path, ensure_session=False
+                )
+            except Exception as error:  # noqa: BLE001 - shown as warning
+                QMessageBox.warning(
+                    self.main_window,
+                    translation_manager.translate(
+                        "DialogHandler", "Remote Connection"
+                    ),
+                    str(error),
+                )
+                return None
+            if entry is None:
+                QMessageBox.warning(
+                    self.main_window,
+                    translation_manager.translate(
+                        "DialogHandler", "Remote Connection"
+                    ),
+                    translation_manager.translate(
+                        "DialogHandler",
+                        "Remote entry not found: {path}",
+                    ).format(path=path),
+                )
+                return None
+            return self._comparison_entry_kind(entry)
+
+        if not os.path.exists(path):
+            QMessageBox.warning(
+                self.main_window,
+                translation_manager.translate(
+                    "DialogHandler", "Comparison Error"
+                ),
+                translation_manager.translate(
+                    "DialogHandler", "Item not found: {path}"
+                ).format(path=path),
+            )
+            return None
+        if os.path.islink(path):
+            return "other"
+        if os.path.isdir(path):
+            return "dir"
+        if os.path.isfile(path):
+            return "file"
+        return "other"
+
+    def compare_paths(self, path1, path2):
+        """Queues a safe comparison of files or directories.
+
+        At least one path is remote (or the caller asks directly); every
+        remote lookup stays in the provider and never touches ``os.path``.
+        """
+        browser = getattr(self.main_window, "folder_browser", None)
+        if browser is None:
+            return False
+        if not self._ensure_compare_sessions(browser, (path1, path2)):
+            return False
+        left_kind = self._comparison_item_kind(path1)
+        if left_kind is None:
+            return False
+        right_kind = self._comparison_item_kind(path2)
+        if right_kind is None:
+            return False
+        if left_kind not in ("file", "dir") or right_kind not in (
+            "file",
+            "dir",
+        ):
+            QMessageBox.warning(
+                self.main_window,
+                translation_manager.translate(
+                    "DialogHandler", "Comparison Error"
+                ),
+                translation_manager.translate(
+                    "DialogHandler", "Cannot compare these items."
+                ),
+            )
+            return False
+        if left_kind != right_kind:
+            QMessageBox.warning(
+                self.main_window,
+                translation_manager.translate(
+                    "DialogHandler", "Comparison Error"
+                ),
+                translation_manager.translate(
+                    "DialogHandler",
+                    "Cannot compare a file with a directory.",
+                ),
+            )
+            return False
+
+        action_logger.log_action(
+            "compare", path1=path1, path2=path2
+        )
+        return self._queue_remote_operation(
+            browser, "compare", [path1, path2]
+        )
+
+    def show_comparison_result(self, source_paths, result=None):
+        if result is None and isinstance(source_paths, dict):
+            result = source_paths
+            source_paths = [
+                result.get("left", ""),
+                result.get("right", ""),
+            ]
+        if not isinstance(result, dict):
+            return None
+        paths = list(source_paths or [])
+        left = result.get("left")
+        if not isinstance(left, str) or not left:
+            left = paths[0] if len(paths) > 0 else ""
+        right = result.get("right")
+        if not isinstance(right, str) or not right:
+            right = paths[1] if len(paths) > 1 else ""
+
+        if result.get("kind") == "directory":
+            report = result.get("report")
+            if not isinstance(report, dict):
+                report = {}
+            dialog = CompareDialog(
+                self.main_window, report, left, right
+            )
+            dialog.exec()
+            return dialog
+
+        if result.get("kind") != "file":
+            return None
+        title = translation_manager.translate(
+            "DialogHandler", "File Comparison Result"
+        )
+        if result.get("identical"):
+            template = translation_manager.translate(
+                "DialogHandler",
+                "Files '{file1}' and '{file2}' are identical.",
+            )
+        else:
+            template = translation_manager.translate(
+                "DialogHandler",
+                "Files '{file1}' and '{file2}' are different.",
+            )
+        message = template.format(
+            file1=self._comparison_display_name(left),
+            file2=self._comparison_display_name(right),
+        )
+        QMessageBox.information(self.main_window, title, message)
+        return None
+
     def _compare_files(self, file1_path, file2_path):
         action_logger.log_action("compare_files", file1=file1_path, file2=file2_path)
         are_identical = self.file_comparator.compare_files(file1_path, file2_path)
         title = translation_manager.translate("DialogHandler", "File Comparison Result")
         if are_identical:
-            message = translation_manager.translate("DialogHandler", "Files '{file1}' and '{file2}' are identical.").format(file1=os.path.basename(file1_path), file2=os.path.basename(file2_path))
+            message = translation_manager.translate("DialogHandler", "Files '{file1}' and '{file2}' are identical.").format(file1=self._comparison_display_name(file1_path), file2=self._comparison_display_name(file2_path))
             QMessageBox.information(self.main_window, title, message)
         else:
-            message = translation_manager.translate("DialogHandler", "Files '{file1}' and '{file2}' are different.").format(file1=os.path.basename(file1_path), file2=os.path.basename(file2_path))
+            message = translation_manager.translate("DialogHandler", "Files '{file1}' and '{file2}' are different.").format(file1=self._comparison_display_name(file1_path), file2=self._comparison_display_name(file2_path))
             QMessageBox.information(self.main_window, title, message)
 
     def _compare_directories(self, dir1_path, dir2_path):
