@@ -1376,5 +1376,15 @@
     "RemoteOperation.Cannot write the checksum file because the target is not a regular file: {path}": "Cannot write the checksum file because the target is not a regular file: {path}",
     "ApplicationLogicHandler.Could not save checksum file": "Could not save checksum file",
     "ApplicationLogicHandler.Could not save checksum file for '{path}': {error}": "Could not save checksum file for '{path}': {error}",
-    "RemoteOperation.No remote directory selected for search.": "No remote directory selected for search."
+    "RemoteOperation.No remote directory selected for search.": "No remote directory selected for search.",
+    "DialogHandler.Comparison Error": "Comparison Error",
+    "DialogHandler.Item not found: {path}": "Item not found: {path}",
+    "DialogHandler.Cannot compare a file with a directory.": "Cannot compare a file with a directory.",
+    "DialogHandler.Cannot compare these items.": "Cannot compare these items.",
+    "RemoteOperation.Two paths are required for comparison.": "Two paths are required for comparison.",
+    "RemoteOperation.Local entry not found: {path}": "Local entry not found: {path}",
+    "RemoteOperation.Could not read local file '{path}': {error}": "Could not read local file '{path}': {error}",
+    "RemoteOperation.Could not read local directory '{path}': {error}": "Could not read local directory '{path}': {error}",
+    "RemoteOperation.Cannot compare a file with a directory.": "Cannot compare a file with a directory.",
+    "RemoteOperation.Cannot compare these items.": "Cannot compare these items."
 }

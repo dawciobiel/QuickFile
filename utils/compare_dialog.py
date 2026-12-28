@@ -3,9 +3,10 @@
 # See LICENSE file for details.
 
 from PyQt6.QtWidgets import QDialog, QVBoxLayout, QTreeWidget, QTreeWidgetItem, QLabel, QTabWidget, QWidget
-from PyQt6.QtCore import Qt
 from app.translation_manager import translation_manager # Import our new manager
+from app.remote.paths import is_remote_path
 import os
+import posixpath
 
 class CompareDialog(QDialog):
     def __init__(self, parent=None, report=None, path1="", path2=""):
@@ -38,7 +39,18 @@ class CompareDialog(QDialog):
 
         # Handle subdirectories recursively
         if self.report.get("subdirs"):
-            self._add_subdir_tabs(self.report["subdirs"], self.tab_widget, f"{self.path1}/", f"{self.path2}/")
+            self._add_subdir_tabs(
+                self.report["subdirs"],
+                self.tab_widget,
+                self.path1,
+                self.path2,
+            )
+
+    @staticmethod
+    def _join_display_path(base, name):
+        if is_remote_path(base):
+            return posixpath.join(base, name)
+        return os.path.join(base, name)
 
     def _add_tab(self, title, items):
         if not items:
@@ -57,8 +69,8 @@ class CompareDialog(QDialog):
 
     def _add_subdir_tabs(self, subdirs_report, parent_tab_widget, current_path1, current_path2):
         for subdir_name, subdir_report in subdirs_report.items():
-            subdir_path1 = os.path.join(current_path1, subdir_name)
-            subdir_path2 = os.path.join(current_path2, subdir_name)
+            subdir_path1 = self._join_display_path(current_path1, subdir_name)
+            subdir_path2 = self._join_display_path(current_path2, subdir_name)
 
             subdir_tab = QWidget()
             subdir_layout = QVBoxLayout(subdir_tab)

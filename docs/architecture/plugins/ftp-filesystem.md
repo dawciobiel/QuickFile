@@ -875,6 +875,41 @@ dotychczasowego kodu.
   kończy się wartością 100. Wynik akcji to
   `{"action": "search", "path": "<adres>", "count": <liczba>}`, a wyszukiwanie
   nie odświeża paneli.
+* **Porównywanie plików i katalogów** — `ApplicationLogicHandler.compare_selected_items()`
+  obsługuje dwa zaznaczone elementy oraz jeden element porównywany z panelem
+  nieaktywnym. Pary wyłącznie lokalne nadal korzystają z lokalnego
+  `FileComparator`, a jeżeli którykolwiek element lub drugi panel jest zdalny,
+  `DialogHandler.compare_paths()` waliduje oba wpisy i kolejkuje
+  `TaskType.REMOTE_OPERATION` z akcją `compare` (obsługiwane są pary
+  zdalne-zdalne, mieszane lokalno-zdalne oraz jeden zaznaczony element z
+  panelem nieaktywnym). Dla ścieżek zdalnych drugiego panelu nazwa i ścieżka
+  są budowane przez `posixpath` i `build_remote_path()`; żaden adres
+  `ftp://`/`ftps://`/`sftp://` nie trafia do `os.path` ani lokalnego otwierania
+  plików. Przed porównaniem sprawdzane są sesje paneli dla obu użytych
+  połączeń, istnienie wpisów oraz ich typ; dowiązania symboliczne są
+  odrzucane jako `other`, a porównanie pliku z katalogiem kończy się
+  komunikatem błędu. `RemoteOperationManager._compare()` pobiera wpisy przez
+  `provider.listdir()` (dla pary zdalnej) albo lokalne `os.scandir()` (dla
+  pary lokalnej), traktuje zdalny korzeń `/` jako katalog, a pliki porównuje
+  strumieniowo przez SHA-256: zdalne przez `provider.download_stream()` bez
+  zapisu na dysk lokalny, lokalne przez odczyt fragmentów. Postęp wynika z
+  rozmiarów obu plików, a `_checkpoint(task_context)` obsługuje pauzę i
+  anulowanie (anulowanie strumienia zamyka sesję). Porównanie katalogów jest
+  iteracyjne, pomija nieprawidłowe nazwy, nigdy nie podąża za dowiązaniami
+  symbolicznymi po żadnej stronie i chroni się przed ponownym porównaniem tej
+  samej pary przez zbiór `visited`. Raport ma strukturę zgodną z
+  `CompareDialog`: `left_only`, `right_only`, `diff_files`, `same_files`,
+  `common_dirs`, `common_files`, `common_funny` i `subdirs`; pliki o tej samej
+  nazwie są porównywane po SHA-256, a niezgodne typy trafiają do
+  `common_funny`. Wynik akcji to
+  `{"action": "compare", "kind": "file", "left": ..., "right": ...,
+  "identical": <bool>}` albo
+  `{"action": "compare", "kind": "directory", "left": ..., "right": ...,
+  "report": {...}}`. `ApplicationLogicHandler._on_task_completed()` przekazuje
+  wynik do `DialogHandler.show_comparison_result()`, który pokazuje
+  `QMessageBox` dla plików albo `CompareDialog` dla katalogów; podkatalogi
+  budują ścieżki wyświetlane przez `posixpath` dla adresów zdalnych. Operacja
+  jest tylko do odczytu i nie odświeża paneli.
 * **Usuń** — okno potwierdzenia informuje, że operacja jest trwała, a katalogi
   są usuwane wraz z zawartością. **Zdalny panel nie ma kosza** — usunięcie
   jest zawsze nieodwracalne i nie tworzy kopii lokalnej ani zdalnej; nie ma
@@ -895,9 +930,10 @@ nadrzędny, żeby nie wyczyścić wyniku, wyszukiwanie strumieniuje wyniki do
 `SearchResultsPanel` bez odświeżania paneli, a obliczanie sumy kontrolnej bez
 `save_to_file` nie odświeża paneli i pokazuje wynik w
 `ChecksumResultDialog`; z zapisem `.checksum` panele są odświeżane, żeby
-nowy plik był widoczny. Korzeń zdalny (`/`)
-nie może być zmieniany ani usunięty, ale może być skanowany przez pomiar
-rozmiaru i wyszukiwanie, a przy obliczaniu sumy kontrolnej jest odrzucany jako
+nowy plik był widoczny. Porównywanie plików i katalogów jest tylko do odczytu
+i również nie odświeża paneli. Korzeń zdalny (`/`) nie może być zmieniany ani
+usunięty, ale może być skanowany przez pomiar rozmiaru, wyszukiwanie oraz
+porównywanie katalogów, a przy obliczaniu sumy kontrolnej jest odrzucany jako
 nieplik.
 
 ## Ulubione zdalne
@@ -1039,6 +1075,13 @@ lokalno-zdalne jest odrzucane z komunikatem.
   dowiązaniami mogą trafić do wyników, jeśli pasują do filtra. Błąd listowania
   któregokolwiek katalogu przerywa zadanie, a już znalezione wyniki pozostają w
   panelu.
+* Porównywanie zdalne porównuje pliki wyłącznie po zawartości (SHA-256) i nie
+  używa rozmiaru ani czasu modyfikacji jako kryterium. Dowiązania symboliczne
+  po obu stronach są traktowane jako `other` i nigdy nie są podążane; katalogi
+  porównywane są parami o tej samej nazwie, a wpisy obecne tylko po jednej
+  stronie trafiają odpowiednio do `left_only`/`right_only`. Wynik nie jest
+  zapisywany na dysku ani w panelach, a błąd listowania lub odczytu przerywa
+  zadanie.
 
 ## Testy
 
@@ -1187,7 +1230,11 @@ lokalno-zdalne jest odrzucane z komunikatem.
   (`search`: dopasowanie nazw z wielkością liter, rozszerzenia, pliki ukryte,
   wykluczenia, korzeń, pomijanie dowiązań katalogowych i ochrona przed pętlami,
   walidacja startu i wykluczeń, anulowanie, brak lokalnego otwierania plików,
-  strumieniowe zdarzenia `item_found` oraz rzeczywisty provider FTP).
+  strumieniowe zdarzenia `item_found` oraz rzeczywisty provider FTP), a także
+  porównywanie plików i katalogów (`compare`: pary zdalne i mieszane, SHA-256
+  plików, raport katalogów z podkatalogami, pomijanie dowiązań, ochrona przed
+  pętlą, postęp, anulowanie z zamknięciem sesji, brak lokalnego I/O dla
+  adresów zdalnych oraz rzeczywisty provider FTP).
 * `tests/unit/test_dialog_handler.py` i
   `tests/unit/test_application_logic_handler.py` — routing operacji zdalnych i
   lokalnych, w tym tworzenie nowego pliku zdalnego, tworzenie dowiązania
@@ -1200,8 +1247,12 @@ lokalno-zdalne jest odrzucane z komunikatem.
   adresu zdalnego do ulubionych, otwieranie ulubionego adresu zdalnego przez
   `open_remote_path()` (obok lokalnej nawigacji), routing wyszukiwania
   zdalnego bez wtyczki i lokalnego z wtyczką, zdarzenia `item_found` dla
-  aktywnego zadania, blokada pozostałych operacji lokalnych oraz domyślna
-  ścieżka lokalnego dowiązania.
+  aktywnego zadania, blokada pozostałych operacji lokalnych, domyślna
+  ścieżka lokalnego dowiązania oraz porównywanie w `compare_paths()` i
+  `show_comparison_result()`: sprawdzanie sesji obu paneli, walidacja typów,
+  odrzucanie dowiązań i mieszanych plików/katalogów, budowanie ścieżek
+  zdalnych bez `os.path`, kolejkowanie akcji `compare` i prezentacja wyniku
+  w `QMessageBox`/`CompareDialog`.
 * `tests/unit/test_favorites_manager.py` — zapis, odczyt i deduplikacja
   ulubionego adresu zdalnego bez lokalnych sprawdzeń ścieżki.
 * `tests/unit/test_remote_view.py` — model, tło, brak pytania o hasło przy
@@ -1218,7 +1269,14 @@ lokalno-zdalne jest odrzucane z komunikatem.
   kontrolnej pliku zdalnego bez odświeżania paneli, przekazanie opcji wyniku
   lokalnej sumy kontrolnej oraz zapis adresu zdalnego w ulubionych i ponowne
   otwarcie go z okna ulubionych, strumieniowanie wyników wyszukiwania
-  zdalnego do panelu wyników bez odświeżania paneli.
+  zdalnego do panelu wyników bez odświeżania paneli oraz porównywanie plików
+  i katalogów zdalnych w tle z pokazaniem `CompareDialog` i brakiem
+  odświeżania paneli.
+* `tests/unit/test_file_comparison.py` — zachowanie lokalnego porównywania
+  (`FileComparator`/`CompareDialog`) oraz routingu ścieżek zdalnych i
+  mieszanych do `DialogHandler.compare_paths()` bez przekazywania adresów
+  zdalnych do `os.path`; sprawdza także brak wywołania lokalnego I/O przy
+  porównaniu dwóch adresów zdalnych i budowanie ścieżki drugiego panelu.
 * `tests/unit/test_remote_documents.py` — prywatna kopia tymczasowa, wspólne
   otwarcie w podglądzie i edytorze, wysyłanie zapisu, wykrywanie konfliktów,
   sprzątanie po zamknięciu oraz asynchroniczne pobieranie z postępem,

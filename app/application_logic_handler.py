@@ -2,6 +2,7 @@ import fnmatch
 import functools
 import logging
 import os
+import posixpath
 import subprocess
 import platform
 import time
@@ -23,7 +24,12 @@ from app.admin_relaunch import (
 from app.checksum_files import write_local_checksum
 from app.task_queue_manager import Task, TaskType, TaskStatus
 from app.translation_manager import translation_manager
-from app.remote.paths import is_remote_path, parse_remote_path
+from app.remote.paths import (
+    RemotePathError,
+    build_remote_path,
+    is_remote_path,
+    parse_remote_path,
+)
 from app.file_association_manager import FileAction
 from utils.dialogs import show_error_message, show_info_message
 from utils.select_dialog import SelectDialog
@@ -108,6 +114,14 @@ class ApplicationLogicHandler(QObject):
                 task.source_paths,
                 task.result,
                 task.options.get("show_in_dialog", True),
+            )
+        elif (
+            task.type == TaskType.REMOTE_OPERATION
+            and task.options.get("action") == "compare"
+            and isinstance(task.result, dict)
+        ):
+            self.dialog_handler.show_comparison_result(
+                task.source_paths, task.result
             )
         elif task.type == TaskType.CHECKSUM:
             self._save_local_checksum(task)
@@ -815,40 +829,93 @@ class ApplicationLogicHandler(QObject):
         else:
             logging.debug("show_select_dialog: No paths to select.")
 
-    @handle_error
-    def compare_selected_items(self, checked=False):
-        if self._remote_action_blocked(include_active_path=False):
-            return
-        selected_paths = self.ui_state_provider.get_selected_paths()
-        
-        if len(selected_paths) == 2:
-            path1, path2 = selected_paths
+    def _show_comparison_error(self, key):
+        show_error_message(
+            self.dialog_handler.main_window.notification_manager,
+            translation_manager.translate("Global", "Error"),
+            translation_manager.translate("MenuPanel", key),
+        )
+
+    @staticmethod
+    def _other_panel_remote_path(path1, other_panel_path):
+        if is_remote_path(path1):
+            try:
+                parsed = parse_remote_path(path1)
+            except RemotePathError:
+                return None
+            if parsed is None:
+                return None
+            name = posixpath.basename(parsed.path.rstrip("/"))
+        else:
+            name = os.path.basename(path1)
+        if not name:
+            return None
+        if is_remote_path(other_panel_path):
+            try:
+                other = parse_remote_path(other_panel_path)
+            except RemotePathError:
+                return None
+            if other is None:
+                return None
+            return build_remote_path(
+                other.scheme,
+                other.profile,
+                posixpath.join(other.path, name),
+            )
+        candidate = os.path.join(other_panel_path, name)
+        if not os.path.exists(candidate):
+            return None
+        return candidate
+
+    def _other_panel_compare_path(self, path1, other_panel_path):
+        if not is_remote_path(path1) and not is_remote_path(
+            other_panel_path
+        ):
+            candidate = os.path.join(
+                other_panel_path, os.path.basename(path1)
+            )
+            return candidate if os.path.exists(candidate) else None
+        return self._other_panel_remote_path(path1, other_panel_path)
+
+    def _compare_paths(self, path1, path2):
+        if not is_remote_path(path1) and not is_remote_path(path2):
             if os.path.isfile(path1) and os.path.isfile(path2):
                 self.dialog_handler._compare_files(path1, path2)
             elif os.path.isdir(path1) and os.path.isdir(path2):
                 self.dialog_handler._compare_directories(path1, path2)
             else:
-                show_error_message(self.dialog_handler.main_window.notification_manager, translation_manager.translate("Global", "Error"), translation_manager.translate("MenuPanel", "Cannot compare a file with a directory."))
+                self._show_comparison_error(
+                    "Cannot compare a file with a directory."
+                )
+            return
+        self.dialog_handler.compare_paths(path1, path2)
+
+    @handle_error
+    def compare_selected_items(self, checked=False):
+        selected_paths = self.ui_state_provider.get_selected_paths()
+
+        if len(selected_paths) == 2:
+            path1, path2 = selected_paths
+            self._compare_paths(path1, path2)
         elif len(selected_paths) == 1:
-            # Compare with item in other panel
             path1 = selected_paths[0]
             other_panel_path = self.ui_state_provider.get_inactive_panel_path()
             if other_panel_path:
-                # Try to find item with same name in other panel
-                path2 = os.path.join(other_panel_path, os.path.basename(path1))
-                if os.path.exists(path2):
-                     if os.path.isfile(path1) and os.path.isfile(path2):
-                        self.dialog_handler._compare_files(path1, path2)
-                     elif os.path.isdir(path1) and os.path.isdir(path2):
-                        self.dialog_handler._compare_directories(path1, path2)
-                     else:
-                        show_error_message(self.dialog_handler.main_window.notification_manager, translation_manager.translate("Global", "Error"), translation_manager.translate("MenuPanel", "Cannot compare a file with a directory."))
+                path2 = self._other_panel_compare_path(
+                    path1, other_panel_path
+                )
+                if path2 is None:
+                    self._show_comparison_error(
+                        "Item not found in the other panel."
+                    )
                 else:
-                     show_error_message(self.dialog_handler.main_window.notification_manager, translation_manager.translate("Global", "Error"), translation_manager.translate("MenuPanel", "Item not found in the other panel."))
+                    self._compare_paths(path1, path2)
             else:
-                 show_error_message(self.dialog_handler.main_window.notification_manager, translation_manager.translate("Global", "Error"), translation_manager.translate("MenuPanel", "No other panel active."))
+                self._show_comparison_error("No other panel active.")
         else:
-            show_error_message(self.dialog_handler.main_window.notification_manager, translation_manager.translate("Global", "Error"), translation_manager.translate("MenuPanel", "Select exactly two items to compare, or one item to compare with the other panel."))
+            self._show_comparison_error(
+                "Select exactly two items to compare, or one item to compare with the other panel."
+            )
 
     @handle_error
     def create_archive(self, checked=False):

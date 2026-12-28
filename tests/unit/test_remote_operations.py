@@ -1702,3 +1702,364 @@ def test_search_streams_from_the_real_ftp_provider(
         "ftp://Test/subdir/deep/inner.txt",
     }
     assert result["count"] == 3
+
+
+class _CompareProvider:
+    def __init__(self, entries, files):
+        self.entries = entries
+        self.files = files
+        self.listings = []
+        self.streamed = []
+        self.closed = 0
+
+    def listdir(self, path):
+        self.listings.append(path)
+        return list(self.entries.get(path, []))
+
+    def download_stream(
+        self, remote_path, writable, progress=None, checkpoint=None, offset=0
+    ):
+        self.streamed.append(remote_path)
+        data = self.files[remote_path]
+        for index in range(0, len(data), 4):
+            if checkpoint is not None:
+                checkpoint()
+            chunk = data[index:index + 4]
+            writable.write(chunk)
+            if progress is not None:
+                progress(len(chunk))
+        return len(data)
+
+    def close(self):
+        self.closed += 1
+
+
+def _compare_task(left, right):
+    return _Task([left, right], None, {"action": "compare"})
+
+
+def test_compare_files_streams_remote_files_without_local_io(mocker):
+    open_local = mocker.patch(
+        "builtins.open", side_effect=AssertionError("local file opened")
+    )
+    provider = _CompareProvider(
+        {
+            "/": [
+                RemoteEntry("a.txt", "/a.txt", False, 9),
+                RemoteEntry("b.txt", "/b.txt", False, 9),
+                RemoteEntry("c.txt", "/c.txt", False, 9),
+            ]
+        },
+        {
+            "/a.txt": b"same data",
+            "/b.txt": b"same data",
+            "/c.txt": b"diff data",
+        },
+    )
+    manager = RemoteOperationManager(_SessionManager(provider))
+    progress = []
+
+    same = manager.execute(
+        _compare_task("ftp://Test/a.txt", "ftp://Test/b.txt"),
+        progress_callback=progress.append,
+    )
+    different = manager.execute(
+        _compare_task("ftp://Test/a.txt", "ftp://Test/c.txt")
+    )
+
+    open_local.assert_not_called()
+    assert same == {
+        "action": "compare",
+        "kind": "file",
+        "left": "ftp://Test/a.txt",
+        "right": "ftp://Test/b.txt",
+        "identical": True,
+    }
+    assert different["identical"] is False
+    assert provider.streamed == [
+        "/a.txt",
+        "/b.txt",
+        "/a.txt",
+        "/c.txt",
+    ]
+    assert progress and progress[-1] == 100
+    assert all(0 <= percent <= 100 for percent in progress)
+
+
+def test_compare_rejects_missing_mismatched_and_link_entries():
+    provider = _CompareProvider(
+        {
+            "/": [
+                RemoteEntry("a.txt", "/a.txt", False, 1),
+                RemoteEntry("docs", "/docs", True),
+                RemoteEntry(
+                    "link.txt", "/link.txt", False, is_symlink=True
+                ),
+            ]
+        },
+        {"/a.txt": b"a"},
+    )
+    manager = RemoteOperationManager(_SessionManager(provider))
+
+    cases = [
+        ([], "Two paths are required"),
+        (["ftp://Test/missing.txt", "ftp://Test/a.txt"], "not found"),
+        (["ftp://Test/a.txt", "ftp://Test/docs"], "file with a directory"),
+        (["ftp://Test/link.txt", "ftp://Test/a.txt"], "these items"),
+        (["/tmp/definitely-missing-quickfile-file", "ftp://Test/a.txt"], "Local entry not found"),
+    ]
+    for paths, message in cases:
+        with pytest.raises(RemoteOperationError, match=message):
+            manager.execute(_compare_task(paths[0] if paths else None, paths[1] if len(paths) > 1 else None))
+
+    assert provider.streamed == []
+
+
+def test_compare_directories_builds_the_report_and_skips_symlinks():
+    provider = _CompareProvider(
+        {
+            "/": [
+                RemoteEntry("left", "/left", True),
+                RemoteEntry("right", "/right", True),
+            ],
+            "/left": [
+                RemoteEntry("same.txt", "/left/same.txt", False, 4),
+                RemoteEntry("diff.txt", "/left/diff.txt", False, 4),
+                RemoteEntry("left-only.txt", "/left/left-only.txt", False, 1),
+                RemoteEntry("docs", "/left/docs", True),
+                RemoteEntry("typechange", "/left/typechange", False, 1),
+                RemoteEntry(
+                    "same-link", "/left/same-link", False, is_symlink=True
+                ),
+                RemoteEntry(
+                    "dir-link",
+                    "/left/dir-link",
+                    True,
+                    is_symlink=True,
+                ),
+            ],
+            "/right": [
+                RemoteEntry("same.txt", "/right/same.txt", False, 4),
+                RemoteEntry("diff.txt", "/right/diff.txt", False, 4),
+                RemoteEntry("right-only.txt", "/right/right-only.txt", False, 1),
+                RemoteEntry("docs", "/right/docs", True),
+                RemoteEntry("typechange", "/right/typechange", True),
+                RemoteEntry(
+                    "same-link", "/right/same-link", False, is_symlink=True
+                ),
+            ],
+            "/left/docs": [
+                RemoteEntry("nested.txt", "/left/docs/nested.txt", False, 4),
+                RemoteEntry(
+                    "only-left.txt", "/left/docs/only-left.txt", False, 1
+                ),
+            ],
+            "/right/docs": [
+                RemoteEntry("nested.txt", "/right/docs/nested.txt", False, 4),
+                RemoteEntry(
+                    "only-right.txt", "/right/docs/only-right.txt", False, 1
+                ),
+            ],
+        },
+        {
+            "/left/same.txt": b"same",
+            "/right/same.txt": b"same",
+            "/left/diff.txt": b"left",
+            "/right/diff.txt": b"rght",
+            "/left/typechange": b"data",
+            "/left/docs/nested.txt": b"nest",
+            "/right/docs/nested.txt": b"nest",
+        },
+    )
+    manager = RemoteOperationManager(_SessionManager(provider))
+
+    result = manager.execute(
+        _compare_task("ftp://Test/left", "ftp://Test/right")
+    )
+
+    assert result["action"] == "compare"
+    assert result["kind"] == "directory"
+    assert result["left"] == "ftp://Test/left"
+    assert result["right"] == "ftp://Test/right"
+    report = result["report"]
+    assert report["left_only"] == ["dir-link", "left-only.txt"]
+    assert report["right_only"] == ["right-only.txt"]
+    assert report["diff_files"] == ["diff.txt"]
+    assert report["same_files"] == ["same.txt"]
+    assert report["common_files"] == ["diff.txt", "same.txt"]
+    assert report["common_dirs"] == ["docs"]
+    assert report["common_funny"] == ["same-link", "typechange"]
+    assert report["subdirs"]["docs"]["left_only"] == ["only-left.txt"]
+    assert report["subdirs"]["docs"]["right_only"] == ["only-right.txt"]
+    assert report["subdirs"]["docs"]["same_files"] == ["nested.txt"]
+    assert "/left/dir-link" not in provider.listings
+    assert "/right/dir-link" not in provider.listings
+
+
+def test_compare_local_directory_with_remote_never_passes_urls_to_local_io(
+    tmp_path, monkeypatch
+):
+    left = tmp_path / "left"
+    (left / "docs").mkdir(parents=True)
+    (left / "same.txt").write_bytes(b"same")
+    (left / "diff.txt").write_bytes(b"left")
+    (left / "local-only.txt").write_bytes(b"x")
+    (left / "docs" / "nested.txt").write_bytes(b"nest")
+    (left / "dir-link").symlink_to(left / "docs", target_is_directory=True)
+
+    provider = _CompareProvider(
+        {
+            "/": [RemoteEntry("right", "/right", True)],
+            "/right": [
+                RemoteEntry("same.txt", "/right/same.txt", False, 4),
+                RemoteEntry("diff.txt", "/right/diff.txt", False, 4),
+                RemoteEntry("remote-only.txt", "/right/remote-only.txt", False, 1),
+                RemoteEntry("docs", "/right/docs", True),
+            ],
+            "/right/docs": [
+                RemoteEntry("nested.txt", "/right/docs/nested.txt", False, 4),
+            ],
+        },
+        {
+            "/right/same.txt": b"same",
+            "/right/diff.txt": b"rght",
+            "/right/docs/nested.txt": b"nest",
+        },
+    )
+    manager = RemoteOperationManager(_SessionManager(provider))
+
+    original_open = open
+    remote_prefixes = ("ftp://", "ftps://", "sftp://")
+
+    def reject_remote(value):
+        if isinstance(value, str) and value.startswith(remote_prefixes):
+            raise AssertionError(f"remote URL reached local I/O: {value}")
+
+    def guarded_open(file, *args, **kwargs):
+        reject_remote(str(file))
+        return original_open(file, *args, **kwargs)
+
+    monkeypatch.setattr("builtins.open", guarded_open)
+    for name in (
+        "normpath",
+        "islink",
+        "isdir",
+        "isfile",
+        "exists",
+        "basename",
+        "getsize",
+        "join",
+    ):
+        original = getattr(os.path, name)
+
+        def make_guard(function):
+            def guarded(*args, **kwargs):
+                for value in args:
+                    reject_remote(value)
+                return function(*args, **kwargs)
+
+            return guarded
+
+        monkeypatch.setattr(os.path, name, make_guard(original))
+
+    result = manager.execute(
+        _compare_task(str(left), "ftp://Test/right")
+    )
+
+    assert result["kind"] == "directory"
+    assert result["left"] == str(left)
+    assert result["right"] == "ftp://Test/right"
+    report = result["report"]
+    assert report["left_only"] == ["dir-link", "local-only.txt"]
+    assert report["right_only"] == ["remote-only.txt"]
+    assert report["diff_files"] == ["diff.txt"]
+    assert report["same_files"] == ["same.txt"]
+    assert report["common_dirs"] == ["docs"]
+    assert report["subdirs"]["docs"]["same_files"] == ["nested.txt"]
+
+
+def test_compare_stops_before_connecting_when_already_cancelled():
+    provider = _CompareProvider(
+        {"/": [RemoteEntry("a.txt", "/a.txt", False, 4)]},
+        {"/a.txt": b"data"},
+    )
+    sessions = _SessionManager(provider)
+    manager = RemoteOperationManager(sessions)
+
+    with pytest.raises(RemoteOperationCancelled):
+        manager.execute(
+            _compare_task("ftp://Test/a.txt", "ftp://Test/a.txt"),
+            task_context=_CancelledContext(),
+        )
+
+    assert provider.listings == []
+    assert provider.streamed == []
+    assert sessions.closed == []
+
+
+class _CancelAfterStreamContext:
+    def __init__(self, provider):
+        self.provider = provider
+        self.is_cancelled = False
+
+    def wait_if_paused(self):
+        if self.provider.streamed:
+            self.is_cancelled = True
+
+
+def test_compare_cancellation_during_stream_closes_the_session():
+    provider = _CompareProvider(
+        {
+            "/": [
+                RemoteEntry("a.txt", "/a.txt", False, 8),
+                RemoteEntry("b.txt", "/b.txt", False, 8),
+            ]
+        },
+        {"/a.txt": b"12345678", "/b.txt": b"12345678"},
+    )
+    sessions = _SessionManager(provider)
+    manager = RemoteOperationManager(sessions)
+
+    with pytest.raises(RemoteOperationCancelled):
+        manager.execute(
+            _compare_task("ftp://Test/a.txt", "ftp://Test/b.txt"),
+            task_context=_CancelAfterStreamContext(provider),
+        )
+
+    assert provider.streamed == ["/a.txt"]
+    assert sessions.closed == [("ftp", "test")]
+    assert provider.closed == 1
+
+
+def test_compare_streams_from_the_real_ftp_provider(provider_module, ftp_server):
+    root = ftp_server["root"]
+    (root / "copy.txt").write_text("hello", encoding="utf-8")
+    (root / "different.txt").write_text("world", encoding="utf-8")
+    provider = _provider(provider_module, ftp_server)
+    manager, _sessions = _manager(provider)
+    try:
+        same = manager.execute(
+            _compare_task(
+                "ftp://Test/hello.txt", "ftp://Test/copy.txt"
+            )
+        )
+        different = manager.execute(
+            _compare_task(
+                "ftp://Test/hello.txt", "ftp://Test/different.txt"
+            )
+        )
+        directory = manager.execute(
+            _compare_task(
+                "ftp://Test/subdir", "ftp://Test/subdir"
+            )
+        )
+    finally:
+        provider.close()
+
+    assert same["kind"] == "file"
+    assert same["identical"] is True
+    assert different["identical"] is False
+    report = directory["report"]
+    assert report["same_files"] == ["nested.txt"]
+    assert report["common_dirs"] == ["deep"]
+    assert report["subdirs"]["deep"]["same_files"] == ["inner.txt"]

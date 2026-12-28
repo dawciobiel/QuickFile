@@ -1376,5 +1376,15 @@
     "RemoteOperation.Cannot write the checksum file because the target is not a regular file: {path}": "Nie można zapisać pliku sumy kontrolnej, ponieważ cel nie jest zwykłym plikiem: {path}",
     "ApplicationLogicHandler.Could not save checksum file": "Nie udało się zapisać pliku sumy kontrolnej",
     "ApplicationLogicHandler.Could not save checksum file for '{path}': {error}": "Nie udało się zapisać pliku sumy kontrolnej dla '{path}': {error}",
-    "RemoteOperation.No remote directory selected for search.": "Nie wybrano katalogu zdalnego do wyszukiwania."
+    "RemoteOperation.No remote directory selected for search.": "Nie wybrano katalogu zdalnego do wyszukiwania.",
+    "DialogHandler.Comparison Error": "Błąd porównania",
+    "DialogHandler.Item not found: {path}": "Nie znaleziono elementu: {path}",
+    "DialogHandler.Cannot compare a file with a directory.": "Nie można porównać pliku z katalogiem.",
+    "DialogHandler.Cannot compare these items.": "Nie można porównać tych elementów.",
+    "RemoteOperation.Two paths are required for comparison.": "Do porównania wymagane są dwie ścieżki.",
+    "RemoteOperation.Local entry not found: {path}": "Nie znaleziono lokalnego elementu: {path}",
+    "RemoteOperation.Could not read local file '{path}': {error}": "Nie można odczytać pliku lokalnego '{path}': {error}",
+    "RemoteOperation.Could not read local directory '{path}': {error}": "Nie można odczytać katalogu lokalnego '{path}': {error}",
+    "RemoteOperation.Cannot compare a file with a directory.": "Nie można porównać pliku z katalogiem.",
+    "RemoteOperation.Cannot compare these items.": "Nie można porównać tych elementów."
 }

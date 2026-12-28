@@ -498,3 +498,161 @@ def test_remote_search_streams_results_without_refreshing_views(
     assert window.mainTabWidget.currentWidget() is window.search_tab
     refresh.assert_not_called()
 
+
+
+class CompareFileSystem(RemoteFileSystem):
+    entries = {
+        "/pub": [
+            RemoteEntry("a.txt", "/pub/a.txt", False, 4),
+            RemoteEntry("b.txt", "/pub/b.txt", False, 4),
+            RemoteEntry("docs", "/pub/docs", True),
+            RemoteEntry("other", "/pub/other", True),
+        ],
+        "/pub/docs": [
+            RemoteEntry("shared.txt", "/pub/docs/shared.txt", False, 4),
+            RemoteEntry("x.txt", "/pub/docs/x.txt", False, 3),
+        ],
+        "/pub/other": [
+            RemoteEntry("shared.txt", "/pub/other/shared.txt", False, 4),
+            RemoteEntry("x.txt", "/pub/other/x.txt", False, 3),
+            RemoteEntry("only.txt", "/pub/other/only.txt", False, 1),
+        ],
+    }
+    files = {
+        "/pub/a.txt": b"data",
+        "/pub/b.txt": b"data",
+        "/pub/docs/shared.txt": b"same",
+        "/pub/other/shared.txt": b"same",
+        "/pub/docs/x.txt": b"xxx",
+        "/pub/other/x.txt": b"xxx",
+    }
+
+    def _listdir(self, path):
+        return list(self.entries.get(path, []))
+
+    def download_stream(
+        self, remote_path, writable, progress=None, checkpoint=None, offset=0
+    ):
+        data = self.files[remote_path]
+        for index in range(0, len(data), 2):
+            if checkpoint is not None:
+                checkpoint()
+            chunk = data[index:index + 2]
+            writable.write(chunk)
+            if progress is not None:
+                progress(len(chunk))
+        return len(data)
+
+    def close(self):
+        pass
+
+
+def _open_remote_compare_panel(window, qtbot):
+    browser = window.folder_browser
+    panel = browser.get_left_panel_widget()
+    browser.set_active_panel(panel)
+    profile = browser.remote_profiles.save(
+        RemoteProfile("Work", "ftp", "example.com", 21, "user", "/")
+    )
+    browser.remote_sessions.register(
+        "ftp", profile.name, CompareFileSystem(profile.to_dict())
+    )
+    browser.set_active_panel(panel)
+    browser.navigate_to_path("ftp://Work/pub")
+    qtbot.waitUntil(
+        lambda: isinstance(panel.file_view, RemoteFileView)
+        and panel.file_view.model.rowCount() == 5,
+        timeout=3000,
+    )
+    return browser
+
+
+def test_remote_file_compare_runs_in_background_and_shows_the_result(
+    main_window, qtbot, mocker
+):
+    window, _env = main_window
+    browser = _open_remote_compare_panel(window, qtbot)
+    shown = mocker.patch.object(
+        window.dialog_handler, "show_comparison_result"
+    )
+    refresh = mocker.patch.object(browser, "refresh_all_views")
+
+    assert (
+        window.dialog_handler.compare_paths(
+            "ftp://Work/pub/a.txt", "ftp://Work/pub/b.txt"
+        )
+        is True
+    )
+    qtbot.waitUntil(lambda: shown.called, timeout=3000)
+
+    source_paths, result = shown.call_args.args
+    assert source_paths == [
+        "ftp://Work/pub/a.txt",
+        "ftp://Work/pub/b.txt",
+    ]
+    assert result == {
+        "action": "compare",
+        "kind": "file",
+        "left": "ftp://Work/pub/a.txt",
+        "right": "ftp://Work/pub/b.txt",
+        "identical": True,
+    }
+    refresh.assert_not_called()
+
+
+def test_remote_directory_compare_runs_in_background_and_shows_the_report(
+    main_window, qtbot, mocker
+):
+    window, _env = main_window
+    browser = _open_remote_compare_panel(window, qtbot)
+    shown = mocker.patch.object(
+        window.dialog_handler, "show_comparison_result"
+    )
+    refresh = mocker.patch.object(browser, "refresh_all_views")
+
+    assert (
+        window.dialog_handler.compare_paths(
+            "ftp://Work/pub/docs", "ftp://Work/pub/other"
+        )
+        is True
+    )
+    qtbot.waitUntil(lambda: shown.called, timeout=3000)
+
+    source_paths, result = shown.call_args.args
+    assert source_paths == [
+        "ftp://Work/pub/docs",
+        "ftp://Work/pub/other",
+    ]
+    assert result["kind"] == "directory"
+    assert result["left"] == "ftp://Work/pub/docs"
+    assert result["right"] == "ftp://Work/pub/other"
+    assert result["report"] == {
+        "left_only": [],
+        "right_only": ["only.txt"],
+        "diff_files": [],
+        "same_files": ["shared.txt", "x.txt"],
+        "common_dirs": [],
+        "common_files": ["shared.txt", "x.txt"],
+        "common_funny": [],
+        "subdirs": {},
+    }
+    refresh.assert_not_called()
+
+
+def test_completed_remote_compare_does_not_refresh_the_views(
+    main_window, mocker
+):
+    window, _env = main_window
+    refresh = mocker.patch.object(
+        window.folder_browser, "refresh_all_views"
+    )
+    task = Task(
+        TaskType.REMOTE_OPERATION,
+        ["ftp://Work/pub/a.txt", "ftp://Work/pub/b.txt"],
+        options={"action": "compare"},
+    )
+    task.set_status(TaskStatus.FINISHED)
+
+    window.folder_browser.handle_task_completion(task)
+
+    refresh.assert_not_called()
