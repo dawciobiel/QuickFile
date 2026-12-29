@@ -106,6 +106,11 @@ wymagane przez dynamicznie ładowane wtyczki (m.in. `utils.encoding`,
 `utils.icon_manager`, `PyQt6.QtMultimedia`). Dzięki temu binarium ma motywy,
 tłumaczenia, ikony, dźwięki i wbudowane wtyczki bez katalogu źródeł.
 
+Workflow wydania podpisuje binaria Windows i macOS, gdy w repozytorium są
+skonfigurowane odpowiednie sekrety; bez nich buildy pozostają niepodpisane.
+Instrukcję generowania certyfikatów, dodawania sekretów i weryfikacji opisuje
+`docs/architecture/code-signing.md`.
+
 Archiwum wydania tworzy `scripts/package_builder/archive_binary.py`:
 
 ```bash
@@ -118,8 +123,9 @@ macOS: pełny `QuickFile.app`), a Windows `.zip` z katalogiem `QuickFile/`.
 Archiwum zachowuje bit wykonywalny. Workflow wydania buduje wszystkie trzy
 platformy, uruchamia każdy binarny plik przez
 `scripts/package_builder/smoke_binary.py` i publikuje archiwa obok koła
-aplikacji. Build macOS nie jest jeszcze podpisywany ani notaryzowany, więc
-Gatekeeper może poprosić o potwierdzenie przy pierwszym uruchomieniu.
+aplikacji. Gdy sekrety podpisywania nie są skonfigurowane, build macOS nie jest
+podpisywany ani notaryzowany i Gatekeeper może poprosić o potwierdzenie przy
+pierwszym uruchomieniu.
 
 Paczki pojedynczych wtyczek (format przyjmowany przez instalator) buduje:
 

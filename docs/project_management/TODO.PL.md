@@ -7,7 +7,7 @@ w [`TODO-archive.PL.md`](TODO-archive.PL.md).
 
 - [ ] **Feature: Weryfikacja podpisywania i notaryzacji binariów** (zablokowane):
     - Dodać certyfikaty Windows/macOS i sekrety repozytorium, a następnie sprawdzić pełną ścieżkę podpisywania w wydaniu.
-    - Kod i workflow są gotowe: `scripts/package_builder/sign_binary.py`, `.github/workflows/plugin-release.yml`, opis `docs/architecture/code-signing.md`. Bez sekretów build pozostaje niepodpisany, a niekompletne sekrety kończą job błędem.
+    - Kod i workflow są gotowe: `scripts/package_builder/sign_binary.py`, `.github/workflows/plugin-release.yml`, opis i instrukcja generowania certyfikatów na Linuksie w `docs/architecture/code-signing.md`. Bez sekretów build pozostaje niepodpisany, a niekompletne sekrety kończą job błędem.
     - Blokada: oczekiwanie na certyfikaty i sekrety dostarczone przez użytkownika.
 
 - [ ] **Plugin: FTP/SFTP Client**:
