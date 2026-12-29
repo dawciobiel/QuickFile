@@ -1949,3 +1949,149 @@ def test_show_comparison_result_for_directories_opens_the_report(
         "ftp://Other/pub",
     )
     dialog.exec.assert_called_once_with()
+
+
+def test_oauth_connection_reuses_a_saved_credential(dialog_handler, mocker):
+    from app.remote.profiles import RemoteProfile
+
+    browser = _remote_browser()
+    dialog_handler.main_window.folder_browser = browser
+    dialog_handler.task_queue_manager.plugin_manager.get_remote_schemes.return_value = [
+        "gdrive"
+    ]
+    profile = RemoteProfile("Drive", "gdrive", "", 0)
+    dialog = MagicMock()
+    dialog.exec.return_value = QDialog.DialogCode.Accepted
+    dialog.get_connection.return_value = (profile, "")
+    dialog.remembers_password.return_value = False
+    dialog_class = mocker.patch(
+        "ui.remote_connection_dialog.RemoteConnectionDialog",
+        return_value=dialog,
+    )
+    browser.remote_sessions.requires_oauth.return_value = True
+    browser.remote_sessions.saved_password.return_value = "stored-credential"
+    authorize = mocker.patch("ui.remote_oauth_dialog.authorize_remote_profile")
+    remember = mocker.patch.object(dialog_handler, "_remember_remote_password")
+
+    dialog_handler.open_remote_connection_dialog()
+
+    assert dialog_class.call_args.kwargs["session_manager"] is browser.remote_sessions
+    assert dialog_class.call_args.kwargs["settings_manager"] is dialog_handler.settings_manager
+    assert (
+        dialog_class.call_args.kwargs["plugin_manager"]
+        is dialog_handler.task_queue_manager.plugin_manager
+    )
+    browser.remote_sessions.saved_password.assert_called_once_with(profile)
+    authorize.assert_not_called()
+    browser.remote_sessions.open.assert_called_once_with(
+        profile, "stored-credential"
+    )
+    remember.assert_not_called()
+    browser.open_remote_path.assert_called_once_with("gdrive://Drive/")
+
+
+def test_oauth_connection_authorizes_in_the_browser_and_remembers(
+    dialog_handler, mocker
+):
+    from app.remote.profiles import RemoteProfile
+
+    browser = _remote_browser()
+    dialog_handler.main_window.folder_browser = browser
+    dialog_handler.task_queue_manager.plugin_manager.get_remote_schemes.return_value = [
+        "gdrive"
+    ]
+    profile = RemoteProfile("Drive", "gdrive", "", 0)
+    dialog = MagicMock()
+    dialog.exec.return_value = QDialog.DialogCode.Accepted
+    dialog.get_connection.return_value = (profile, "")
+    dialog.remembers_password.return_value = True
+    mocker.patch(
+        "ui.remote_connection_dialog.RemoteConnectionDialog",
+        return_value=dialog,
+    )
+    browser.remote_sessions.requires_oauth.return_value = True
+    browser.remote_sessions.saved_password.return_value = None
+    authorize = mocker.patch(
+        "ui.remote_oauth_dialog.authorize_remote_profile",
+        return_value="fresh-credential",
+    )
+    remember = mocker.patch.object(dialog_handler, "_remember_remote_password")
+
+    dialog_handler.open_remote_connection_dialog()
+
+    authorize.assert_called_once_with(
+        dialog_handler.main_window, browser.remote_sessions, profile
+    )
+    browser.remote_sessions.open.assert_called_once_with(
+        profile, "fresh-credential"
+    )
+    remember.assert_called_once_with(browser, profile, "fresh-credential")
+    browser.open_remote_path.assert_called_once_with("gdrive://Drive/")
+
+
+def test_oauth_connection_falls_back_to_the_browser_when_vault_is_locked(
+    dialog_handler, mocker
+):
+    from app.remote.profiles import RemoteProfile
+    from app.remote.vault import RemoteVaultError
+
+    browser = _remote_browser()
+    dialog_handler.main_window.folder_browser = browser
+    dialog_handler.task_queue_manager.plugin_manager.get_remote_schemes.return_value = [
+        "gdrive"
+    ]
+    profile = RemoteProfile("Drive", "gdrive", "", 0)
+    dialog = MagicMock()
+    dialog.exec.return_value = QDialog.DialogCode.Accepted
+    dialog.get_connection.return_value = (profile, "")
+    mocker.patch(
+        "ui.remote_connection_dialog.RemoteConnectionDialog",
+        return_value=dialog,
+    )
+    browser.remote_sessions.requires_oauth.return_value = True
+    browser.remote_sessions.saved_password.side_effect = RemoteVaultError(
+        "locked"
+    )
+    authorize = mocker.patch(
+        "ui.remote_oauth_dialog.authorize_remote_profile",
+        return_value=None,
+    )
+
+    dialog_handler.open_remote_connection_dialog()
+
+    authorize.assert_called_once()
+    browser.remote_sessions.open.assert_not_called()
+    browser.open_remote_path.assert_not_called()
+
+
+def test_cancelled_oauth_authorization_does_not_open_the_panel(
+    dialog_handler, mocker
+):
+    from app.remote.profiles import RemoteProfile
+
+    browser = _remote_browser()
+    dialog_handler.main_window.folder_browser = browser
+    dialog_handler.task_queue_manager.plugin_manager.get_remote_schemes.return_value = [
+        "gdrive"
+    ]
+    profile = RemoteProfile("Drive", "gdrive", "", 0)
+    dialog = MagicMock()
+    dialog.exec.return_value = QDialog.DialogCode.Accepted
+    dialog.get_connection.return_value = (profile, "")
+    mocker.patch(
+        "ui.remote_connection_dialog.RemoteConnectionDialog",
+        return_value=dialog,
+    )
+    browser.remote_sessions.requires_oauth.return_value = True
+    browser.remote_sessions.saved_password.return_value = None
+    mocker.patch(
+        "ui.remote_oauth_dialog.authorize_remote_profile",
+        return_value=None,
+    )
+    remember = mocker.patch.object(dialog_handler, "_remember_remote_password")
+
+    dialog_handler.open_remote_connection_dialog()
+
+    browser.remote_sessions.open.assert_not_called()
+    remember.assert_not_called()
+    browser.open_remote_path.assert_not_called()

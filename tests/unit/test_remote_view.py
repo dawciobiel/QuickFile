@@ -803,3 +803,56 @@ def test_ssh_config_without_identity_file_prompts_for_the_password(
         ).format(profile="Configured")
     ]
     assert plugins.plugin.passwords == ["secret"]
+
+
+def test_oauth_profile_uses_the_saved_credential_without_authorizing(
+    view, remote_setup, monkeypatch
+):
+    _settings, _store, _profile, manager, _plugins = remote_setup
+    profile = RemoteProfile("Drive", "gdrive", "", 0)
+    monkeypatch.setattr(manager, "requires_oauth", lambda scheme: True)
+    monkeypatch.setattr(
+        manager, "saved_password", lambda profile: "stored-credential"
+    )
+    monkeypatch.setattr(
+        remote_view,
+        "authorize_remote_profile",
+        lambda *args: pytest.fail("OAuth dialog must not open"),
+    )
+
+    assert view._ask_password(profile) == "stored-credential"
+
+
+def test_oauth_profile_authorizes_when_there_is_no_saved_credential(
+    view, remote_setup, monkeypatch
+):
+    _settings, _store, _profile, manager, _plugins = remote_setup
+    profile = RemoteProfile("Drive", "gdrive", "", 0)
+    monkeypatch.setattr(manager, "requires_oauth", lambda scheme: True)
+    monkeypatch.setattr(manager, "saved_password", lambda profile: None)
+    calls = []
+
+    def authorize(parent, sessions, selected):
+        calls.append((parent, sessions, selected))
+        return "browser-credential"
+
+    monkeypatch.setattr(remote_view, "authorize_remote_profile", authorize)
+
+    assert view._ask_password(profile) == "browser-credential"
+    assert calls == [(view, manager, profile)]
+
+
+def test_oauth_profile_stops_when_authorization_is_cancelled(
+    view, remote_setup, monkeypatch
+):
+    _settings, _store, _profile, manager, _plugins = remote_setup
+    profile = RemoteProfile("Drive", "gdrive", "", 0)
+    monkeypatch.setattr(manager, "requires_oauth", lambda scheme: True)
+    monkeypatch.setattr(manager, "saved_password", lambda profile: None)
+    monkeypatch.setattr(
+        remote_view,
+        "authorize_remote_profile",
+        lambda *args: None,
+    )
+
+    assert view._ask_password(profile) is None

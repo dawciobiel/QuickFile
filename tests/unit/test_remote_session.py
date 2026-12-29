@@ -422,3 +422,250 @@ def test_changing_the_master_password_updates_the_keychain(tmp_path):
     manager.change_vault_master_password("new-master")
 
     assert keychain.master_password == "new-master"
+
+
+class FakePluginSettingsManager(FakeSettingsManager):
+    def __init__(self, plugin_settings=None):
+        super().__init__()
+        self.plugin_settings = dict(plugin_settings or {})
+
+    def get_plugin_settings(self, plugin_id):
+        return dict(self.plugin_settings.get(plugin_id, {}))
+
+    def set_plugin_settings(self, plugin_id, options):
+        self.plugin_settings[plugin_id] = dict(options)
+
+
+class SchemePluginManager:
+    def __init__(self, plugins):
+        self.plugins = dict(plugins)
+
+    def get_remote_filesystem_plugin(self, scheme):
+        return self.plugins.get(scheme)
+
+
+OAUTH_SCHEMA = {
+    "client_id": {
+        "type": "string",
+        "title": "OAuth client ID",
+        "default": "",
+    },
+    "client_secret": {
+        "type": "string",
+        "title": "OAuth client secret",
+        "default": "",
+        "secret": True,
+    },
+}
+
+
+class OAuthFakePlugin:
+    metadata = {
+        "id": "org.example.oauth",
+        "settings": {"schema": OAUTH_SCHEMA},
+    }
+
+    def __init__(self, auth_mode="oauth", credential="credential"):
+        self.auth_mode = auth_mode
+        self.credential = credential
+        self.configured = []
+        self.authorized = []
+        self.created = []
+        self.authorize_error = None
+
+    def configure(self, options):
+        self.configured.append(dict(options))
+
+    def get_auth_mode(self, scheme):
+        return self.auth_mode
+
+    def authorize(self, profile, cancel_event=None):
+        self.authorized.append((profile, cancel_event))
+        if self.authorize_error is not None:
+            raise self.authorize_error
+        return self.credential
+
+    def create_filesystem(self, profile, password):
+        self.created.append((profile, password))
+        return FakeFileSystem(profile, password)
+
+
+def make_oauth_manager(tmp_path, plugin=None, plugin_settings=None):
+    settings = FakePluginSettingsManager(plugin_settings)
+    store = RemoteProfileStore(settings)
+    profile = store.save(RemoteProfile("Drive", "gdrive", "", 0))
+    plugin = plugin or OAuthFakePlugin()
+    vault = RemotePasswordVault(str(tmp_path / "secrets.vault"))
+    manager = RemoteSessionManager(
+        SchemePluginManager({"gdrive": plugin}),
+        store,
+        vault,
+        settings_manager=settings,
+    )
+    return manager, profile, plugin, settings, vault
+
+
+def test_plugin_configuration_reads_public_settings_and_vault_secret(tmp_path):
+    manager, profile, plugin, _settings, _vault = make_oauth_manager(
+        tmp_path,
+        plugin_settings={
+            "org.example.oauth": {
+                "client_id": "public-id",
+                "client_secret": "leaked-in-settings",
+            }
+        },
+    )
+    manager.remember_plugin_secret(
+        "org.example.oauth", "client_secret", "vault-secret", "master-secret"
+    )
+
+    manager.open(profile, "credential")
+
+    assert plugin.configured[-1] == {
+        "client_id": "public-id",
+        "client_secret": "vault-secret",
+    }
+    assert plugin.created[-1][1] == "credential"
+
+
+def test_plugin_secrets_never_come_from_settings_or_a_locked_vault(tmp_path):
+    settings_data = {
+        "org.example.oauth": {
+            "client_id": "public-id",
+            "client_secret": "leaked-in-settings",
+        }
+    }
+    manager, profile, plugin, _settings, vault = make_oauth_manager(
+        tmp_path, plugin_settings=settings_data
+    )
+
+    manager.open(profile, "credential")
+    assert plugin.configured[-1] == {"client_id": "public-id"}
+
+    manager.remember_plugin_secret(
+        "org.example.oauth", "client_secret", "vault-secret", "master-secret"
+    )
+    manager.lock_vault()
+    manager.close("gdrive", profile.name)
+    manager.open(profile, "credential")
+    assert plugin.configured[-1] == {"client_id": "public-id"}
+    assert vault.is_unlocked is False
+
+
+def test_plugin_configuration_tolerates_a_broken_settings_store(tmp_path):
+    manager, profile, plugin, settings, _vault = make_oauth_manager(tmp_path)
+
+    def broken(plugin_id):
+        raise OSError("settings file unreadable")
+
+    settings.get_plugin_settings = broken
+    manager.open(profile, "credential")
+
+    assert plugin.configured[-1] == {}
+
+
+def test_scheme_capabilities_are_read_from_the_plugin(tmp_path):
+    manager, _profile, _plugin, _settings, _vault = make_oauth_manager(tmp_path)
+
+    assert manager.auth_mode("gdrive") == "oauth"
+    assert manager.requires_oauth("gdrive") is True
+    assert manager.plugin_secret_names("gdrive") == ["client_secret"]
+    assert manager.auth_mode("ftp") == "password"
+    assert manager.requires_oauth("ftp") is False
+    assert manager.plugin_secret_names("ftp") == []
+
+
+def test_a_password_plugin_reporting_bad_metadata_falls_back_gracefully(
+    tmp_path,
+):
+    class BrokenPlugin:
+        metadata = {"id": "broken", "settings": {"schema": {"bad": "field"}}}
+
+        def configure(self, options):
+            self.options = options
+
+        def get_auth_mode(self, scheme):
+            raise RuntimeError("boom")
+
+        def create_filesystem(self, profile, password):
+            return FakeFileSystem(profile, password)
+
+    settings = FakeSettingsManager()
+    store = RemoteProfileStore(settings)
+    profile = store.save(RemoteProfile("Work", "ftp", "ftp.example.com", 21))
+    manager = RemoteSessionManager(
+        SchemePluginManager({"ftp": BrokenPlugin()}), store
+    )
+
+    assert manager.auth_mode("ftp") == "password"
+    assert manager.plugin_secret_names("ftp") == []
+    assert manager.open(profile, "secret")._password == "secret"
+
+
+def test_authorize_returns_the_plugin_credential_and_forwards_cancel(
+    tmp_path,
+):
+    manager, profile, plugin, _settings, _vault = make_oauth_manager(tmp_path)
+    cancel_event = object()
+
+    credential = manager.authorize(profile, cancel_event=cancel_event)
+
+    assert credential == "credential"
+    assert plugin.authorized[-1][0]["protocol"] == "gdrive"
+    assert plugin.authorized[-1][1] is cancel_event
+
+
+def test_authorize_errors_are_wrapped_in_a_remote_session_error(tmp_path):
+    manager, profile, plugin, _settings, _vault = make_oauth_manager(tmp_path)
+    plugin.authorize_error = RuntimeError("denied")
+
+    with pytest.raises(RemoteSessionError, match="denied"):
+        manager.authorize(profile)
+
+
+def test_a_plugin_without_authorize_support_reports_it(tmp_path):
+    class PasswordOnlyPlugin:
+        def configure(self, options):
+            pass
+
+        def create_filesystem(self, profile, password):
+            return FakeFileSystem(profile, password)
+
+    settings = FakeSettingsManager()
+    store = RemoteProfileStore(settings)
+    profile = store.save(RemoteProfile("Drive", "gdrive", "", 0))
+    manager = RemoteSessionManager(
+        SchemePluginManager({"gdrive": PasswordOnlyPlugin()}), store
+    )
+
+    with pytest.raises(RemoteSessionError, match="does not support interactive"):
+        manager.authorize(profile)
+
+
+def test_plugin_secret_lifecycle_uses_the_encrypted_vault(tmp_path):
+    manager, profile, _plugin, _settings, vault = make_oauth_manager(tmp_path)
+
+    assert manager.vault_exists() is False
+    assert manager.saved_plugin_secret("org.example.oauth", "client_secret") is None
+    assert manager.forget_plugin_secret("org.example.oauth", "client_secret") is False
+
+    manager.remember_plugin_secret(
+        "org.example.oauth", "client_secret", "top-secret", "master-secret"
+    )
+    assert vault.is_unlocked is True
+    assert manager.saved_plugin_secret(
+        "org.example.oauth", "client_secret"
+    ) == "top-secret"
+    manager.open(profile, "credential")
+    assert _plugin.configured[-1]["client_secret"] == "top-secret"
+
+    manager.lock_vault()
+    with pytest.raises(RemoteVaultLocked):
+        manager.saved_plugin_secret("org.example.oauth", "client_secret")
+    assert manager.forget_plugin_secret("org.example.oauth", "client_secret") is False
+
+    assert manager.saved_plugin_secret(
+        "org.example.oauth", "client_secret", "master-secret"
+    ) == "top-secret"
+    assert manager.forget_plugin_secret("org.example.oauth", "client_secret") is True
+    assert manager.saved_plugin_secret("org.example.oauth", "client_secret") is None

@@ -25,8 +25,13 @@ from app.translation_manager import translation_manager
 FTP = "ftp"
 FTPS = "ftps"
 SFTP = "sftp"
+GDRIVE = "gdrive"
 
-REMOTE_SCHEMES = (FTP, FTPS, SFTP)
+REMOTE_SCHEMES = (FTP, FTPS, SFTP, GDRIVE)
+
+#: Schemes whose profiles do not have a server host or port; they authenticate
+#: through an OAuth flow supplied by the remote file system plugin.
+OAUTH_SCHEMES = frozenset({GDRIVE})
 
 #: Profile names end up in settings and in a URL, so keep them boring.
 PROFILE_NAME_PATTERN = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")

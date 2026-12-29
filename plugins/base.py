@@ -8,7 +8,8 @@ from PyQt6.QtCore import pyqtSignal, Qt, QAbstractTableModel, QModelIndex
 from PyQt6.QtGui import QColor, QPalette
 from PyQt6.QtWidgets import QWidget, QDialog, QAbstractItemView, QVBoxLayout, QStyledItemDelegate, QStyle
 
-from app.plugin_system.api import PluginBase
+from app.plugin_system.api import PluginBase, RemoteFileSystemError
+from app.translation_manager import translation_manager
 
 
 class FileOperationPlugin(PluginBase, ABC):
@@ -199,6 +200,34 @@ class RemoteFileSystemPlugin(FileOperationPlugin):
     def get_schemes(self) -> list[str]:
         """URL schemes handled by this plugin, e.g. ``["ftp", "ftps"]``."""
         pass
+
+    def configure(self, options: dict) -> None:
+        """Receives host-saved plugin settings before a session is opened.
+
+        Plugins that declare ``settings.schema`` in ``metadata.json`` use this
+        hook to read their non-secret options (for example the OAuth client ID
+        and secret of a cloud provider). The default implementation is a no-op
+        so existing remote plugins remain compatible.
+        """
+        self.plugin_options = dict(options or {})
+
+    def get_auth_mode(self, scheme: str) -> str:
+        """Returns ``"password"`` or ``"oauth"`` for a supported scheme."""
+        return "password"
+
+    def authorize(self, profile: dict, cancel_event=None) -> str:
+        """Runs an interactive authorization and returns a credential string.
+
+        Password-based plugins do not implement this hook. OAuth plugins
+        return the credential that is later passed to
+        :meth:`create_filesystem` (and may be stored in the encrypted vault).
+        """
+        raise RemoteFileSystemError(
+            translation_manager.translate(
+                "RemoteSession",
+                "The remote file system plugin does not support interactive authorization.",
+            )
+        )
 
     @abstractmethod
     def create_filesystem(self, profile: dict, password: str):

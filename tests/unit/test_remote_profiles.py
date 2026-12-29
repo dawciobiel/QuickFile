@@ -45,7 +45,7 @@ def make_profile(**overrides):
 
 @pytest.mark.parametrize(
     ("protocol", "port"),
-    [("ftp", 21), ("ftps", 21), ("sftp", 22)],
+    [("ftp", 21), ("ftps", 21), ("sftp", 22), ("gdrive", 0)],
 )
 def test_default_ports_match_the_protocol(protocol, port):
     assert DEFAULT_PORTS[protocol] == port
@@ -215,3 +215,27 @@ def test_old_profiles_without_a_private_key_still_load():
 def test_invalid_private_key_settings_are_rejected(overrides):
     with pytest.raises(RemoteProfileError):
         normalize_profile(make_profile(**overrides))
+
+
+def test_oauth_profiles_have_no_server_address_or_port():
+    profile = normalize_profile(
+        RemoteProfile(
+            "Drive",
+            "gdrive",
+            "ignored.example.com",
+            1234,
+            username="ignored",
+            start_path="/Docs",
+        )
+    )
+
+    assert profile.protocol == "gdrive"
+    assert profile.host == ""
+    assert profile.port == 0
+    assert profile.username == ""
+    assert profile.start_path == "/Docs"
+
+
+def test_oauth_profile_registration_still_requires_a_name():
+    with pytest.raises(RemoteProfileError):
+        normalize_profile(RemoteProfile("", "gdrive", "", 0))

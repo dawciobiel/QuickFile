@@ -59,6 +59,36 @@ def validate_schema(schema: Dict[str, Any]) -> None:
         _validate_field(name, field)
 
 
+def secret_field_names(schema: Optional[Dict[str, Any]]) -> list[str]:
+    """Return the names of schema fields marked as secrets.
+
+    Secret fields are never persisted in ``settings.json``; the host stores
+    them in the encrypted vault and only hands them to the plugin in memory.
+    """
+    if not isinstance(schema, dict):
+        return []
+    return [
+        name
+        for name, field in schema.items()
+        if isinstance(field, dict) and field.get("secret") is True
+    ]
+
+
+def split_secret_options(
+    schema: Optional[Dict[str, Any]], options: Optional[Dict[str, Any]]
+) -> tuple[Dict[str, Any], Dict[str, Any]]:
+    """Splits options into public settings and secret settings."""
+    values = dict(options or {})
+    names = set(secret_field_names(schema))
+    public = {
+        name: value for name, value in values.items() if name not in names
+    }
+    secrets = {
+        name: value for name, value in values.items() if name in names
+    }
+    return public, secrets
+
+
 def defaults_for(schema: Dict[str, Any]) -> Dict[str, Any]:
     """Return the default value of every field, validated."""
     return normalize_options(schema, {})
@@ -118,6 +148,14 @@ def _validate_field(name: str, field: Any) -> None:
         raise PluginSettingsError(
             translation_manager.translate(
                 "PluginSettings", "Setting {name!r} must have a default"
+            ).format(name=name)
+        )
+
+    if "secret" in field and not isinstance(field["secret"], bool):
+        raise PluginSettingsError(
+            translation_manager.translate(
+                "PluginSettings",
+                "Setting {name!r} secret flag must be a boolean",
             ).format(name=name)
         )
 

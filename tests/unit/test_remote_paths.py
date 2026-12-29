@@ -26,6 +26,7 @@ from app.remote.paths import (
         ("ftp", "/pub/docs", "ftp://server/pub/docs"),
         ("ftps", "/", "ftps://server/"),
         ("sftp", "/home/user", "sftp://server/home/user"),
+        ("gdrive", "/My Drive/report", "gdrive://server/My Drive/report"),
     ],
 )
 def test_remote_locations_round_trip(scheme, path, expected):

@@ -7,6 +7,8 @@
 import pytest
 
 from app.plugin_settings import PluginSettingsError
+from PyQt6.QtWidgets import QLineEdit
+
 from utils.plugin_settings_dialog import PluginSettingsDialog
 
 
@@ -88,3 +90,39 @@ def test_an_invalid_schema_is_rejected(qapp):
             "Broken",
             {"field": {"type": "unknown", "title": "Field", "default": "x"}},
         )
+
+
+SECRET_SCHEMA = {
+    "client_id": {
+        "type": "string",
+        "title": "OAuth client ID",
+        "default": "",
+    },
+    "client_secret": {
+        "type": "string",
+        "title": "OAuth client secret",
+        "default": "",
+        "secret": True,
+    },
+}
+
+
+def test_secret_fields_are_masked_in_the_form(qapp):
+    dialog = PluginSettingsDialog(
+        None,
+        "Google Drive",
+        SECRET_SCHEMA,
+        {"client_id": "public-id", "client_secret": "top-secret"},
+    )
+    try:
+        assert (
+            dialog._widgets["client_secret"].echoMode()
+            == QLineEdit.EchoMode.Password
+        )
+        assert (
+            dialog._widgets["client_id"].echoMode()
+            == QLineEdit.EchoMode.Normal
+        )
+        assert dialog.get_options()["client_secret"] == "top-secret"
+    finally:
+        dialog.deleteLater()
