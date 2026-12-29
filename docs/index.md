@@ -19,6 +19,7 @@ For developers and contributors.
 - [Coding Standards](developer_guide/coding_standards.md)
 - [Commit Guidelines](developer_guide/commits.md)
 - [Translation Workflow](developer_guide/translation.md)
+- [Code Signing and Notarization](architecture/code-signing.md)
 
 ## Project Management
 
