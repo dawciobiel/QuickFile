@@ -9,9 +9,11 @@ Specification: ``docs/architecture/plugins/ftp-filesystem.md``.
 
 import json
 
-from PyQt6.QtWidgets import QFileDialog, QMessageBox
+from PyQt6.QtWidgets import QDialog, QFileDialog, QMessageBox
 
 from app.remote.profiles import RemoteProfile, RemoteProfileStore, SETTINGS_KEY
+from app.remote.session import RemoteSessionManager
+from app.remote.vault import RemotePasswordVault
 from app.translation_manager import translation_manager
 from ui.remote_connection_dialog import RemoteConnectionDialog
 
@@ -412,3 +414,299 @@ def test_ssh_config_identity_shows_the_passphrase_label(
     assert dialog.password_label.text() == translation_manager.translate(
         "RemoteConnectionDialog", "Password:"
     )
+
+
+OAUTH_SCHEMA = {
+    "client_id": {
+        "type": "string",
+        "title": "OAuth client ID",
+        "default": "",
+    },
+    "client_secret": {
+        "type": "string",
+        "title": "OAuth client secret",
+        "default": "",
+        "secret": True,
+    },
+}
+
+
+class OAuthPlugin:
+    metadata = {
+        "id": "org.example.drive",
+        "settings": {"schema": OAUTH_SCHEMA},
+    }
+
+    def get_name(self):
+        return "Google Drive"
+
+    def get_auth_mode(self, scheme):
+        return "oauth" if scheme == "gdrive" else "password"
+
+
+class PluginManager:
+    def __init__(self, plugins):
+        self.plugins = dict(plugins)
+
+    def get_remote_filesystem_plugin(self, scheme):
+        return self.plugins.get(scheme)
+
+
+class PluginSettingsManager(FakeSettingsManager):
+    def __init__(self, plugin_settings=None):
+        super().__init__()
+        self.plugin_settings = dict(plugin_settings or {})
+
+    def get_plugin_settings(self, plugin_id):
+        return dict(self.plugin_settings.get(plugin_id, {}))
+
+    def set_plugin_settings(self, plugin_id, options):
+        self.plugin_settings[plugin_id] = dict(options)
+
+
+def _oauth_dialog(qtbot, tmp_path, plugin_settings=None):
+    settings = PluginSettingsManager(plugin_settings)
+    store = RemoteProfileStore(settings)
+    plugin = OAuthPlugin()
+    plugin_manager = PluginManager({"gdrive": plugin})
+    vault = RemotePasswordVault(str(tmp_path / "secrets.vault"))
+    sessions = RemoteSessionManager(
+        plugin_manager, store, vault, settings_manager=settings
+    )
+    dialog = RemoteConnectionDialog(
+        None,
+        store,
+        available_schemes=["ftp", "gdrive"],
+        settings_manager=settings,
+        plugin_manager=plugin_manager,
+        session_manager=sessions,
+    )
+    qtbot.addWidget(dialog)
+    return dialog, settings, store, sessions, vault, plugin
+
+
+def test_oauth_protocol_hides_server_fields_and_saves_no_credential(
+    qtbot, tmp_path
+):
+    dialog, _settings, store, _sessions, _vault, _plugin = _oauth_dialog(
+        qtbot, tmp_path
+    )
+    dialog.protocol_combo.setCurrentIndex(
+        dialog.protocol_combo.findData("gdrive")
+    )
+
+    assert dialog._form.isRowVisible(dialog._host_row) is False
+    assert dialog._form.isRowVisible(dialog._port_row) is False
+    assert dialog._form.isRowVisible(dialog._username_row) is False
+    assert dialog._form.isRowVisible(dialog._password_row) is False
+    assert dialog.remember_checkbox.isHidden() is False
+    assert dialog.plugin_settings_button.isHidden() is False
+    assert dialog.remember_checkbox.text() == translation_manager.translate(
+        "RemoteConnectionDialog",
+        "Remember authorization in the encrypted vault",
+    )
+
+    dialog.name_edit.setText("Cloud")
+    dialog.start_path_edit.setText("/Docs")
+    dialog.remember_checkbox.setChecked(True)
+    dialog._validate_and_accept()
+
+    profile, credential = dialog.get_connection()
+    assert profile.protocol == "gdrive"
+    assert profile.host == ""
+    assert profile.port == 0
+    assert profile.username == ""
+    assert profile.start_path == "/Docs"
+    assert credential == ""
+    assert dialog.remembers_password() is True
+    assert store.get("Cloud").protocol == "gdrive"
+    assert store.get("Cloud").host == ""
+
+
+def test_switching_from_oauth_to_ftp_restores_the_default_port(qtbot, tmp_path):
+    dialog, _settings, _store, _sessions, _vault, _plugin = _oauth_dialog(
+        qtbot, tmp_path
+    )
+    dialog.protocol_combo.setCurrentIndex(
+        dialog.protocol_combo.findData("gdrive")
+    )
+    assert dialog.port_spin.value() == 0
+
+    dialog.protocol_combo.setCurrentIndex(
+        dialog.protocol_combo.findData("ftp")
+    )
+
+    assert dialog.port_spin.value() == 21
+    assert dialog._form.isRowVisible(dialog._host_row) is True
+    assert dialog.plugin_settings_button.isHidden() is True
+
+
+def test_plugin_settings_store_public_options_in_settings_and_secret_in_vault(
+    qtbot, tmp_path, monkeypatch
+):
+    dialog, settings, _store, sessions, vault, _plugin = _oauth_dialog(
+        qtbot, tmp_path
+    )
+    dialog.protocol_combo.setCurrentIndex(
+        dialog.protocol_combo.findData("gdrive")
+    )
+    captured = {}
+
+    class FakeSettingsDialog:
+        def __init__(self, parent, name, schema, options):
+            captured["name"] = name
+            captured["schema"] = schema
+            captured["options"] = dict(options)
+
+        def exec(self):
+            return QDialog.DialogCode.Accepted
+
+        def get_options(self):
+            return {
+                "client_id": "public-id",
+                "client_secret": "top-secret",
+            }
+
+    monkeypatch.setattr(
+        "ui.remote_connection_dialog.PluginSettingsDialog",
+        FakeSettingsDialog,
+    )
+    prompts = []
+
+    def ask(parent, creating=False):
+        prompts.append(creating)
+        return "master-secret"
+
+    monkeypatch.setattr(
+        "ui.remote_connection_dialog.ask_master_password", ask
+    )
+
+    dialog._open_plugin_settings()
+
+    plugin_id = "org.example.drive"
+    assert captured["name"] == "Google Drive"
+    assert captured["options"] == {"client_id": ""}
+    assert settings.plugin_settings[plugin_id] == {
+        "client_id": "public-id"
+    }
+    assert "top-secret" not in json.dumps(settings.plugin_settings)
+    assert prompts == [True]
+    assert vault.exists() is True
+    assert sessions.vault_unlocked() is True
+    assert sessions.saved_plugin_secret(
+        plugin_id, "client_secret"
+    ) == "top-secret"
+
+
+def test_plugin_settings_loads_a_stored_secret_from_a_locked_vault(
+    qtbot, tmp_path, monkeypatch
+):
+    dialog, settings, _store, sessions, vault, _plugin = _oauth_dialog(
+        qtbot, tmp_path,
+        plugin_settings={
+            "org.example.drive": {"client_id": "public-id"}
+        },
+    )
+    dialog.protocol_combo.setCurrentIndex(
+        dialog.protocol_combo.findData("gdrive")
+    )
+    sessions.remember_plugin_secret(
+        "org.example.drive",
+        "client_secret",
+        "saved-secret",
+        "master-secret",
+    )
+    sessions.lock_vault()
+    loaded = {}
+
+    class FakeSettingsDialog:
+        def __init__(self, parent, name, schema, options):
+            loaded.update(options)
+
+        def exec(self):
+            return QDialog.DialogCode.Accepted
+
+        def get_options(self):
+            return dict(loaded)
+
+    monkeypatch.setattr(
+        "ui.remote_connection_dialog.PluginSettingsDialog",
+        FakeSettingsDialog,
+    )
+    monkeypatch.setattr(
+        "ui.remote_connection_dialog.ask_master_password",
+        lambda parent, creating=False: "master-secret",
+    )
+
+    dialog._open_plugin_settings()
+
+    assert loaded == {
+        "client_id": "public-id",
+        "client_secret": "saved-secret",
+    }
+    assert settings.plugin_settings == {
+        "org.example.drive": {"client_id": "public-id"}
+    }
+
+
+def test_cancelling_the_master_password_prompt_skips_plugin_settings(
+    qtbot, tmp_path, monkeypatch
+):
+    dialog, _settings, _store, sessions, _vault, _plugin = _oauth_dialog(
+        qtbot, tmp_path
+    )
+    dialog.protocol_combo.setCurrentIndex(
+        dialog.protocol_combo.findData("gdrive")
+    )
+    sessions.remember_plugin_secret(
+        "org.example.drive",
+        "client_secret",
+        "saved-secret",
+        "master-secret",
+    )
+    sessions.lock_vault()
+    monkeypatch.setattr(
+        "ui.remote_connection_dialog.ask_master_password",
+        lambda parent, creating=False: None,
+    )
+
+    class UnexpectedDialog:
+        def __init__(self, *args, **kwargs):
+            raise AssertionError("plugin settings dialog should not open")
+
+    monkeypatch.setattr(
+        "ui.remote_connection_dialog.PluginSettingsDialog",
+        UnexpectedDialog,
+    )
+
+    dialog._open_plugin_settings()
+
+
+def test_clearing_a_plugin_secret_unlocks_a_locked_vault_first(
+    qtbot, tmp_path, monkeypatch
+):
+    dialog, _settings, _store, sessions, _vault, _plugin = _oauth_dialog(
+        qtbot, tmp_path
+    )
+    sessions.remember_plugin_secret(
+        "org.example.drive",
+        "client_secret",
+        "saved-secret",
+        "master-secret",
+    )
+    sessions.lock_vault()
+    monkeypatch.setattr(
+        "ui.remote_connection_dialog.ask_master_password",
+        lambda parent, creating=False: "master-secret",
+    )
+
+    assert (
+        dialog._store_plugin_secrets(
+            "org.example.drive", {"client_secret": ""}
+        )
+        is True
+    )
+    assert sessions.vault_unlocked() is True
+    assert sessions.saved_plugin_secret(
+        "org.example.drive", "client_secret"
+    ) is None

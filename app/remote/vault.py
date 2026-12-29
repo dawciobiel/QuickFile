@@ -90,6 +90,10 @@ def _profile_key(protocol: str, profile_name: str) -> str:
     return f"{str(protocol).strip().lower()}:{str(profile_name).strip().casefold()}"
 
 
+def _plugin_secret_key(plugin_id: str, name: str) -> str:
+    return f"{str(plugin_id).strip()}/{str(name).strip()}"
+
+
 class RemotePasswordVault:
     """Reads and writes the encrypted password vault."""
 
@@ -126,7 +130,7 @@ class RemotePasswordVault:
             )
         key = bytearray(secrets.token_bytes(KEY_BYTES))
         header = self._new_header(bytes(key), master_password)
-        payload = {"profiles": {}}
+        payload = {"profiles": {}, "plugin_secrets": {}}
         self._key = key
         self._header = header
         self._payload = payload
@@ -203,15 +207,27 @@ class RemotePasswordVault:
                 )
             ) from error
         profiles = payload.get("profiles") if isinstance(payload, dict) else None
-        if not isinstance(profiles, dict) or not all(
-            isinstance(key, str) and isinstance(value, str)
-            for key, value in profiles.items()
+        plugin_secrets = (
+            payload.get("plugin_secrets", {}) if isinstance(payload, dict) else None
+        )
+        if (
+            not isinstance(profiles, dict)
+            or not all(
+                isinstance(key, str) and isinstance(value, str)
+                for key, value in profiles.items()
+            )
+            or not isinstance(plugin_secrets, dict)
+            or not all(
+                isinstance(key, str) and isinstance(value, str)
+                for key, value in plugin_secrets.items()
+            )
         ):
             raise RemoteVaultError(
                 translation_manager.translate(
                     "RemoteVault", "The password vault is damaged."
                 )
             )
+        payload["plugin_secrets"] = dict(plugin_secrets)
 
         self._key = bytearray(data_key)
         self._header = header
@@ -233,6 +249,15 @@ class RemotePasswordVault:
                 )
             )
         return self._payload["profiles"]
+
+    def _require_plugin_secrets(self) -> dict:
+        if self._key is None or self._header is None or self._payload is None:
+            raise RemoteVaultLocked(
+                translation_manager.translate(
+                    "RemoteVault", "The password vault is locked."
+                )
+            )
+        return self._payload["plugin_secrets"]
 
     def get(self, protocol: str, profile_name: str) -> str | None:
         profiles = self._require_unlocked()
@@ -260,10 +285,28 @@ class RemotePasswordVault:
         self._save_payload()
         return True
 
+    def get_plugin_secret(self, plugin_id: str, name: str) -> str | None:
+        secrets = self._require_plugin_secrets()
+        return secrets.get(_plugin_secret_key(plugin_id, name))
+
+    def set_plugin_secret(self, plugin_id: str, name: str, value: str) -> None:
+        secrets = self._require_plugin_secrets()
+        secrets[_plugin_secret_key(plugin_id, name)] = value
+        self._save_payload()
+
+    def delete_plugin_secret(self, plugin_id: str, name: str) -> bool:
+        secrets = self._require_plugin_secrets()
+        if secrets.pop(_plugin_secret_key(plugin_id, name), None) is None:
+            return False
+        self._save_payload()
+        return True
+
     def clear(self) -> None:
         """Removes every stored password but keeps the vault file."""
         profiles = self._require_unlocked()
+        secrets = self._require_plugin_secrets()
         profiles.clear()
+        secrets.clear()
         self._save_payload()
 
     def change_master_password(self, new_master_password: str) -> None:

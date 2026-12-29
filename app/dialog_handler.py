@@ -464,15 +464,41 @@ class DialogHandler:
         from ui.remote_connection_dialog import RemoteConnectionDialog
 
         schemes = []
+        plugin_manager = None
         if self.task_queue_manager is not None:
-            schemes = self.task_queue_manager.plugin_manager.get_remote_schemes()
+            plugin_manager = getattr(
+                self.task_queue_manager, "plugin_manager", None
+            )
+            if plugin_manager is not None:
+                schemes = plugin_manager.get_remote_schemes()
         dialog = RemoteConnectionDialog(
-            self.main_window, browser.remote_profiles, schemes
+            self.main_window,
+            browser.remote_profiles,
+            schemes,
+            settings_manager=self.settings_manager,
+            plugin_manager=plugin_manager,
+            session_manager=browser.remote_sessions,
         )
         if dialog.exec() != QDialog.DialogCode.Accepted:
             return
 
         profile, password = dialog.get_connection()
+        if browser.remote_sessions.requires_oauth(profile.protocol) is True:
+            from ui.remote_oauth_dialog import authorize_remote_profile
+
+            # A saved authorization is reused when the vault is already open
+            # or can be unlocked from the system keychain. Otherwise the user
+            # signs in again in the browser.
+            try:
+                password = browser.remote_sessions.saved_password(profile)
+            except RemoteVaultError:
+                password = None
+            if password is None:
+                password = authorize_remote_profile(
+                    self.main_window, browser.remote_sessions, profile
+                )
+            if password is None:
+                return
         try:
             browser.remote_sessions.open(profile, password)
         except RemoteSessionError as error:

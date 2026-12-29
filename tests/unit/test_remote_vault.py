@@ -178,3 +178,60 @@ def test_list_entries_returns_profile_keys_without_passwords(tmp_path):
     vault.set("ftps", "Backup", "other-secret")
 
     assert vault.list_entries() == [("ftp", "work"), ("ftps", "backup")]
+
+
+def test_plugin_secrets_have_their_own_namespace(tmp_path):
+    vault = _vault(tmp_path)
+    vault.create("master-secret")
+
+    vault.set("gdrive", "Drive", "profile-secret")
+    vault.set_plugin_secret("org.quickfile.google_drive", "client_secret", "client-secret")
+
+    assert vault.get_plugin_secret("org.quickfile.google_drive", "client_secret") == "client-secret"
+    assert vault.get_plugin_secret("org.quickfile.google_drive", "missing") is None
+    assert vault.list_entries() == [("gdrive", "drive")]
+    assert vault.get("gdrive", "Drive") == "profile-secret"
+
+    vault.lock()
+    with pytest.raises(RemoteVaultLocked):
+        vault.get_plugin_secret("org.quickfile.google_drive", "client_secret")
+
+    vault.unlock("master-secret")
+    assert vault.delete_plugin_secret("org.quickfile.google_drive", "client_secret") is True
+    assert vault.delete_plugin_secret("org.quickfile.google_drive", "client_secret") is False
+    assert vault.get_plugin_secret("org.quickfile.google_drive", "client_secret") is None
+
+
+def test_clear_and_change_master_password_keep_plugin_secrets_consistent(tmp_path):
+    vault = _vault(tmp_path)
+    vault.create("old-master")
+    vault.set_plugin_secret("plugin", "secret", "value")
+
+    vault.change_master_password("new-master")
+    vault.lock()
+    with pytest.raises(RemoteVaultError):
+        vault.unlock("old-master")
+    vault.unlock("new-master")
+    assert vault.get_plugin_secret("plugin", "secret") == "value"
+
+    vault.clear()
+    assert vault.get_plugin_secret("plugin", "secret") is None
+
+
+def test_vaults_from_before_plugin_secrets_still_open_and_upgrade(tmp_path):
+    vault = _vault(tmp_path)
+    vault.create("master-secret")
+    vault.set("ftp", "Work", "server-secret")
+    vault._payload.pop("plugin_secrets")
+    vault._save_payload()
+    vault.lock()
+
+    legacy = _vault(tmp_path)
+    legacy.unlock("master-secret")
+
+    assert legacy.get("ftp", "Work") == "server-secret"
+    assert legacy.get_plugin_secret("plugin", "secret") is None
+    legacy.set_plugin_secret("plugin", "secret", "new-secret")
+    legacy.lock()
+    legacy.unlock("master-secret")
+    assert legacy.get_plugin_secret("plugin", "secret") == "new-secret"

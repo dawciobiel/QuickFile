@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import logging
 
+from app.plugin_settings import schema_for_plugin, secret_field_names
 from app.plugin_system.api import RemoteAuthenticationError
 from app.remote.profiles import RemoteProfile, RemoteProfileStore
 from app.remote.vault import (
@@ -37,6 +38,7 @@ class RemoteSessionManager:
         keychain=None,
         host_key_prompt=None,
         certificate_prompt=None,
+        settings_manager=None,
     ):
         self._plugin_manager = plugin_manager
         self._profile_store = profile_store
@@ -44,7 +46,121 @@ class RemoteSessionManager:
         self._keychain = keychain
         self._host_key_prompt = host_key_prompt
         self._certificate_prompt = certificate_prompt
+        self._settings_manager = settings_manager
         self._sessions = {}
+
+    def _plugin_for(self, scheme: str):
+        plugin = self._plugin_manager.get_remote_filesystem_plugin(scheme)
+        if plugin is None:
+            raise RemoteSessionError(
+                translation_manager.translate(
+                    "RemoteSession",
+                    "No remote file system plugin handles '{protocol}'.",
+                ).format(protocol=scheme)
+            )
+        self._configure_plugin(plugin)
+        return plugin
+
+    def _configure_plugin(self, plugin) -> None:
+        configure = getattr(plugin, "configure", None)
+        if not callable(configure):
+            return
+        metadata = getattr(plugin, "metadata", None) or {}
+        plugin_id = metadata.get("id")
+        schema = schema_for_plugin(plugin)
+        secret_names = secret_field_names(schema)
+        options = {}
+        if self._settings_manager is not None and plugin_id:
+            try:
+                options = dict(
+                    self._settings_manager.get_plugin_settings(plugin_id)
+                    or {}
+                )
+            except Exception:  # noqa: BLE001 - a broken settings store must not block
+                logging.warning(
+                    "Could not read plugin settings for %s", plugin_id,
+                    exc_info=True,
+                )
+        # Secrets never come from settings.json, even if an older version
+        # stored one there; they are read from the unlocked vault only.
+        for name in secret_names:
+            options.pop(name, None)
+        if (
+            plugin_id
+            and secret_names
+            and self._vault is not None
+            and self._vault.exists()
+            and self._vault.is_unlocked
+        ):
+            for name in secret_names:
+                try:
+                    value = self._vault.get_plugin_secret(plugin_id, name)
+                except RemoteVaultError:
+                    continue
+                if value is not None:
+                    options[name] = value
+        configure(dict(options))
+
+    def plugin_secret_names(self, scheme: str) -> list[str]:
+        """Secret option names declared by the plugin for a scheme."""
+        getter = getattr(
+            self._plugin_manager, "get_remote_filesystem_plugin", None
+        )
+        if not callable(getter):
+            return []
+        try:
+            plugin = getter(scheme)
+        except Exception:  # noqa: BLE001 - keep existing schemes working
+            return []
+        if plugin is None:
+            return []
+        return secret_field_names(schema_for_plugin(plugin))
+
+    def auth_mode(self, scheme: str) -> str:
+        """Returns the authentication mode declared by a scheme's plugin."""
+        try:
+            plugin = self._plugin_manager.get_remote_filesystem_plugin(
+                scheme
+            )
+        except Exception:  # noqa: BLE001 - fall back to password flow
+            plugin = None
+        if plugin is None:
+            return "password"
+        getter = getattr(plugin, "get_auth_mode", None)
+        if not callable(getter):
+            return "password"
+        try:
+            return str(getter(scheme) or "password").lower()
+        except Exception:  # noqa: BLE001 - keep existing schemes working
+            logging.warning(
+                "Could not read the authentication mode for '%s'", scheme,
+                exc_info=True,
+            )
+            return "password"
+
+    def requires_oauth(self, scheme: str) -> bool:
+        return self.auth_mode(scheme) == "oauth"
+
+    def authorize(self, profile: RemoteProfile, cancel_event=None) -> str:
+        """Runs a plugin's interactive authorization and returns its credential."""
+        plugin = self._plugin_for(profile.protocol)
+        authorize = getattr(plugin, "authorize", None)
+        if not callable(authorize):
+            raise RemoteSessionError(
+                translation_manager.translate(
+                    "RemoteSession",
+                    "The remote file system plugin does not support interactive authorization.",
+                )
+            )
+        try:
+            return authorize(profile.to_dict(), cancel_event=cancel_event)
+        except Exception as error:
+            raise RemoteSessionError(
+                translation_manager.translate(
+                    "RemoteSession",
+                    "Could not authorize remote connection '{profile}': {error}",
+                ).format(profile=profile.name, error=error)
+            ) from error
 
     def _install_prompts(self, filesystem) -> None:
         host_key_setter = getattr(filesystem, "set_host_key_prompt", None)
@@ -93,6 +209,39 @@ class RemoteSessionManager:
 
     def vault_unlocked(self) -> bool:
         return self._vault is not None and self._vault.is_unlocked
+
+    def _ensure_vault_unlocked(
+        self, master_password: str | None = None, *, create_missing: bool = False
+    ) -> RemotePasswordVault:
+        vault = self._require_vault()
+        if not vault.exists():
+            if not create_missing:
+                raise RemoteVaultLocked(
+                    translation_manager.translate(
+                        "RemoteVault", "The password vault is locked."
+                    )
+                )
+            if master_password is None:
+                raise RemoteVaultError(
+                    translation_manager.translate(
+                        "RemoteVault",
+                        "A master password is required to create the vault.",
+                    )
+                )
+            vault.create(master_password)
+            self._remember_master_password(master_password)
+            return vault
+        if not vault.is_unlocked:
+            if master_password is not None:
+                vault.unlock(master_password)
+                self._remember_master_password(master_password)
+            elif not self.try_unlock_from_keychain():
+                raise RemoteVaultLocked(
+                    translation_manager.translate(
+                        "RemoteVault", "The password vault is locked."
+                    )
+                )
+        return vault
 
     def _remember_master_password(self, master_password: str | None) -> None:
         if master_password and self._keychain is not None:
@@ -187,17 +336,8 @@ class RemoteSessionManager:
         """Returns a stored password, unlocking the vault when needed."""
         if self._vault is None or not self._vault.exists():
             return None
-        if not self._vault.is_unlocked:
-            if master_password is not None:
-                self._vault.unlock(master_password)
-                self._remember_master_password(master_password)
-            elif not self.try_unlock_from_keychain():
-                raise RemoteVaultLocked(
-                    translation_manager.translate(
-                        "RemoteVault", "The password vault is locked."
-                    )
-                )
-        return self._vault.get(profile.protocol, profile.name)
+        vault = self._ensure_vault_unlocked(master_password)
+        return vault.get(profile.protocol, profile.name)
 
     def remember_password(
         self,
@@ -206,33 +346,43 @@ class RemoteSessionManager:
         master_password: str | None = None,
     ) -> None:
         """Stores a password, creating or unlocking the vault when needed."""
-        if self._vault is None:
-            raise RemoteVaultError(
-                translation_manager.translate(
-                    "RemoteVault", "The password vault is not available."
-                )
-            )
-        if not self._vault.exists():
-            if master_password is None:
-                raise RemoteVaultError(
-                    translation_manager.translate(
-                        "RemoteVault",
-                        "A master password is required to create the vault.",
-                    )
-                )
-            self._vault.create(master_password)
-            self._remember_master_password(master_password)
-        elif not self._vault.is_unlocked:
-            if master_password is not None:
-                self._vault.unlock(master_password)
-                self._remember_master_password(master_password)
-            elif not self.try_unlock_from_keychain():
-                raise RemoteVaultLocked(
-                    translation_manager.translate(
-                        "RemoteVault", "The password vault is locked."
-                    )
-                )
-        self._vault.set(profile.protocol, profile.name, password)
+        vault = self._ensure_vault_unlocked(
+            master_password, create_missing=True
+        )
+        vault.set(profile.protocol, profile.name, password)
+
+    def saved_plugin_secret(
+        self,
+        plugin_id: str,
+        name: str,
+        master_password: str | None = None,
+    ) -> str | None:
+        """Returns a plugin secret, unlocking the vault when needed."""
+        if self._vault is None or not self._vault.exists():
+            return None
+        vault = self._ensure_vault_unlocked(master_password)
+        return vault.get_plugin_secret(plugin_id, name)
+
+    def remember_plugin_secret(
+        self,
+        plugin_id: str,
+        name: str,
+        value: str,
+        master_password: str | None = None,
+    ) -> None:
+        """Stores a plugin secret, creating or unlocking the vault when needed."""
+        vault = self._ensure_vault_unlocked(
+            master_password, create_missing=True
+        )
+        vault.set_plugin_secret(plugin_id, name, value)
+
+    def forget_plugin_secret(self, plugin_id: str, name: str) -> bool:
+        """Removes a plugin secret; returns whether one was stored."""
+        if self._vault is None or not self._vault.exists():
+            return False
+        if not self._vault.is_unlocked and not self.try_unlock_from_keychain():
+            return False
+        return self._vault.delete_plugin_secret(plugin_id, name)
 
     def forget_password(self, profile: RemoteProfile) -> bool:
         """Removes a stored password; returns whether one was stored."""
@@ -258,13 +408,7 @@ class RemoteSessionManager:
         if existing is not None:
             return existing
 
-        plugin = self._plugin_manager.get_remote_filesystem_plugin(profile.protocol)
-        if plugin is None:
-            raise RemoteSessionError(
-                translation_manager.translate("RemoteSession", "No remote file system plugin handles '{protocol}'.").format(
-                    protocol=profile.protocol
-                )
-            )
+        plugin = self._plugin_for(profile.protocol)
 
         try:
             filesystem = plugin.create_filesystem(profile.to_dict(), password)

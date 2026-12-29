@@ -11,6 +11,7 @@ from app.plugin_settings import (
     PluginSettingsError,
     normalize_options,
     schema_for_plugin,
+    split_secret_options,
 )
 from app.plugin_system.api import Capability
 from app.settings_manager import SettingsManager
@@ -157,7 +158,13 @@ class CreateArchiveDialog(QDialog):
         if dialog.exec() == QDialog.DialogCode.Accepted:
             options = dialog.get_options()
             self.plugin_options[plugin_id] = options
-            self.settings_manager.set_plugin_settings(plugin_id, options)
+            # Secret fields belong in the encrypted vault, never in
+            # settings.json. Archive plugins have no vault integration yet,
+            # so their secret values stay in memory for this session only.
+            public_options, _secrets = split_secret_options(schema, options)
+            self.settings_manager.set_plugin_settings(
+                plugin_id, public_options
+            )
 
     def on_queue_clicked(self):
         self.add_to_queue = True

@@ -280,6 +280,19 @@ zawsze miał deterministyczną wartość początkową. Schemat jest walidowany p
 `app/plugin_settings.py`; nieznany `type`, brak `default`, wartość poza zakresem albo
 `default` spoza `choices` to błąd konfiguracji.
 
+Pole może mieć opcjonalną flagę `"secret": true` (tylko wartość logiczna). Host pokazuje
+takie pole jako zamaskowane (`EchoMode.Password`), a przy zapisie rozdziela opcje przez
+`split_secret_options()`:
+
+*   wartości publiczne trafiają do `settings.json` pod `plugin_settings.<plugin_id>`,
+*   wartości sekretne nigdy nie są zapisywane w `settings.json` — trafiają do
+    zaszyfrowanego magazynu (`RemotePasswordVault`, przestrzeń `plugin_secrets`) kluczem
+    `plugin_id/name`, o ile plugin ma integrację z magazynem; wtyczki archiwów bez
+    magazynu trzymają je tylko w pamięci bieżącej sesji,
+*   `RemoteSessionManager._configure_plugin()` przekazuje pluginowi wyłącznie opcje
+    publiczne z ustawień oraz sekrety odczytane z odblokowanego magazynu; sekrety
+    przypadkowo zapisane w `settings.json` są ignorowane.
+
 Zasady:
 
 *   Wartości są zapisywane w `settings.json` pod `plugin_settings.<plugin_id>`, a nie pod nazwą
@@ -457,7 +470,11 @@ Wtyczka działa w procesie hosta (`sandboxed: false`), ponieważ zwraca żywy
 obiekt połączenia, a nie zadanie IPC.
 
 * `get_schemes() -> list[str]`: Schematy URL obsługiwane przez wtyczkę, np. `["ftp", "ftps"]`.
-* `create_filesystem(profile: dict, password: str) -> RemoteFileSystem`: Tworzy providera dla profilu; hasło jest przekazywane tylko w pamięci.
+* `configure(options: dict) -> None`: Opcjonalny hook wywoływany przed otwarciem sesji; otrzymuje opcje publiczne z `settings.json` oraz sekrety z odblokowanego magazynu (bez zapisu do `settings.json`).
+* `get_auth_mode(scheme: str) -> str`: `"password"` (domyślnie) albo `"oauth"`; tryb OAuth ukrywa w dialogu pola serwera, portu i użytkownika oraz uruchamia autoryzację zamiast pytania o hasło.
+* `authorize(profile: dict, cancel_event=None) -> str`: Opcjonalny hook interaktywnej autoryzacji OAuth; zwraca credential przekazywany później do `create_filesystem()`. Domyślna implementacja zgłasza przetłumaczony `RemoteFileSystemError`.
+* `create_filesystem(profile: dict, password: str) -> RemoteFileSystem`: Tworzy providera dla profilu; hasło lub credential OAuth jest przekazywane tylko w pamięci.
+* Profile OAuth (`gdrive://`) nie mają `host`, `port` ani `username`; nazwa profilu i ścieżka startowa działają jak dla FTP/SFTP. Sposób konfiguracji i ograniczenia Google Drive opisuje `docs/architecture/plugins/google-drive.md`.
 
 Provider implementuje `listdir(path)`, `home()` i `close()`, transfery
 `download_file()`/`upload_file()` oraz strumieniowe

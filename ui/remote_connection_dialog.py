@@ -33,7 +33,20 @@ from PyQt6.QtWidgets import (
     QVBoxLayout,
 )
 
-from app.remote.paths import FTP, FTPS, REMOTE_SCHEMES, SFTP
+from app.plugin_settings import (
+    PluginSettingsError,
+    normalize_options,
+    schema_for_plugin,
+    secret_field_names,
+    split_secret_options,
+)
+from app.remote.paths import (
+    FTP,
+    FTPS,
+    OAUTH_SCHEMES,
+    REMOTE_SCHEMES,
+    SFTP,
+)
 from app.remote.profiles import (
     DEFAULT_PORTS,
     RemoteProfile,
@@ -41,7 +54,10 @@ from app.remote.profiles import (
     normalize_profile,
 )
 from app.remote.ssh_config import profile_identity_file
+from app.remote.vault import RemoteVaultError
 from app.translation_manager import translation_manager
+from ui.vault_password_dialog import ask_master_password
+from utils.plugin_settings_dialog import PluginSettingsDialog
 
 
 class RemoteConnectionDialog(QDialog):
@@ -51,9 +67,15 @@ class RemoteConnectionDialog(QDialog):
         profile_store=None,
         available_schemes=None,
         profile: RemoteProfile | None = None,
+        settings_manager=None,
+        plugin_manager=None,
+        session_manager=None,
     ):
         super().__init__(parent)
         self._profile_store = profile_store
+        self._settings_manager = settings_manager
+        self._plugin_manager = plugin_manager
+        self._session_manager = session_manager
         self._result = None
         self.setWindowTitle(translation_manager.translate("RemoteConnectionDialog", "Remote Connection"))
         self.setModal(True)
@@ -87,15 +109,18 @@ class RemoteConnectionDialog(QDialog):
             self.protocol_combo.addItem(scheme.upper(), scheme)
         form.addRow(translation_manager.translate("RemoteConnectionDialog", "Protocol:"), self.protocol_combo)
 
+        self._host_row = form.rowCount()
         self.host_edit = QLineEdit()
         self.host_edit.setPlaceholderText(translation_manager.translate("RemoteConnectionDialog", "example.com"))
         form.addRow(translation_manager.translate("RemoteConnectionDialog", "Server:"), self.host_edit)
 
+        self._port_row = form.rowCount()
         self.port_spin = QSpinBox()
-        self.port_spin.setRange(1, 65535)
+        self.port_spin.setRange(0, 65535)
         self.port_spin.setValue(DEFAULT_PORTS[FTP])
         form.addRow(translation_manager.translate("RemoteConnectionDialog", "Port:"), self.port_spin)
 
+        self._username_row = form.rowCount()
         self.username_edit = QLineEdit()
         form.addRow(translation_manager.translate("RemoteConnectionDialog", "User:"), self.username_edit)
 
@@ -145,6 +170,16 @@ class RemoteConnectionDialog(QDialog):
 
         layout.addLayout(form)
 
+        self.plugin_settings_button = QPushButton(
+            translation_manager.translate(
+                "RemoteConnectionDialog", "Plugin settings..."
+            )
+        )
+        self.plugin_settings_button.clicked.connect(
+            self._open_plugin_settings
+        )
+        layout.addWidget(self.plugin_settings_button)
+
         self.hint_label = QLabel()
         self.hint_label.setWordWrap(True)
         layout.addWidget(self.hint_label)
@@ -188,6 +223,186 @@ class RemoteConnectionDialog(QDialog):
     def _current_scheme(self) -> str:
         return self.protocol_combo.currentData() or self._schemes[0]
 
+    def _plugin_for_scheme(self, scheme: str):
+        if self._plugin_manager is None:
+            return None
+        getter = getattr(
+            self._plugin_manager, "get_remote_filesystem_plugin", None
+        )
+        if not callable(getter):
+            return None
+        try:
+            return getter(scheme)
+        except Exception:  # noqa: BLE001 - fall back to built-in knowledge
+            return None
+
+    def _is_oauth_scheme(self, scheme: str) -> bool:
+        plugin = self._plugin_for_scheme(scheme)
+        getter = getattr(plugin, "get_auth_mode", None)
+        if callable(getter):
+            try:
+                return str(getter(scheme) or "").lower() == "oauth"
+            except Exception:  # noqa: BLE001
+                pass
+        return scheme in OAUTH_SCHEMES
+
+    def _schema_for_scheme(self, scheme: str):
+        plugin = self._plugin_for_scheme(scheme)
+        if plugin is None:
+            return None, None
+        return plugin, schema_for_plugin(plugin)
+
+    def _load_plugin_secrets(self, plugin_id, schema):
+        """Loads stored secret options; returns ``None`` if cancelled."""
+        secrets = {}
+        names = secret_field_names(schema)
+        if not names or self._session_manager is None:
+            return secrets
+        if not self._session_manager.vault_exists():
+            return secrets
+        if not self._session_manager.vault_unlocked():
+            if not self._session_manager.try_unlock_from_keychain():
+                master_password = ask_master_password(self, creating=False)
+                if master_password is None:
+                    return None
+                try:
+                    self._session_manager.unlock_vault(master_password)
+                except RemoteVaultError as error:
+                    QMessageBox.warning(
+                        self,
+                        translation_manager.translate(
+                            "RemoteConnectionDialog", "Encrypted Vault"
+                        ),
+                        str(error),
+                    )
+                    return None
+        for name in names:
+            try:
+                value = self._session_manager.saved_plugin_secret(
+                    plugin_id, name
+                )
+            except RemoteVaultError:
+                continue
+            if value is not None:
+                secrets[name] = value
+        return secrets
+
+    def _store_plugin_secrets(self, plugin_id, updates):
+        """Stores changed plugin secrets; returns whether saving may proceed."""
+        sessions = self._session_manager
+        if sessions is None:
+            QMessageBox.warning(
+                self,
+                translation_manager.translate(
+                    "RemoteConnectionDialog", "Encrypted Vault"
+                ),
+                translation_manager.translate(
+                    "RemoteVault", "The password vault is not available."
+                ),
+            )
+            return False
+        master_password = None
+        try:
+            vault_exists = sessions.vault_exists()
+            vault_unlocked = sessions.vault_unlocked()
+            if any(updates.values()):
+                if not vault_exists:
+                    master_password = ask_master_password(
+                        self, creating=True
+                    )
+                    if master_password is None:
+                        return False
+                elif not vault_unlocked:
+                    if not sessions.try_unlock_from_keychain():
+                        master_password = ask_master_password(
+                            self, creating=False
+                        )
+                        if master_password is None:
+                            return False
+            elif vault_exists and not vault_unlocked:
+                if not sessions.try_unlock_from_keychain():
+                    master_password = ask_master_password(
+                        self, creating=False
+                    )
+                    if master_password is None:
+                        return False
+            if (
+                master_password is not None
+                and vault_exists
+                and not sessions.vault_unlocked()
+            ):
+                sessions.unlock_vault(master_password)
+            for name, value in updates.items():
+                if value:
+                    sessions.remember_plugin_secret(
+                        plugin_id, name, value, master_password
+                    )
+                else:
+                    sessions.forget_plugin_secret(plugin_id, name)
+        except RemoteVaultError as error:
+            QMessageBox.warning(
+                self,
+                translation_manager.translate(
+                    "RemoteConnectionDialog", "Encrypted Vault"
+                ),
+                str(error),
+            )
+            return False
+        return True
+
+    def _open_plugin_settings(self):
+        plugin, schema = self._schema_for_scheme(self._current_scheme())
+        if plugin is None or not schema:
+            return
+        if self._settings_manager is None:
+            return
+        plugin_id = (getattr(plugin, "metadata", None) or {}).get("id")
+        if not plugin_id:
+            return
+        try:
+            stored = self._settings_manager.get_plugin_settings(plugin_id)
+            normalized = normalize_options(schema, stored)
+            public_options, _stored_secrets = split_secret_options(
+                schema, normalized
+            )
+            current_secrets = self._load_plugin_secrets(plugin_id, schema)
+            if current_secrets is None:
+                return
+            options = dict(public_options)
+            for name in secret_field_names(schema):
+                options.pop(name, None)
+            options.update(current_secrets)
+            dialog = PluginSettingsDialog(
+                self, plugin.get_name(), schema, options
+            )
+        except PluginSettingsError:
+            QMessageBox.warning(
+                self,
+                translation_manager.translate(
+                    "PluginSettings", "Invalid settings"
+                ),
+                translation_manager.translate(
+                    "PluginSettings",
+                    "This plugin has an invalid settings schema.",
+                ),
+            )
+            return
+        if dialog.exec() == QDialog.DialogCode.Accepted:
+            edited = dialog.get_options()
+            public_options, secrets = split_secret_options(schema, edited)
+            updates = {
+                name: value
+                for name, value in secrets.items()
+                if (current_secrets.get(name, "") or "") != value
+            }
+            if updates and not self._store_plugin_secrets(
+                plugin_id, updates
+            ):
+                return
+            self._settings_manager.set_plugin_settings(
+                plugin_id, public_options
+            )
+
     def _on_protocol_changed(self):
         scheme = self._current_scheme()
         new_default = DEFAULT_PORTS.get(scheme, 21)
@@ -216,7 +431,36 @@ class RemoteConnectionDialog(QDialog):
         )
 
     def _update_credential_fields(self):
-        is_sftp = self._current_scheme() == SFTP
+        scheme = self._current_scheme()
+        is_oauth = self._is_oauth_scheme(scheme)
+        _plugin, schema = self._schema_for_scheme(scheme)
+        self.plugin_settings_button.setVisible(
+            bool(schema) and self._settings_manager is not None
+        )
+        self._form.setRowVisible(self._host_row, not is_oauth)
+        self._form.setRowVisible(self._port_row, not is_oauth)
+        self._form.setRowVisible(self._username_row, not is_oauth)
+        if is_oauth:
+            self._form.setRowVisible(self._ssh_config_row, False)
+            self._form.setRowVisible(self._agent_row, False)
+            self._form.setRowVisible(self._private_key_row, False)
+            self._form.setRowVisible(self._password_row, False)
+            self.remember_checkbox.setVisible(True)
+            self.hint_label.setText(
+                translation_manager.translate(
+                    "RemoteConnectionDialog",
+                    "Configure the OAuth client in Plugin settings, then "
+                    "connect to authorize in your browser.",
+                )
+            )
+            self.remember_checkbox.setText(
+                translation_manager.translate(
+                    "RemoteConnectionDialog",
+                    "Remember authorization in the encrypted vault",
+                )
+            )
+            return
+        is_sftp = scheme == SFTP
         use_agent = is_sftp and self.use_agent_checkbox.isChecked()
         self._form.setRowVisible(self._ssh_config_row, is_sftp)
         self._form.setRowVisible(self._agent_row, is_sftp)
@@ -322,21 +566,28 @@ class RemoteConnectionDialog(QDialog):
 
     def build_profile(self) -> RemoteProfile:
         scheme = self._current_scheme()
-        use_agent = scheme == SFTP and self.use_agent_checkbox.isChecked()
+        is_oauth = self._is_oauth_scheme(scheme)
+        use_agent = (
+            scheme == SFTP
+            and not is_oauth
+            and self.use_agent_checkbox.isChecked()
+        )
         use_ssh_config = (
-            scheme == SFTP and self.ssh_config_checkbox.isChecked()
+            scheme == SFTP
+            and not is_oauth
+            and self.ssh_config_checkbox.isChecked()
         )
         private_key = (
             self.private_key_edit.text().strip()
-            if scheme == SFTP and not use_agent
+            if scheme == SFTP and not is_oauth and not use_agent
             else ""
         )
         profile = RemoteProfile(
             name=self.name_edit.text(),
             protocol=scheme,
-            host=self.host_edit.text(),
-            port=self.port_spin.value(),
-            username=self.username_edit.text(),
+            host="" if is_oauth else self.host_edit.text(),
+            port=0 if is_oauth else self.port_spin.value(),
+            username="" if is_oauth else self.username_edit.text(),
             start_path=self.start_path_edit.text() or "/",
             private_key=private_key,
             use_agent=use_agent,
@@ -373,9 +624,13 @@ class RemoteConnectionDialog(QDialog):
                 QMessageBox.warning(self, translation_manager.translate("RemoteConnectionDialog", "Remote Connection"), str(error))
                 return
 
-        self._result = (
-            (profile, "" if profile.use_agent else self.password_edit.text())
-        )
+        if self._is_oauth_scheme(profile.protocol):
+            credential = ""
+        elif profile.use_agent:
+            credential = ""
+        else:
+            credential = self.password_edit.text()
+        self._result = (profile, credential)
         self.accept()
 
     def get_connection(self):
@@ -384,6 +639,8 @@ class RemoteConnectionDialog(QDialog):
 
     def remembers_password(self) -> bool:
         """Whether the caller should store the credential in the encrypted vault."""
+        if self._is_oauth_scheme(self._current_scheme()):
+            return self.remember_checkbox.isChecked()
         return (
             self.remember_checkbox.isChecked()
             and not self.use_agent_checkbox.isChecked()

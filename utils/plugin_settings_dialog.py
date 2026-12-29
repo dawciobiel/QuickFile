@@ -93,6 +93,8 @@ class PluginSettingsDialog(QDialog):
             return widget
 
         widget = QLineEdit()
+        if field.get("secret") is True:
+            widget.setEchoMode(QLineEdit.EchoMode.Password)
         widget.setText(value)
         return widget
 

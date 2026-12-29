@@ -152,3 +152,50 @@ def test_cancelling_the_form_keeps_the_previous_options(qapp, monkeypatch):
         assert dialog.get_data()["options"]["compresslevel"] == 3
     finally:
         dialog.deleteLater()
+
+
+def test_secret_plugin_options_never_reach_settings_json(qapp, monkeypatch):
+    secret_schema = {
+        "token": {
+            "type": "string",
+            "title": "Service token",
+            "default": "",
+            "secret": True,
+        },
+        "profile": {
+            "type": "string",
+            "title": "Service profile",
+            "default": "default",
+        },
+    }
+
+    class SecretSettingsDialog:
+        def __init__(self, parent, plugin_name, schema, current_options):
+            pass
+
+        def exec(self):
+            return QDialog.DialogCode.Accepted
+
+        def get_options(self):
+            return {"token": "top-secret", "profile": "work"}
+
+    monkeypatch.setattr(
+        "utils.create_archive_dialog.PluginSettingsDialog",
+        SecretSettingsDialog,
+    )
+
+    plugin = FakeArchivePlugin("org.example.secret", "Secret", ["zip"], secret_schema)
+    settings_manager = FakeSettingsManager()
+    dialog = make_dialog(plugin, settings_manager)
+    try:
+        dialog.show_plugin_settings()
+
+        assert settings_manager.saved == {
+            "org.example.secret": {"profile": "work"}
+        }
+        assert "top-secret" not in str(settings_manager.saved)
+        options = dialog.get_data()["options"]
+        assert options["profile"] == "work"
+        assert options["token"] == "top-secret"
+    finally:
+        dialog.deleteLater()

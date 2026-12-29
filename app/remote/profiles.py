@@ -18,6 +18,8 @@ from dataclasses import dataclass, replace
 from app.remote.paths import (
     FTP,
     FTPS,
+    GDRIVE,
+    OAUTH_SCHEMES,
     PROFILE_NAME_PATTERN,
     REMOTE_SCHEMES,
     SFTP,
@@ -31,6 +33,7 @@ DEFAULT_PORTS = {
     FTP: 21,
     FTPS: 21,
     SFTP: 22,
+    GDRIVE: 0,
 }
 
 
@@ -111,19 +114,25 @@ def normalize_profile(profile: RemoteProfile) -> RemoteProfile:
             )
         )
 
-    if not host:
-        raise RemoteProfileError(translation_manager.translate("RemoteProfiles", "Server address is required."))
-    if any(character.isspace() for character in host):
-        raise RemoteProfileError(translation_manager.translate("RemoteProfiles", "Server address must not contain spaces."))
+    if protocol in OAUTH_SCHEMES:
+        # OAuth providers have no user-entered server address, port or user.
+        host = ""
+        port = 0
+        username = ""
+    else:
+        if not host:
+            raise RemoteProfileError(translation_manager.translate("RemoteProfiles", "Server address is required."))
+        if any(character.isspace() for character in host):
+            raise RemoteProfileError(translation_manager.translate("RemoteProfiles", "Server address must not contain spaces."))
 
-    try:
-        port = int(profile.port)
-    except (TypeError, ValueError) as error:
-        raise RemoteProfileError(
-            translation_manager.translate("RemoteProfiles", "Port must be a number between 1 and 65535.")
-        ) from error
-    if not 1 <= port <= 65535:
-        raise RemoteProfileError(translation_manager.translate("RemoteProfiles", "Port must be a number between 1 and 65535."))
+        try:
+            port = int(profile.port)
+        except (TypeError, ValueError) as error:
+            raise RemoteProfileError(
+                translation_manager.translate("RemoteProfiles", "Port must be a number between 1 and 65535.")
+            ) from error
+        if not 1 <= port <= 65535:
+            raise RemoteProfileError(translation_manager.translate("RemoteProfiles", "Port must be a number between 1 and 65535."))
 
     if "\n" in username or "\r" in username:
         raise RemoteProfileError(translation_manager.translate("RemoteProfiles", "User name must not contain line breaks."))

@@ -17,6 +17,8 @@ from app.plugin_settings import (
     defaults_for,
     normalize_options,
     schema_for_plugin,
+    secret_field_names,
+    split_secret_options,
     validate_schema,
 )
 
@@ -151,3 +153,60 @@ def test_schema_for_plugin_reads_metadata():
 )
 def test_schema_for_plugin_returns_none_without_a_schema(metadata):
     assert schema_for_plugin(FakePlugin(metadata)) is None
+
+
+SECRET_SCHEMA = {
+    "client_id": {
+        "type": "string",
+        "title": "Client ID",
+        "default": "",
+    },
+    "client_secret": {
+        "type": "string",
+        "title": "Client secret",
+        "default": "",
+        "secret": True,
+    },
+}
+
+
+def test_secret_fields_are_identified_and_split_from_public_options():
+    assert secret_field_names(SECRET_SCHEMA) == ["client_secret"]
+    assert secret_field_names(None) == []
+    assert secret_field_names({"broken": {"secret": "yes"}}) == []
+
+    public, secrets = split_secret_options(
+        SECRET_SCHEMA,
+        {
+            "client_id": "public-id",
+            "client_secret": "top-secret",
+            "legacy": "keep",
+        },
+    )
+
+    assert public == {"client_id": "public-id", "legacy": "keep"}
+    assert secrets == {"client_secret": "top-secret"}
+
+
+def test_a_secret_flag_must_be_a_boolean():
+    schema = {
+        "field": {
+            "type": "string",
+            "title": "Field",
+            "default": "",
+            "secret": "yes",
+        }
+    }
+    with pytest.raises(PluginSettingsError, match="secret flag"):
+        validate_schema(schema)
+
+
+def test_a_secret_flag_does_not_change_validation_of_the_value():
+    options = normalize_options(
+        SECRET_SCHEMA,
+        {"client_id": "public-id", "client_secret": "top-secret"},
+    )
+    assert options["client_secret"] == "top-secret"
+
+    with pytest.raises(PluginSettingsError):
+        normalize_options(SECRET_SCHEMA, {"client_secret": 1})

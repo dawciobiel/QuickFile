@@ -594,6 +594,7 @@ class FolderBrowser(QWidget):
             self.remote_profiles,
             self.remote_vault,
             keychain=self.remote_keychain,
+            settings_manager=settings_manager,
         )
         self.remote_transfers = RemoteTransferManager(self.remote_sessions)
         self.remote_operations = RemoteOperationManager(self.remote_sessions)
