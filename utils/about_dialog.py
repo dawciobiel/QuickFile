@@ -5,7 +5,7 @@
 import logging
 import os
 from PyQt6 import uic
-from PyQt6.QtWidgets import QDialog, QDialogButtonBox
+from PyQt6.QtWidgets import QDialog
 from app.translation_manager import translation_manager
 from app.ui_translation import translate_widgets
 from utils.resource_path import get_resource_path

@@ -2,8 +2,7 @@
 # This file is part of QuickFile and is licensed under the GPLv3.
 # See LICENSE file for details.
 
-from PyQt6.QtWidgets import QDialog, QVBoxLayout, QLabel, QComboBox, QDialogButtonBox, QTextEdit, QGroupBox, QCheckBox
-from PyQt6.QtCore import Qt
+from PyQt6.QtWidgets import QDialog, QVBoxLayout, QComboBox, QDialogButtonBox, QTextEdit, QGroupBox, QCheckBox
 from app.translation_manager import translation_manager
 
 class ChecksumDialog(QDialog):

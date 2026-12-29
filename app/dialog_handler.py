@@ -335,42 +335,56 @@ class DialogHandler:
             properties["Link target"] = entry.link_target
         return properties
 
-    def set_remote_permissions(self, remote_url):
-        """Opens the permission dialog and queues a remote chmod operation."""
+    def _show_remote_warning(self, message):
+        QMessageBox.warning(
+            self.main_window,
+            translation_manager.translate("DialogHandler", "Remote Connection"),
+            message,
+        )
+
+    def _show_comparison_warning(self, message):
+        QMessageBox.warning(
+            self.main_window,
+            translation_manager.translate("DialogHandler", "Comparison Error"),
+            message,
+        )
+
+    def _resolve_remote_entry_for_dialog(self, remote_url):
+        """Validates a remote URL and resolves its entry for an edit dialog."""
         parsed = parse_remote_path(remote_url)
         if parsed is None:
-            return False
+            return None
         if parsed.path == "/":
-            QMessageBox.warning(
-                self.main_window,
-                translation_manager.translate("DialogHandler", "Remote Connection"),
+            self._show_remote_warning(
                 translation_manager.translate(
                     "DialogHandler",
                     "The remote root cannot be changed.",
-                ),
+                )
             )
-            return False
+            return None
         browser = getattr(self.main_window, "folder_browser", None)
         if browser is None:
-            return False
+            return None
         try:
             entry = self._get_remote_entry(remote_url)
         except Exception as error:  # noqa: BLE001 - shown as warning
-            QMessageBox.warning(
-                self.main_window,
-                translation_manager.translate("DialogHandler", "Remote Connection"),
-                str(error),
-            )
-            return False
+            self._show_remote_warning(str(error))
+            return None
         if entry is None:
-            QMessageBox.warning(
-                self.main_window,
-                translation_manager.translate("DialogHandler", "Remote Connection"),
+            self._show_remote_warning(
                 translation_manager.translate(
                     "DialogHandler", "Remote entry not found: {path}"
-                ).format(path=remote_url),
+                ).format(path=remote_url)
             )
+            return None
+        return parsed, browser, entry
+
+    def set_remote_permissions(self, remote_url):
+        """Opens the permission dialog and queues a remote chmod operation."""
+        resolved = self._resolve_remote_entry_for_dialog(remote_url)
+        if resolved is None:
             return False
+        _parsed, browser, entry = resolved
 
         dialog = RemotePermissionsDialog(
             self.main_window,
@@ -398,40 +412,10 @@ class DialogHandler:
 
     def set_remote_ownership(self, remote_url):
         """Opens the owner/group dialog and queues a remote chown operation."""
-        parsed = parse_remote_path(remote_url)
-        if parsed is None:
+        resolved = self._resolve_remote_entry_for_dialog(remote_url)
+        if resolved is None:
             return False
-        if parsed.path == "/":
-            QMessageBox.warning(
-                self.main_window,
-                translation_manager.translate("DialogHandler", "Remote Connection"),
-                translation_manager.translate(
-                    "DialogHandler",
-                    "The remote root cannot be changed.",
-                ),
-            )
-            return False
-        browser = getattr(self.main_window, "folder_browser", None)
-        if browser is None:
-            return False
-        try:
-            entry = self._get_remote_entry(remote_url)
-        except Exception as error:  # noqa: BLE001 - shown as warning
-            QMessageBox.warning(
-                self.main_window,
-                translation_manager.translate("DialogHandler", "Remote Connection"),
-                str(error),
-            )
-            return False
-        if entry is None:
-            QMessageBox.warning(
-                self.main_window,
-                translation_manager.translate("DialogHandler", "Remote Connection"),
-                translation_manager.translate(
-                    "DialogHandler", "Remote entry not found: {path}"
-                ).format(path=remote_url),
-            )
-            return False
+        parsed, browser, entry = resolved
 
         dialog = RemoteOwnershipDialog(
             self.main_window,
@@ -684,13 +668,7 @@ class DialogHandler:
             try:
                 parsed = parse_remote_path(path)
             except RemotePathError as error:
-                QMessageBox.warning(
-                    self.main_window,
-                    translation_manager.translate(
-                        "DialogHandler", "Remote Connection"
-                    ),
-                    str(error),
-                )
+                self._show_remote_warning(str(error))
                 return None
             if parsed is None:
                 return None
@@ -706,37 +684,23 @@ class DialogHandler:
                     path, ensure_session=False
                 )
             except Exception as error:  # noqa: BLE001 - shown as warning
-                QMessageBox.warning(
-                    self.main_window,
-                    translation_manager.translate(
-                        "DialogHandler", "Remote Connection"
-                    ),
-                    str(error),
-                )
+                self._show_remote_warning(str(error))
                 return None
             if entry is None:
-                QMessageBox.warning(
-                    self.main_window,
-                    translation_manager.translate(
-                        "DialogHandler", "Remote Connection"
-                    ),
+                self._show_remote_warning(
                     translation_manager.translate(
                         "DialogHandler",
                         "Remote entry not found: {path}",
-                    ).format(path=path),
+                    ).format(path=path)
                 )
                 return None
             return self._comparison_entry_kind(entry)
 
         if not os.path.exists(path):
-            QMessageBox.warning(
-                self.main_window,
-                translation_manager.translate(
-                    "DialogHandler", "Comparison Error"
-                ),
+            self._show_comparison_warning(
                 translation_manager.translate(
                     "DialogHandler", "Item not found: {path}"
-                ).format(path=path),
+                ).format(path=path)
             )
             return None
         if os.path.islink(path):
@@ -768,26 +732,18 @@ class DialogHandler:
             "file",
             "dir",
         ):
-            QMessageBox.warning(
-                self.main_window,
-                translation_manager.translate(
-                    "DialogHandler", "Comparison Error"
-                ),
+            self._show_comparison_warning(
                 translation_manager.translate(
                     "DialogHandler", "Cannot compare these items."
-                ),
+                )
             )
             return False
         if left_kind != right_kind:
-            QMessageBox.warning(
-                self.main_window,
-                translation_manager.translate(
-                    "DialogHandler", "Comparison Error"
-                ),
+            self._show_comparison_warning(
                 translation_manager.translate(
                     "DialogHandler",
                     "Cannot compare a file with a directory.",
-                ),
+                )
             )
             return False
 
@@ -1014,49 +970,31 @@ class DialogHandler:
             except RemotePathError:
                 parsed = None
             if parsed is None:
-                QMessageBox.warning(
-                    self.main_window,
-                    translation_manager.translate(
-                        "DialogHandler", "Remote Connection"
-                    ),
+                self._show_remote_warning(
                     translation_manager.translate(
                         "DialogHandler", "Not a remote path: {path}"
-                    ).format(path=remote_url),
+                    ).format(path=remote_url)
                 )
                 return False
             try:
                 entry = self._get_remote_entry(remote_url)
             except Exception as error:  # noqa: BLE001 - shown as warning
-                QMessageBox.warning(
-                    self.main_window,
-                    translation_manager.translate(
-                        "DialogHandler", "Remote Connection"
-                    ),
-                    str(error),
-                )
+                self._show_remote_warning(str(error))
                 return False
             if entry is None:
-                QMessageBox.warning(
-                    self.main_window,
-                    translation_manager.translate(
-                        "DialogHandler", "Remote Connection"
-                    ),
+                self._show_remote_warning(
                     translation_manager.translate(
                         "DialogHandler",
                         "Remote entry not found: {path}",
-                    ).format(path=remote_url),
+                    ).format(path=remote_url)
                 )
                 return False
             if entry.is_dir:
-                QMessageBox.warning(
-                    self.main_window,
-                    translation_manager.translate(
-                        "DialogHandler", "Remote Connection"
-                    ),
+                self._show_remote_warning(
                     translation_manager.translate(
                         "DialogHandler",
                         "Checksum can only be calculated for files.",
-                    ),
+                    )
                 )
                 return False
 
@@ -1194,23 +1132,13 @@ class DialogHandler:
             try:
                 parsed = parse_remote_path(start_path)
             except RemotePathError as error:
-                QMessageBox.warning(
-                    self.main_window,
-                    translation_manager.translate(
-                        "DialogHandler", "Remote Connection"
-                    ),
-                    str(error),
-                )
+                self._show_remote_warning(str(error))
                 return
             if parsed is None:
-                QMessageBox.warning(
-                    self.main_window,
-                    translation_manager.translate(
-                        "DialogHandler", "Remote Connection"
-                    ),
+                self._show_remote_warning(
                     translation_manager.translate(
                         "DialogHandler", "Not a remote path: {path}"
-                    ).format(path=start_path),
+                    ).format(path=start_path)
                 )
                 return
             self._start_remote_search(str(parsed), options)
@@ -1454,26 +1382,22 @@ class DialogHandler:
         target = parse_remote_path(target_url)
         link_dir = parse_remote_path(link_dir_url)
         if target is None or link_dir is None:
-            QMessageBox.warning(
-                self.main_window,
-                translation_manager.translate("DialogHandler", "Remote Connection"),
+            self._show_remote_warning(
                 translation_manager.translate(
                     "DialogHandler",
                     "Creating a symbolic link between local and remote locations is not supported.",
-                ),
+                )
             )
             return
         if (
             target.scheme != link_dir.scheme
             or target.profile.casefold() != link_dir.profile.casefold()
         ):
-            QMessageBox.warning(
-                self.main_window,
-                translation_manager.translate("DialogHandler", "Remote Connection"),
+            self._show_remote_warning(
                 translation_manager.translate(
                     "DialogHandler",
                     "A remote symbolic link must stay on the same connection.",
-                ),
+                )
             )
             return
 
