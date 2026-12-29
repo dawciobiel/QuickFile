@@ -1010,6 +1010,16 @@ lokalno-zdalne jest odrzucane z komunikatem.
 `ActionLogger` nie przepuszcza adresów zdalnych przez lokalne sprawdzanie
 ścieżek (`os.path`/`pathlib`).
 
+Operacje zdalne są podzielone na wyspecjalizowane moduły: `app/remote/operation_support.py`
+zawiera wspólny stan providerów, `RemoteOperationError`, `_checkpoint()` i zamykanie sesji;
+`app/remote/operations.py` definiuje `RemoteOperationManager` (dyspozytor i mutacje),
+a `app/remote/checksum_operations.py`, `app/remote/search_operations.py` i
+`app/remote/compare_operations.py` dostarczają mixiny dla sum kontrolnych, wyszukiwania
+i porównywania. `RemoteOperationError` pozostaje importowany z `app/remote/operations.py`
+dla zgodności z istniejącymi wywołaniami. Powtarzalne walidacje adresu zdalnego i komunikaty
+okien w `DialogHandler` przechodzą przez `_resolve_remote_entry_for_dialog()`,
+`_show_remote_warning()` i `_show_comparison_warning()`.
+
 ## Ograniczenia etapu
 
 * Wznowienie transferu opiera się na rozmiarze pliku `.qfpart` i nie
