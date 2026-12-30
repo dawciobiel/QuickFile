@@ -63,16 +63,22 @@ def plugin_module(plugin_dir, provider_module):
 
 
 class FakeResponse:
-    def __init__(self, body=b"", status=200, read_error=None):
+    def __init__(
+        self, body=b"", status=200, read_error=None, headers=None
+    ):
         self.body = body.encode("utf-8") if isinstance(body, str) else body
         self.status = status
         self.read_error = read_error
+        self.headers = headers or {}
         self.closed = False
 
     def __enter__(self):
         return self
 
     def __exit__(self, exc_type, exc, tb):
+        self.closed = True
+
+    def close(self):
         self.closed = True
 
     def read(self, size=-1):
@@ -87,8 +93,12 @@ class FakeResponse:
         return chunk
 
 
-def _json_response(payload, status=200):
-    return FakeResponse(json.dumps(payload).encode("utf-8"), status=status)
+def _json_response(payload, status=200, headers=None):
+    return FakeResponse(
+        json.dumps(payload).encode("utf-8"),
+        status=status,
+        headers=headers,
+    )
 
 
 class Transport:
@@ -201,7 +211,7 @@ def test_plugin_authorize_runs_pkce_flow_and_returns_credential(
     assert isinstance(endpoints, OAuthEndpoints)
     assert endpoints.client_id == "public-id"
     assert endpoints.client_secret == "top-secret"
-    assert endpoints.scope == "https://www.googleapis.com/auth/drive.readonly"
+    assert endpoints.scope == "https://www.googleapis.com/auth/drive"
     assert endpoints.extra_authorization_params == (
         ("access_type", "offline"),
         ("prompt", "consent"),
@@ -741,3 +751,683 @@ def test_download_cancellation_and_read_errors(provider_module):
     provider = _provider(provider_module, Transport(broken_handler))
     with pytest.raises(RemoteFileSystemError, match="Could not download '/file.txt': reset"):
         provider.download_stream("/file.txt", io.BytesIO())
+
+
+def _header(request, name):
+    for key, value in request.header_items():
+        if key.lower() == name.lower():
+            return value
+    return None
+
+
+def _json_body(request):
+    return json.loads(request.data.decode("utf-8"))
+
+
+def test_upload_stream_creates_file_with_resumable_session(provider_module):
+    requests = []
+
+    def handler(request):
+        requests.append(request)
+        method = request.get_method()
+        if method == "GET":
+            query = _query(request)
+            assert query["q"] == [
+                "'root' in parents and name = 'upload.txt' and trashed = false"
+            ]
+            return _json_response({"files": []})
+        if method == "POST":
+            assert _request_path(request) == "/upload/drive/v3/files"
+            assert _query(request) == {
+                "uploadType": ["resumable"],
+                "supportsAllDrives": ["true"],
+            }
+            assert _header(request, "Authorization") == "Bearer access-token"
+            assert _header(request, "X-Upload-Content-Type") == (
+                "application/octet-stream"
+            )
+            assert _json_body(request) == {
+                "name": "upload.txt",
+                "parents": ["root"],
+                "mimeType": "application/octet-stream",
+            }
+            return FakeResponse(
+                b"",
+                status=200,
+                headers={"Location": "https://upload.example/session/1"},
+            )
+        assert method == "PUT"
+        assert _headers(request).get("Authorization") is None
+        assert request.full_url == "https://upload.example/session/1"
+        assert _header(request, "Content-Length") == "12"
+        assert _header(request, "Content-Range") == "bytes 0-11/12"
+        assert request.data == b"hello world!"
+        return _json_response({"id": "new-file"})
+
+    provider = _provider(provider_module, Transport(handler))
+    progress = []
+    checkpoints = []
+
+    written = provider.upload_stream(
+        io.BytesIO(b"hello world!"),
+        "/upload.txt",
+        progress=progress.append,
+        checkpoint=lambda: checkpoints.append(1),
+    )
+
+    assert written == 12
+    assert progress == [12]
+    assert len(checkpoints) == 1
+    assert [request.get_method() for request in requests] == [
+        "GET",
+        "POST",
+        "PUT",
+    ]
+
+
+def _request_path(request):
+    return urllib.parse.urlsplit(request.full_url).path
+
+
+def test_upload_stream_uses_256k_chunks_and_308_resume_responses(
+    provider_module,
+):
+    chunk_size = provider_module.UPLOAD_CHUNK_SIZE
+    assert chunk_size == 256 * 1024
+    content = b"a" * chunk_size + b"tail"
+    calls = []
+
+    def handler(request):
+        method = request.get_method()
+        if method == "GET":
+            return _json_response({"files": []})
+        if method == "POST":
+            return FakeResponse(
+                b"",
+                status=200,
+                headers={"Location": "https://upload.example/session/2"},
+            )
+        calls.append(
+            (_header(request, "Content-Range"), len(request.data))
+        )
+        if _header(request, "Content-Range").endswith("/*"):
+            return FakeResponse(b"", status=308)
+        return _json_response({"id": "new-file"})
+
+    provider = _provider(provider_module, Transport(handler))
+    progress = []
+
+    written = provider.upload_stream(
+        io.BytesIO(content),
+        "/big.bin",
+        progress=progress.append,
+    )
+
+    assert written == len(content)
+    assert progress == [chunk_size, 4]
+    assert calls == [
+        (f"bytes 0-{chunk_size - 1}/*", chunk_size),
+        (
+            f"bytes {chunk_size}-{len(content) - 1}/{len(content)}",
+            4,
+        ),
+    ]
+
+
+def test_upload_stream_handles_empty_files(provider_module):
+    def handler(request):
+        method = request.get_method()
+        if method == "GET":
+            return _json_response({"files": []})
+        if method == "POST":
+            return FakeResponse(
+                b"",
+                status=200,
+                headers={"Location": "https://upload.example/session/3"},
+            )
+        assert method == "PUT"
+        assert _header(request, "Content-Range") == "bytes */0"
+        assert _header(request, "Content-Length") == "0"
+        assert request.data == b""
+        return _json_response({"id": "empty-file"})
+
+    provider = _provider(provider_module, Transport(handler))
+    progress = []
+
+    written = provider.upload_stream(
+        io.BytesIO(b""), "/empty.txt", progress=progress.append
+    )
+
+    assert written == 0
+    assert progress == []
+
+
+def test_upload_file_updates_existing_file_and_resumes_from_offset(
+    provider_module, tmp_path
+):
+    source = tmp_path / "resume.txt"
+    source.write_bytes(b"hello world")
+    requests = []
+
+    def handler(request):
+        requests.append(request)
+        method = request.get_method()
+        query = _query(request)
+        if method == "GET" and "alt" in query:
+            assert query["alt"] == ["media"]
+            assert _request_path(request) == "/drive/v3/files/a%2Fb%20c"
+            assert "Range" not in _headers(request)
+            return FakeResponse(b"hello")
+        if method == "GET":
+            assert query["q"] == [
+                "'root' in parents and name = 'resume.txt' and trashed = false"
+            ]
+            return _json_response(
+                {
+                    "files": [
+                        {
+                            "id": "a/b c",
+                            "mimeType": "text/plain",
+                            "size": "5",
+                        }
+                    ]
+                }
+            )
+        if method == "PATCH":
+            assert _request_path(request) == (
+                "/upload/drive/v3/files/a%2Fb%20c"
+            )
+            assert query == {
+                "uploadType": ["resumable"],
+                "supportsAllDrives": ["true"],
+            }
+            assert _json_body(request) == {"name": "resume.txt"}
+            return FakeResponse(
+                b"",
+                status=200,
+                headers={"Location": "https://upload.example/session/4"},
+            )
+        assert method == "PUT"
+        assert _header(request, "Content-Range") == "bytes 0-10/11"
+        assert request.data == b"hello world"
+        return _json_response({"id": "a/b c"})
+
+    provider = _provider(provider_module, Transport(handler))
+    progress = []
+
+    written = provider.upload_file(
+        str(source),
+        "/resume.txt",
+        progress=progress.append,
+        offset=5,
+    )
+
+    assert written == 6
+    assert progress == [6]
+    assert all(
+        request.data != b" world" for request in requests
+    )
+
+
+def test_upload_rejects_invalid_offsets_and_missing_files(provider_module):
+    def empty_lookup(request):
+        assert request.get_method() == "GET"
+        return _json_response({"files": []})
+
+    provider = _provider(provider_module, Transport(empty_lookup))
+    with pytest.raises(RemoteFileSystemError, match="does not exist"):
+        provider.upload_stream(
+            io.BytesIO(b"data"), "/missing.txt", offset=4
+        )
+
+    def short_lookup(request):
+        return _json_response(
+            {
+                "files": [
+                    {
+                        "id": "file-id",
+                        "mimeType": "text/plain",
+                        "size": "2",
+                    }
+                ]
+            }
+        )
+
+    provider = _provider(provider_module, Transport(short_lookup))
+    with pytest.raises(RemoteFileSystemError, match="shorter than the offset"):
+        provider.upload_stream(io.BytesIO(b"data"), "/short.txt", offset=4)
+
+
+def test_upload_rejects_folders_native_documents_and_missing_session(
+    provider_module,
+):
+    def folder_lookup(request):
+        return _json_response(
+            {
+                "files": [
+                    {
+                        "id": "folder-id",
+                        "mimeType": "application/vnd.google-apps.folder",
+                    }
+                ]
+            }
+        )
+
+    provider = _provider(provider_module, Transport(folder_lookup))
+    with pytest.raises(RemoteFileSystemError, match="item is a folder"):
+        provider.upload_stream(io.BytesIO(b"data"), "/Docs")
+
+    def native_lookup(request):
+        return _json_response(
+            {
+                "files": [
+                    {
+                        "id": "doc-id",
+                        "mimeType": "application/vnd.google-apps.document",
+                    }
+                ]
+            }
+        )
+
+    provider = _provider(provider_module, Transport(native_lookup))
+    with pytest.raises(
+        RemoteFileSystemError, match="native Google document"
+    ):
+        provider.upload_stream(io.BytesIO(b"data"), "/Doc")
+
+    def no_location(request):
+        if request.get_method() == "GET":
+            return _json_response({"files": []})
+        return _json_response({"id": "new-file"})
+
+    provider = _provider(provider_module, Transport(no_location))
+    with pytest.raises(
+        RemoteFileSystemError, match="did not return an upload session"
+    ):
+        provider.upload_stream(io.BytesIO(b"data"), "/new.txt")
+
+
+def test_upload_cancellation_and_chunk_failures(provider_module):
+    def session_handler(request):
+        method = request.get_method()
+        if method == "GET":
+            return _json_response({"files": []})
+        if method == "POST":
+            return FakeResponse(
+                b"",
+                status=200,
+                headers={"Location": "https://upload.example/session/5"},
+            )
+        raise AssertionError("PUT must not run after cancellation")
+
+    provider = _provider(provider_module, Transport(session_handler))
+
+    def cancel():
+        raise RemoteTransferCancelled("cancelled")
+
+    with pytest.raises(RemoteTransferCancelled):
+        provider.upload_stream(
+            io.BytesIO(b"data"), "/cancel.txt", checkpoint=cancel
+        )
+
+    class BrokenReader:
+        def read(self, size=-1):
+            raise OSError("read failed")
+
+    with pytest.raises(RemoteFileSystemError, match="Could not upload '/x.txt': read failed"):
+        provider.upload_stream(BrokenReader(), "/x.txt")
+
+    def incomplete_final(request):
+        method = request.get_method()
+        if method == "GET":
+            return _json_response({"files": []})
+        if method == "POST":
+            return FakeResponse(
+                b"",
+                status=200,
+                headers={"Location": "https://upload.example/session/6"},
+            )
+        return FakeResponse(b"", status=308)
+
+    provider = _provider(provider_module, Transport(incomplete_final))
+    with pytest.raises(
+        RemoteFileSystemError, match="did not finish the upload"
+    ):
+        provider.upload_stream(io.BytesIO(b"data"), "/final.txt")
+
+    def early_final(request):
+        method = request.get_method()
+        if method == "GET":
+            return _json_response({"files": []})
+        if method == "POST":
+            return FakeResponse(
+                b"",
+                status=200,
+                headers={"Location": "https://upload.example/session/7"},
+            )
+        return _json_response({"id": "unexpected"})
+
+    provider = _provider(provider_module, Transport(early_final))
+    content = b"a" * provider_module.UPLOAD_CHUNK_SIZE + b"tail"
+    with pytest.raises(
+        RemoteFileSystemError, match="finished the upload unexpectedly"
+    ):
+        provider.upload_stream(io.BytesIO(content), "/early.txt")
+
+
+def test_copy_file_streams_remote_content_with_offset_and_prefix(
+    provider_module,
+):
+    requests = []
+
+    def handler(request):
+        requests.append(request)
+        method = request.get_method()
+        path = _request_path(request)
+        query = _query(request)
+        if method == "GET" and "alt" in query:
+            if path == "/drive/v3/files/src-id":
+                assert _headers(request)["Range"] == "bytes=3-"
+                return FakeResponse(b"source", status=200)
+            assert path == "/drive/v3/files/dest-id"
+            assert "Range" not in _headers(request)
+            return FakeResponse(b"tar")
+        if method == "GET":
+            if "name = 'source.txt'" in query["q"][0]:
+                return _json_response(
+                    {
+                        "files": [
+                            {
+                                "id": "src-id",
+                                "mimeType": "text/plain",
+                                "size": "6",
+                            }
+                        ]
+                    }
+                )
+            if "name = 'target.txt'" in query["q"][0]:
+                return _json_response(
+                    {
+                        "files": [
+                            {
+                                "id": "dest-id",
+                                "mimeType": "text/plain",
+                                "size": "3",
+                            }
+                        ]
+                    }
+                )
+            raise AssertionError(query)
+        if method == "PATCH":
+            assert path == "/upload/drive/v3/files/dest-id"
+            assert query["uploadType"] == ["resumable"]
+            return FakeResponse(
+                b"",
+                status=200,
+                headers={"Location": "https://upload.example/session/8"},
+            )
+        assert method == "PUT"
+        assert request.data == b"tarrce"
+        assert _header(request, "Content-Range") == "bytes 0-5/6"
+        return _json_response({"id": "dest-id"})
+
+    provider = _provider(provider_module, Transport(handler))
+    progress = []
+
+    written = provider.copy_file(
+        "/source.txt",
+        "/target.txt",
+        progress=progress.append,
+        offset=3,
+    )
+
+    assert written == 3
+    assert progress == [3]
+
+
+def test_mkdir_creates_folder_and_reuses_cached_parent(provider_module):
+    requests = []
+
+    def handler(request):
+        requests.append(request)
+        assert request.get_method() == "POST"
+        assert _request_path(request) == "/drive/v3/files"
+        assert _query(request) == {"supportsAllDrives": ["true"]}
+        body = _json_body(request)
+        if body["name"] == "New":
+            assert body == {
+                "name": "New",
+                "mimeType": "application/vnd.google-apps.folder",
+                "parents": ["root"],
+            }
+            return _json_response({"id": "folder-new"})
+        assert body == {
+            "name": "Sub",
+            "mimeType": "application/vnd.google-apps.folder",
+            "parents": ["folder-new"],
+        }
+        return _json_response({"id": "folder-sub"})
+
+    provider = _provider(provider_module, Transport(handler))
+    provider.mkdir("/New")
+    provider.mkdir("/New/Sub")
+
+    assert len(requests) == 2
+    assert provider._folder_cache["/New"] == "folder-new"
+    assert provider._folder_cache["/New/Sub"] == "folder-sub"
+    provider.close()
+    assert provider._folder_cache == {"/": "root"}
+
+    with pytest.raises(RemoteFileSystemError, match="root folder"):
+        provider.mkdir("/")
+
+
+def test_create_file_posts_empty_binary_metadata(provider_module):
+    def handler(request):
+        assert request.get_method() == "POST"
+        assert _request_path(request) == "/drive/v3/files"
+        assert _query(request) == {"supportsAllDrives": ["true"]}
+        assert _json_body(request) == {
+            "name": "empty.txt",
+            "parents": ["root"],
+            "mimeType": "application/octet-stream",
+        }
+        return FakeResponse(b"", status=200)
+
+    provider = _provider(provider_module, Transport(handler))
+    provider.create_file("/empty.txt")
+
+    with pytest.raises(RemoteFileSystemError, match="root folder"):
+        provider.create_file("/")
+
+
+def test_rename_updates_name_and_invalidates_folder_cache(provider_module):
+    requests = []
+
+    def handler(request):
+        requests.append(request)
+        method = request.get_method()
+        path = _request_path(request)
+        query = _query(request)
+        if method == "GET":
+            if "name = 'old.txt'" in query["q"][0]:
+                return _json_response(
+                    {
+                        "files": [
+                            {
+                                "id": "file-1",
+                                "mimeType": "text/plain",
+                            }
+                        ]
+                    }
+                )
+            if "name = 'Old'" in query["q"][0]:
+                return _json_response(
+                    {
+                        "files": [
+                            {
+                                "id": "folder-old",
+                                "mimeType": (
+                                    "application/vnd.google-apps.folder"
+                                ),
+                            }
+                        ]
+                    }
+                )
+            return _json_response({"files": []})
+        assert method == "PATCH"
+        assert query == {"supportsAllDrives": ["true"]}
+        if path == "/drive/v3/files/file-1":
+            assert _json_body(request) == {"name": "new.txt"}
+        else:
+            assert path == "/drive/v3/files/folder-old"
+            assert _json_body(request) == {"name": "New"}
+        return _json_response({"id": path.rsplit("/", 1)[-1]})
+
+    provider = _provider(provider_module, Transport(handler))
+    provider.rename("/old.txt", "/new.txt")
+    assert provider._folder_cache == {"/": "root"}
+
+    provider._folder_cache["/Old"] = "folder-old"
+    provider.rename("/Old", "/New")
+    assert provider._folder_cache == {"/": "root"}
+    assert len(requests) == 4
+
+    requests.clear()
+    provider.rename("/same", "/same")
+    assert requests == []
+
+    with pytest.raises(RemoteFileSystemError, match="root folder"):
+        provider.rename("/", "/x")
+    with pytest.raises(RemoteFileSystemError, match="file not found"):
+        provider.rename("/missing", "/new")
+
+
+def test_rename_moves_entry_between_folders(provider_module):
+    def handler(request):
+        method = request.get_method()
+        query = _query(request)
+        if method == "GET" and "mimeType" in query["q"][0]:
+            if "name = 'A'" in query["q"][0]:
+                return _json_response({"files": [{"id": "folder-a"}]})
+            if "name = 'B'" in query["q"][0]:
+                return _json_response({"files": [{"id": "folder-b"}]})
+            raise AssertionError(query)
+        if method == "GET":
+            assert query["q"] == [
+                "'folder-a' in parents and name = 'file.txt' and trashed = false"
+            ]
+            return _json_response({"files": [{"id": "file-id"}]})
+        assert method == "PATCH"
+        assert _request_path(request) == "/drive/v3/files/file-id"
+        assert query == {
+            "supportsAllDrives": ["true"],
+            "addParents": ["folder-b"],
+            "removeParents": ["folder-a"],
+        }
+        assert _json_body(request) == {"name": "file.txt"}
+        return _json_response({"id": "file-id"})
+
+    provider = _provider(provider_module, Transport(handler))
+    provider.rename("/A/file.txt", "/B/file.txt")
+
+
+def test_remove_deletes_entries_and_invalidates_folder_cache(provider_module):
+    requests = []
+
+    def handler(request):
+        requests.append(request)
+        method = request.get_method()
+        query = _query(request)
+        if method == "GET":
+            if "name = 'file.txt'" in query["q"][0]:
+                assert query["q"] == [
+                    "'root' in parents and name = 'file.txt' and trashed = false"
+                ]
+                return _json_response(
+                    {"files": [{"id": "file-1", "mimeType": "text/plain"}]}
+                )
+            if "name = 'Docs'" in query["q"][0]:
+                return _json_response(
+                    {
+                        "files": [
+                            {
+                                "id": "folder-docs",
+                                "mimeType": (
+                                    "application/vnd.google-apps.folder"
+                                ),
+                            }
+                        ]
+                    }
+                )
+            return _json_response({"files": []})
+        assert method == "DELETE"
+        assert query == {"supportsAllDrives": ["true"]}
+        if _request_path(request) == "/drive/v3/files/file-1":
+            return FakeResponse(b"", status=204)
+        assert _request_path(request) == "/drive/v3/files/folder-docs"
+        return FakeResponse(b"", status=204)
+
+    provider = _provider(provider_module, Transport(handler))
+    provider.remove("/file.txt")
+    provider._folder_cache["/Docs"] = "folder-docs"
+    provider.remove("/Docs", is_dir=True)
+
+    assert provider._folder_cache == {"/": "root"}
+    assert len(requests) == 4
+
+    with pytest.raises(RemoteFileSystemError, match="root folder"):
+        provider.remove("/")
+    with pytest.raises(RemoteFileSystemError, match="file not found"):
+        provider.remove("/missing.txt")
+
+
+def test_set_modified_time_patches_drive_metadata(provider_module):
+    requests = []
+
+    def handler(request):
+        requests.append(request)
+        method = request.get_method()
+        query = _query(request)
+        if method == "GET":
+            assert query["q"] == [
+                "'root' in parents and name = 'file.txt' and trashed = false"
+            ]
+            return _json_response(
+                {"files": [{"id": "file-1", "mimeType": "text/plain"}]}
+            )
+        assert method == "PATCH"
+        assert _request_path(request) == "/drive/v3/files/file-1"
+        assert query == {"supportsAllDrives": ["true"]}
+        assert _json_body(request) == {
+            "modifiedTime": "2023-11-14T22:13:20.000Z"
+        }
+        return FakeResponse(b"", status=200)
+
+    provider = _provider(provider_module, Transport(handler))
+    provider.set_modified_time("/file.txt", 1700000000)
+    provider.set_modified_time("/file.txt", 0)
+    provider.set_modified_time("/file.txt", "invalid")
+    assert len(requests) == 2
+
+    with pytest.raises(RemoteFileSystemError, match="root folder"):
+        provider.set_modified_time("/", 1700000000)
+
+
+def test_insufficient_scope_requires_reconnection(provider_module):
+    def handler(request):
+        return urllib.error.HTTPError(
+            request.full_url,
+            403,
+            "Forbidden",
+            {},
+            io.BytesIO(
+                b'{"error":{"message":"Request had insufficient authentication scopes."}}'
+            ),
+        )
+
+    provider = _provider(provider_module, Transport(handler))
+    with pytest.raises(
+        RemoteAuthenticationError, match="grant the required permissions"
+    ):
+        provider.listdir("/")

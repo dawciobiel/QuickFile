@@ -2,14 +2,19 @@
 
 ## Cel
 
-Wbudowana wtyczka `org.quickfile.google_drive` 1.0.0 integruje QuickFile z
+Wbudowana wtyczka `org.quickfile.google_drive` 1.1.0 integruje QuickFile z
 Google Drive jako **zdalny system plików** widoczny w istniejących panelach.
-Etap 1 (MVP) obejmuje autoryzację OAuth 2.0, listowanie katalogów i pobieranie
-plików. Wysyłanie plików i mutacje (tworzenie katalogów, zmiana nazwy, usuwanie)
-nie są jeszcze obsługiwane.
+Etap 1 (0.21.140) obejmował autoryzację OAuth 2.0, listowanie katalogów i
+pobieranie plików. Etap 2 (0.21.141) dodaje wysyłanie plików (również wznawianie
+od offsetu), kopiowanie zdalne, tworzenie katalogów i pustych plików, zmianę
+nazwy/przenoszenie, usuwanie oraz ustawianie czasu modyfikacji.
 
-Wtyczka używa wyłącznie zakresu `https://www.googleapis.com/auth/drive.readonly`
-i Google Drive REST API v3.
+Wtyczka używa zakresu `https://www.googleapis.com/auth/drive` i Google Drive
+REST API v3. Profil uwierzytelniony jeszcze w wersji 1.0.0 ma zapisany token
+tylko z zakresem `drive.readonly` i przy operacji zapisu otrzyma błąd
+uprawnień; trzeba wtedy ponownie połączyć profil, aby zatwierdzić nowy zakres.
+Provider rozpoznaje odpowiedź HTTP 403 o brakującym zakresie i zgłasza
+`RemoteAuthenticationError` z prośbą o ponowne połączenie.
 
 ## Wymagania i konfiguracja
 
@@ -71,7 +76,7 @@ użytkownik zaznaczył zapamiętanie — zapisuje w magazynie jako hasło profil
 
 ## Provider
 
-`plugins/org.quickfile.google_drive/1.0.0/gdrive_provider.py`:
+`plugins/org.quickfile.google_drive/1.1.0/gdrive_provider.py`:
 
 * `listdir()` — `files.list` z `q='<folder id>' in parents and trashed = false`,
   `pageSize=1000`, obsługa `nextPageToken` z ochroną przed powtórzonym
@@ -81,17 +86,41 @@ użytkownik zaznaczył zapamiętanie — zapisuje w magazynie jako hasło profil
 * Rozwiązywanie nazw ścieżek — `_resolve_folder_id()` pyta Drive o kolejne
   katalogi i cache'uje wyniki w pamięci sesji (cache jest czyszczony przez
   `close()`). Przy duplikatach nazw wybierany jest pierwszy pasujący wpis.
+  Zapytania `files.list` i `files.create`/`files.update`/`files.delete`
+  przekazują `supportsAllDrives=true`.
 * `download_stream()`/`download_file()` — strumieniowe pobieranie
   `files.get?alt=media` fragmentami po 64 KiB, z postępem, checkpointami
   anulowania i wznawianiem od `offset` przez nagłówek HTTP `Range`. Provider
   trzyma blokadę na czas pobierania.
+* `upload_stream()`/`upload_file()` — wysyłanie przez sesję resumable
+  (`uploadType=resumable`): nowy plik zaczyna `POST /upload/drive/v3/files` z
+  metadanymi `name`/`parents`/`mimeType`, istniejący jest aktualizowany przez
+  `PATCH /upload/drive/v3/files/{id}`. Fragmenty po 256 KiB są wysyłane jako
+  `PUT` na adres sesji (`Content-Range`, bez nagłówka `Authorization`) z
+  odpowiedzią `308` dla fragmentów pośrednich i `200`/`201` dla ostatniego.
+  Provider raportuje postęp po każdym wysłanym fragmencie i wywołuje
+  `checkpoint` przed każdym `PUT`. Dla `offset > 0` odczytuje istniejący
+  prefiks pliku z Drive i dokleja wznawianą treść (dla `upload_file()` plik
+  lokalny jest ustawiany na `offset`), więc semantyka odpowiada FTP/SFTP.
+  Pusty plik kończy sesję żądaniem `Content-Range: bytes */0`.
+* `copy_file()` — kopiowanie pliku w tym samym providerze bez dysku lokalnego:
+  strumień źródła (`Range` dla offsetu) jest przekazywany do tej samej sesji
+  resumable, z zachowaniem prefiksu istniejącego celu i postępem.
+* `mkdir()`/`create_file()` — `POST /drive/v3/files` z metadanymi katalogu
+  (`mimeType` folderu) lub pustego pliku binarnego; nowy katalog trafia do
+  cache. `rename()` — `PATCH /drive/v3/files/{id}` zmieniający `name`, a przy
+  przenoszeniu między katalogami dodający `addParents`/`removeParents`;
+  zmiana nazwy/przeniesienie katalogu czyści cache. `remove()` — `DELETE
+  /drive/v3/files/{id}` (dla katalogu również czyści cache).
+* `set_modified_time()` — best-effort `PATCH` pola `modifiedTime` w formacie
+  RFC 3339 (UTC); nieprawidłowe lub niedodatnie wartości są ignorowane.
 * Tokeny — przed żądaniem odświeża token, gdy brakuje go lub wygasł (z
   marginesem 60 s), a po odpowiedzi HTTP 401 wymusza odświeżenie i ponawia
   żądanie raz. Brak tokenu odświeżania lub błąd odświeżenia kończy się
   `RemoteAuthenticationError`.
-* Błędy — 401 daje `RemoteAuthenticationError`, pozostałe błędy HTTP,
-  sieciowe i nieprawidłowe odpowiedzi JSON dają `RemoteFileSystemError` z
-  czytelnym opisem.
+* Błędy — 401 oraz 403 z komunikatem o brakującym zakresie dają
+  `RemoteAuthenticationError`, pozostałe błędy HTTP, sieciowe i nieprawidłowe
+  odpowiedzi JSON dają `RemoteFileSystemError` z czytelnym opisem.
 
 ## Magazyn sekretów wtyczek
 
@@ -108,13 +137,19 @@ rozdziela opcje przez `split_secret_options()` i nie zapisuje sekretów do
 
 ## Ograniczenia
 
-* Tylko odczyt: brak `upload_stream()`, `mkdir()`, `rename()`, `remove()` i
-  innych mutacji.
+* Brak wsparcia dla dowiązań symbolicznych, uprawnień POSIX i właściciela/grupy
+  (`create_symlink()`, `set_permissions()`, `set_ownership()` pozostają
+  nieobsługiwane).
 * Pliki natywnych dokumentów Google (Dokumenty, Arkusze, Prezentacje) nie mają
   bezpośredniej treści binarnej w `alt=media`; pobieranie może zakończyć się
-  błędem Drive.
+  błędem Drive, a próba nadpisania takiego dokumentu jest odrzucana.
 * Ścieżki są rozwiązywane po nazwach, więc przy zdublowanych nazwach w tym
   samym katalogu używany jest pierwszy wynik.
+* Przerwana sesja resumable nie jest zapisywana między uruchomieniami; plik
+  docelowy powstaje dopiero po finalizacji. Wznowienie `offset > 0` działa,
+  gdy istniejący plik (np. częściowy `.qfpart`) jest już widoczny w Drive.
+* Google Drive pozwala na duplikaty nazw w jednym katalogu; QuickFile wykrywa
+  kolizje przed operacjami i wybiera pierwszy pasujący wpis przy odczycie.
 
 ## Testy
 
@@ -124,7 +159,11 @@ rozdziela opcje przez `split_secret_options()` i nie zapisuje sekretów do
 * `tests/unit/test_google_drive_plugin.py` — kontrakt wtyczki, konfiguracja
   klienta, brak zapisu sekretu, autoryzacja i mapowanie błędów, listowanie z
   paginacją, rozwiązywanie i cache folderów, pobieranie z offsetem/Range,
-  odświeżanie tokenu po 401 oraz `download_file()` bez sieci.
+  odświeżanie tokenu po 401, `download_file()` bez sieci, sesje resumable
+  (fragmenty 256 KiB, `308`, pusty plik), aktualizacja istniejącego pliku,
+  wznawianie od offsetu, `copy_file()`, wszystkie mutacje
+  (`mkdir`/`create_file`/`rename`/`remove`/`set_modified_time`), odrzucanie
+  katalogów i natywnych dokumentów oraz 403 braku zakresu.
 * `tests/unit/test_remote_oauth_dialog.py` — dialog postępu autoryzacji,
   anulowanie, raportowanie błędów i odblokowanie magazynu.
 * `tests/unit/test_remote_connection_dialog.py` — ukrywanie pól OAuth, przycisk
