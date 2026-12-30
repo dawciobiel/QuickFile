@@ -43,6 +43,7 @@ from app.plugin_settings import (
 from app.remote.paths import (
     FTP,
     FTPS,
+    GDRIVE,
     OAUTH_SCHEMES,
     REMOTE_SCHEMES,
     SFTP,
@@ -126,6 +127,20 @@ class RemoteConnectionDialog(QDialog):
 
         self.start_path_edit = QLineEdit("/")
         form.addRow(translation_manager.translate("RemoteConnectionDialog", "Start path:"), self.start_path_edit)
+
+        self._shared_drive_row = form.rowCount()
+        self.shared_drive_edit = QLineEdit()
+        self.shared_drive_edit.setPlaceholderText(
+            translation_manager.translate(
+                "RemoteConnectionDialog", "Leave empty for My Drive"
+            )
+        )
+        form.addRow(
+            translation_manager.translate(
+                "RemoteConnectionDialog", "Shared Drive ID:"
+            ),
+            self.shared_drive_edit,
+        )
 
         self._private_key_row = form.rowCount()
         self.private_key_edit = QLineEdit()
@@ -440,6 +455,9 @@ class RemoteConnectionDialog(QDialog):
         self._form.setRowVisible(self._host_row, not is_oauth)
         self._form.setRowVisible(self._port_row, not is_oauth)
         self._form.setRowVisible(self._username_row, not is_oauth)
+        self._form.setRowVisible(
+            self._shared_drive_row, scheme == GDRIVE and is_oauth
+        )
         if is_oauth:
             self._form.setRowVisible(self._ssh_config_row, False)
             self._form.setRowVisible(self._agent_row, False)
@@ -550,6 +568,9 @@ class RemoteConnectionDialog(QDialog):
         self.port_spin.setValue(profile.port)
         self.username_edit.setText(profile.username)
         self.start_path_edit.setText(profile.start_path)
+        self.shared_drive_edit.setText(
+            getattr(profile, "shared_drive_id", "") or ""
+        )
         self.private_key_edit.setText(
             getattr(profile, "private_key", "") or ""
         )
@@ -592,6 +613,11 @@ class RemoteConnectionDialog(QDialog):
             private_key=private_key,
             use_agent=use_agent,
             use_ssh_config=use_ssh_config,
+            shared_drive_id=(
+                self.shared_drive_edit.text().strip()
+                if scheme == GDRIVE and is_oauth
+                else ""
+            ),
         )
         return normalize_profile(profile)
 

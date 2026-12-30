@@ -2,7 +2,7 @@
 
 ## Cel
 
-Wbudowana wtyczka `org.quickfile.google_drive` 1.2.0 integruje QuickFile z
+Wbudowana wtyczka `org.quickfile.google_drive` 1.3.0 integruje QuickFile z
 Google Drive jako **zdalny system plików** widoczny w istniejących panelach.
 Etap 1 (0.21.140) obejmował autoryzację OAuth 2.0, listowanie katalogów i
 pobieranie plików. Etap 2 (0.21.141) dodał wysyłanie plików (również wznawianie
@@ -10,7 +10,11 @@ od offsetu), kopiowanie zdalne, tworzenie katalogów i pustych plików, zmianę
 nazwy/przenoszenie, usuwanie oraz ustawianie czasu modyfikacji. Etap 3
 (0.21.142) obsługuje natywne dokumenty Google: Dokumenty, Arkusze, Prezentacje
 i Rysunki są widoczne w panelach z rozszerzeniem eksportu i pobierane przez
-`files.export` (DOCX, XLSX, PPTX i PNG).
+`files.export` (DOCX, XLSX, PPTX i PNG). Etap 4 (0.21.143) dodaje obsługę
+Shared Drives (wybór dysku współdzielonego przez `shared_drive_id` profilu),
+skróty Google Drive mapowane na dowiązania symboliczne QuickFile (w tym
+tworzenie skrótów przez `create_symlink()`) oraz ponawianie żądań przy HTTP 429
+i 5xx z wykładniczym backoffem i obsługą `Retry-After`.
 
 Wtyczka używa zakresu `https://www.googleapis.com/auth/drive` i Google Drive
 REST API v3. Profil uwierzytelniony jeszcze w wersji 1.0.0 ma zapisany token
@@ -31,6 +35,10 @@ Provider rozpoznaje odpowiedź HTTP 403 o brakującym zakresie i zgłasza
    aplikacji. Opcjonalny checkbox `Remember authorization in the encrypted vault`
    zapisuje credential (access + refresh token) w zaszyfrowanym magazynie, żeby
    kolejne uruchomienia nie wymagały ponownej zgody.
+5. Aby otworzyć dysk współdzielony (Shared Drive), wpisz jego identyfikator w
+   polu `Shared Drive ID:` (widocznym tylko dla protokołu Google Drive). Puste
+   pole oznacza `My Drive`. Identyfikator nie może zawierać spacji ani
+   ukośników i jest zapisywany w profilu jako `shared_drive_id`.
 
 `client_id` jest zwykłym ustawieniem publicznym i trafia do `settings.json` pod
 `plugin_settings.org.quickfile.google_drive`. Pole `client_secret` ma w
@@ -50,7 +58,11 @@ identyfikatorów Drive przez zapytania `files.list`.
 Profile `gdrive` nie mają serwera, portu ani użytkownika: `normalize_profile()`
 zeruje `host`, `port` i `username`, a `DEFAULT_PORTS["gdrive"] == 0`. Dialog
 połączenia ukrywa pola hosta/portu/użytkownika/hasła i zamiast nich pokazuje
-przycisk `Plugin settings...`. Nazwa profilu jest walidowana jak dla FTP/SFTP.
+przycisk `Plugin settings...` oraz pole `Shared Drive ID:` (tylko dla
+`gdrive`). Puste pole wybiera `My Drive`; niepuste jest przycinane i
+walidowane (tylko profile Google Drive, bez spacji i ukośników), a
+przełączenie profilu na FTP/SFTP usuwa tę wartość. Nazwa profilu jest
+walidowana jak dla FTP/SFTP.
 
 ## Przepływ OAuth
 
@@ -79,18 +91,36 @@ użytkownik zaznaczył zapamiętanie — zapisuje w magazynie jako hasło profil
 
 ## Provider
 
-`plugins/org.quickfile.google_drive/1.2.0/gdrive_provider.py`:
+`plugins/org.quickfile.google_drive/1.3.0/gdrive_provider.py`:
 
 * `listdir()` — `files.list` z `q='<folder id>' in parents and trashed = false`,
   `pageSize=1000`, obsługa `nextPageToken` z ochroną przed powtórzonym
   tokenem, `supportsAllDrives=true` i `includeItemsFromAllDrives=true`.
+  Zapytanie pobiera również `shortcutDetails(targetId, targetMimeType)`.
   Katalogi są sortowane przed plikami, a wpisy o pustej nazwie, `.`/`..` lub
   zawierające `/` bądź `\` są pomijane. Natywne dokumenty Google otrzymują w
   panelu wirtualne rozszerzenie eksportu: Dokumenty `.docx`, Arkusze `.xlsx`,
   Prezentacje `.pptx`, a Rysunki `.png` (rozszerzenie jest zawsze doklejane,
   więc dokument nazwany w Drive `Raport.docx` pojawi się jako
-  `Raport.docx.docx`). Pozostałe typy natywne (np. formularze, skrypty,
-  skróty) zachowują oryginalną nazwę.
+  `Raport.docx.docx`). Pozostałe typy natywne (np. formularze, skrypty)
+  zachowują oryginalną nazwę.
+* Skróty Google Drive (`application/vnd.google-apps.shortcut`) są zwracane
+  jako `RemoteEntry` z `is_symlink=True`. Provider pobiera metadane celu
+  (`shortcutDetails`), buduje jego ścieżkę QuickFile (z rozszerzeniem eksportu
+  dla natywnych dokumentów) i zapisuje ją w `link_target`. `is_dir` wynika z
+  typu MIME celu, a rozmiar z metadanych celu. Skróty bez celu, z usuniętym
+  celem, zapętlone lub wskazujące poza aktywny korzeń (np. `My Drive` w
+  profilu Shared Drive) dostają `is_broken_symlink=True`, `link_target=""` i
+  `is_dir=False`. Wejście w katalog przez skrót (`_resolve_folder_id()` /
+  `_find_folder_shortcut()`) oraz pobieranie/kopiowanie pliku przez skrót
+  (`_resolve_download_target()`) podążają za celem. Nadpisanie skrótu uploadem
+  jest odrzucane czytelnym błędem.
+* Shared Drives — gdy profil ma `shared_drive_id`, provider używa tego
+  identyfikatora jako korzenia zamiast `root` (nie wykonuje `files/root`), a
+  zapytania `files.list` wysyła z `corpora=drive`, `driveId=<id>`,
+  `supportsAllDrives=true` i `includeItemsFromAllDrives=true`. Operacje
+  tworzenia, zmiany i usuwania nadal przekazują `supportsAllDrives=true`, a
+  cache korzenia po `close()` wraca do identyfikatora dysku współdzielonego.
 * Rozwiązywanie nazw ścieżek — `_resolve_folder_id()` pyta Drive o kolejne
   katalogi i cache'uje wyniki w pamięci sesji (cache jest czyszczony przez
   `close()`). Przy duplikatach nazw wybierany jest pierwszy pasujący wpis.
@@ -124,19 +154,38 @@ użytkownik zaznaczył zapamiętanie — zapisuje w magazynie jako hasło profil
   binarny w miejscu docelowym.
 * `mkdir()`/`create_file()` — `POST /drive/v3/files` z metadanymi katalogu
   (`mimeType` folderu) lub pustego pliku binarnego; nowy katalog trafia do
-  cache. `rename()` — `PATCH /drive/v3/files/{id}` zmieniający `name`, a przy
-  przenoszeniu między katalogami dodający `addParents`/`removeParents`;
-  zmiana nazwy/przeniesienie katalogu czyści cache. Dla natywnego dokumentu
-  nowa nazwa musi kończyć się jego rozszerzeniem eksportu (np. `.docx`), które
-  jest zdejmowane przed zapisaniem `name` w Drive; brak rozszerzenia kończy
-  się czytelnym błędem. `remove()` — `DELETE /drive/v3/files/{id}` (dla
-  katalogu również czyści cache).
+  cache. Te żądania tworzące nie są ponawiane automatycznie, żeby nie
+  utworzyć duplikatu po niejednoznacznym błędzie. `rename()` —
+  `PATCH /drive/v3/files/{id}` zmieniający `name`, a przy przenoszeniu między
+  katalogami dodający `addParents`/`removeParents`; zmiana nazwy/przeniesienie
+  katalogu lub skrótu czyści cache katalogów. Dla natywnego dokumentu nowa
+  nazwa musi kończyć się jego rozszerzeniem eksportu (np. `.docx`), które jest
+  zdejmowane przed zapisaniem `name` w Drive; brak rozszerzenia kończy się
+  czytelnym błędem. `remove()` — `DELETE /drive/v3/files/{id}` (dla katalogu
+  również czyści cache).
+* `create_symlink()` — tworzy skrót Google Drive (`mimeType:
+  application/vnd.google-apps.shortcut`) wskazujący istniejący plik lub
+  katalog w tym samym providerze. Cel względny jest rozwiązywany względem
+  katalogu linku, a ścieżka celu może wskazywać natywny dokument z
+  rozszerzeniem eksportu (np. `/Docs/Plan.docx` → `targetId` dokumentu
+  `Plan`). Skrót do innego skrótu jest sprowadzany do jego celu. Brak celu,
+  pusty cel lub próba utworzenia linku w korzeniu kończą się
+  `RemoteFileSystemError`; `POST` tworzący skrót nie jest ponawiany.
 * `set_modified_time()` — best-effort `PATCH` pola `modifiedTime` w formacie
   RFC 3339 (UTC); nieprawidłowe lub niedodatnie wartości są ignorowane.
 * Tokeny — przed żądaniem odświeża token, gdy brakuje go lub wygasł (z
   marginesem 60 s), a po odpowiedzi HTTP 401 wymusza odświeżenie i ponawia
   żądanie raz. Brak tokenu odświeżania lub błąd odświeżenia kończy się
   `RemoteAuthenticationError`.
+* Ponawianie — odpowiedzi HTTP 429, 500, 502, 503 i 504 są ponawiane do
+  czterech prób łącznie (czyli maksymalnie trzy ponowienia). Opóźnienie pochodzi
+  z nagłówka `Retry-After` (liczba sekund lub data HTTP, ograniczone do 30 s),
+  a w braku poprawnego nagłówka rośnie wykładniczo: 0,5 s, 1 s, 2 s (górny
+  limit 30 s). `sleep` jest wstrzykiwalny w konstruktorze do testów. Ponawianie
+  obejmuje też fragmenty resumable upload (`PUT` na adresie sesji), ale nie
+  obejmuje `mkdir`/`create_file`/`create_symlink` (`POST`), żeby uniknąć
+  duplikatów. Nieudane po wyczerpaniu prób żądanie kończy się błędem z ostatnim
+  kodem HTTP.
 * Błędy — 401 oraz 403 z komunikatem o brakującym zakresie dają
   `RemoteAuthenticationError`, pozostałe błędy HTTP, sieciowe i nieprawidłowe
   odpowiedzi JSON dają `RemoteFileSystemError` z czytelnym opisem.
@@ -156,14 +205,21 @@ rozdziela opcje przez `split_secret_options()` i nie zapisuje sekretów do
 
 ## Ograniczenia
 
-* Brak wsparcia dla dowiązań symbolicznych, uprawnień POSIX i właściciela/grupy
-  (`create_symlink()`, `set_permissions()`, `set_ownership()` pozostają
-  nieobsługiwane).
+* Skróty Google Drive są mapowane na dowiązania symboliczne QuickFile, ale
+  nadal brakuje wsparcia dla uprawnień POSIX i właściciela/grupy
+  (`set_permissions()` i `set_ownership()` pozostają nieobsługiwane).
+  `create_symlink()` tworzy skrót Drive, a nie zwykły link POSIX; jego cel musi
+  istnieć w aktywnym providerze (korzeń profilu lub Shared Drive), a skróty
+  wskazujące poza ten korzeń są oznaczone jako uszkodzone.
 * Natywne dokumenty Google są tylko do odczytu w panelach: pobieranie i
   kopiowanie eksportuje je odpowiednio do `.docx`/`.xlsx`/`.pptx`/`.png`, ale
-  nadpisanie takiego dokumentu uploadem jest odrzucane. Formularze, skrypty,
-  skróty i inne nieobsługiwane typy natywne nie mają eksportu i kończą
-  pobieranie czytelnym błędem.
+  nadpisanie takiego dokumentu uploadem jest odrzucane (podobnie jak
+  nadpisanie skrótu Drive). Formularze, skrypty i inne nieobsługiwane typy
+  natywne nie mają eksportu i kończą pobieranie czytelnym błędem.
+* Wybór dysku współdzielonego odbywa się przez wpisanie identyfikatora
+  `shared_drive_id` w profilu; provider nie pobiera listy dostępnych dysków
+  współdzielonych. Wyszukiwanie po nazwach w obrębie wybranego dysku nadal
+  wybiera pierwszy pasujący wpis przy duplikatach nazw.
 * Ścieżki są rozwiązywane po nazwach, więc przy zdublowanych nazwach w tym
   samym katalogu używany jest pierwszy wynik.
 * Przerwana sesja resumable nie jest zapisywana między uruchomieniami; plik
@@ -186,7 +242,12 @@ rozdziela opcje przez `split_secret_options()` i nie zapisuje sekretów do
   (`mkdir`/`create_file`/`rename`/`remove`/`set_modified_time`), odrzucanie
   katalogów i natywnych dokumentów, eksport Dokumentów/Arkuszy/Prezentacji/
   Rysunków z rozszerzeniami i offsetem, zmianę nazwy natywnego dokumentu,
-  kopiowanie eksportu oraz 403 braku zakresu.
+  kopiowanie eksportu, 403 braku zakresu, Shared Drives (`corpora`/`driveId`,
+  korzeń dysku w zapytaniach i mutacjach), rozwiązywanie skrótów do plików i
+  katalogów (w tym uszkodzonych i natywnych dokumentów), wejście w katalog przez
+  skrót, tworzenie skrótu przez `create_symlink()` z walidacją celu oraz
+  ponawianie 429/5xx z `Retry-After`, backoffem, limitem prób i wyłączeniem
+  ponowień dla `POST` tworzących.
 * `tests/unit/test_remote_oauth_dialog.py` — dialog postępu autoryzacji,
   anulowanie, raportowanie błędów i odblokowanie magazynu.
 * `tests/unit/test_remote_connection_dialog.py` — ukrywanie pól OAuth, przycisk
@@ -200,8 +261,10 @@ rozdziela opcje przez `split_secret_options()` i nie zapisuje sekretów do
   `tests/unit/test_create_archive_dialog_settings.py` — walidacja
   `secret: true`, maskowanie pól i brak sekretów w `settings.json`.
 * `tests/unit/test_remote_paths.py`, `tests/unit/test_remote_profiles.py`,
-  `tests/unit/test_translations.py` — schemat `gdrive`, profile OAuth i
-  kompletność tłumaczeń.
+  `tests/unit/test_translations.py` — schemat `gdrive`, profile OAuth z polem
+  `shared_drive_id` (walidacja, zgodność starych profili) i kompletność
+  tłumaczeń; `tests/unit/test_remote_connection_dialog.py` dodatkowo sprawdza
+  widoczność i zapis pola Shared Drive ID.
 
 `docs/architecture/plugins/plugins.md` opisuje ogólny kontrakt
 `RemoteFileSystemPlugin` i pole `secret` w `settings.schema`.

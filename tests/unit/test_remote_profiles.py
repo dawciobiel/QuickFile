@@ -239,3 +239,53 @@ def test_oauth_profiles_have_no_server_address_or_port():
 def test_oauth_profile_registration_still_requires_a_name():
     with pytest.raises(RemoteProfileError):
         normalize_profile(RemoteProfile("", "gdrive", "", 0))
+
+
+def test_shared_drive_id_is_normalized_and_round_trips():
+    profile = normalize_profile(
+        RemoteProfile(
+            "Team",
+            "gdrive",
+            "",
+            0,
+            shared_drive_id="  drive-123  ",
+        )
+    )
+
+    assert profile.shared_drive_id == "drive-123"
+    restored = RemoteProfile.from_dict(profile.to_dict())
+    assert restored == profile
+
+
+@pytest.mark.parametrize(
+    "overrides",
+    [
+        {"protocol": "ftp", "shared_drive_id": "drive-123"},
+        {"protocol": "sftp", "port": 22, "shared_drive_id": "drive-123"},
+        {"protocol": "gdrive", "host": "", "port": 0, "shared_drive_id": "with space"},
+        {"protocol": "gdrive", "host": "", "port": 0, "shared_drive_id": "with/slash"},
+        {"protocol": "gdrive", "host": "", "port": 0, "shared_drive_id": "with\\slash"},
+    ],
+)
+def test_invalid_shared_drive_ids_are_rejected(overrides):
+    with pytest.raises(RemoteProfileError):
+        normalize_profile(make_profile(**overrides))
+
+
+def test_old_gdrive_profiles_without_shared_drive_load_with_an_empty_id():
+    settings = FakeSettingsManager()
+    settings.settings[SETTINGS_KEY] = [
+        {
+            "name": "LegacyDrive",
+            "protocol": "gdrive",
+            "host": "",
+            "port": 0,
+            "username": "",
+            "start_path": "/",
+        }
+    ]
+
+    profile = RemoteProfileStore(settings).get("LegacyDrive")
+
+    assert profile is not None
+    assert profile.shared_drive_id == ""
