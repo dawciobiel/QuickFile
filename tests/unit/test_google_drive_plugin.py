@@ -127,12 +127,17 @@ def _credential(**overrides):
 
 
 def _provider(provider_module, transport, password=None, **kwargs):
+    profile = kwargs.pop(
+        "profile", {"name": "Drive", "protocol": "gdrive"}
+    )
+    sleep = kwargs.pop("sleep", lambda seconds: None)
     return provider_module.GoogleDriveFileSystem(
-        {"name": "Drive", "protocol": "gdrive"},
+        profile,
         _credential() if password is None else password,
         client_id=kwargs.pop("client_id", "client-id"),
         client_secret=kwargs.pop("client_secret", "client-secret"),
         urlopen=transport,
+        sleep=sleep,
         **kwargs,
     )
 
@@ -803,7 +808,10 @@ def test_download_native_google_document_exports_to_office_format(
                 "'root' in parents and name = 'Notes' and "
                 f"mimeType = '{mime_type}' and trashed = false"
             ]
-            assert query["fields"] == ["files(id, name, mimeType, size)"]
+            assert query["fields"] == [
+                "files(id, name, mimeType, size, modifiedTime, parents, "
+                "trashed, shortcutDetails(targetId, targetMimeType))"
+            ]
             return _json_response(
                 {
                     "files": [
@@ -1767,3 +1775,556 @@ def test_insufficient_scope_requires_reconnection(provider_module):
         RemoteAuthenticationError, match="grant the required permissions"
     ):
         provider.listdir("/")
+
+
+def test_retries_transient_errors_with_retry_after_and_backoff(provider_module):
+    sleeps = []
+
+    def handler(request):
+        if len(sleeps) == 0:
+            return urllib.error.HTTPError(
+                request.full_url,
+                429,
+                "Too Many Requests",
+                {"Retry-After": "2"},
+                io.BytesIO(b'{"error":{"message":"rate limited"}}'),
+            )
+        if len(sleeps) == 1:
+            return urllib.error.HTTPError(
+                request.full_url,
+                503,
+                "Service Unavailable",
+                {},
+                io.BytesIO(b'{"error":{"message":"busy"}}'),
+            )
+        return _json_response({"files": []})
+
+    provider = _provider(
+        provider_module, Transport(handler), sleep=sleeps.append
+    )
+
+    assert provider.listdir("/") == []
+    assert sleeps == [2.0, 1.0]
+
+
+def test_retry_after_is_clamped_and_invalid_values_fall_back(provider_module):
+    sleeps = []
+
+    def handler(request):
+        if len(sleeps) == 0:
+            header = {"Retry-After": "999"}
+        elif len(sleeps) == 1:
+            header = {"Retry-After": "not-a-date"}
+        else:
+            return _json_response({"files": []})
+        return urllib.error.HTTPError(
+            request.full_url,
+            429,
+            "Too Many Requests",
+            header,
+            io.BytesIO(b'{"error":{"message":"rate limited"}}'),
+        )
+
+    provider = _provider(
+        provider_module, Transport(handler), sleep=sleeps.append
+    )
+
+    assert provider.listdir("/") == []
+    assert sleeps == [30.0, 1.0]
+
+
+def test_retry_after_accepts_an_http_date(provider_module):
+    import datetime
+    import email.utils
+
+    sleeps = []
+    retry_at = datetime.datetime.now(
+        datetime.timezone.utc
+    ) + datetime.timedelta(seconds=12)
+    header_value = email.utils.format_datetime(retry_at, usegmt=True)
+
+    def handler(request):
+        if len(sleeps) == 0:
+            return urllib.error.HTTPError(
+                request.full_url,
+                429,
+                "Too Many Requests",
+                {"Retry-After": header_value},
+                io.BytesIO(b'{"error":{"message":"rate limited"}}'),
+            )
+        return _json_response({"files": []})
+
+    provider = _provider(
+        provider_module, Transport(handler), sleep=sleeps.append
+    )
+
+    assert provider.listdir("/") == []
+    assert len(sleeps) == 1
+    assert 9.0 <= sleeps[0] <= 12.0
+
+
+def test_retries_are_bounded_and_report_the_last_http_error(provider_module):
+    sleeps = []
+    calls = []
+
+    def handler(request):
+        calls.append(request.full_url)
+        return urllib.error.HTTPError(
+            request.full_url,
+            503,
+            "Service Unavailable",
+            {},
+            io.BytesIO(b'{"error":{"message":"busy"}}'),
+        )
+
+    provider = _provider(
+        provider_module, Transport(handler), sleep=sleeps.append
+    )
+
+    with pytest.raises(RemoteFileSystemError, match="HTTP 503.*busy"):
+        provider.listdir("/")
+    assert len(calls) == 4
+    assert sleeps == [0.5, 1.0, 2.0]
+
+
+def test_non_idempotent_create_requests_are_not_retried(provider_module):
+    sleeps = []
+    calls = []
+
+    def handler(request):
+        calls.append(request.get_method())
+        return urllib.error.HTTPError(
+            request.full_url,
+            503,
+            "Service Unavailable",
+            {},
+            io.BytesIO(b'{"error":{"message":"busy"}}'),
+        )
+
+    provider = _provider(
+        provider_module, Transport(handler), sleep=sleeps.append
+    )
+
+    with pytest.raises(RemoteFileSystemError, match="HTTP 503"):
+        provider.mkdir("/New")
+    with pytest.raises(RemoteFileSystemError, match="HTTP 503"):
+        provider.create_file("/empty.txt")
+    assert calls == ["POST", "POST"]
+    assert sleeps == []
+
+
+def test_resumable_upload_chunks_retry_transient_errors(provider_module):
+    sleeps = []
+    chunk_calls = []
+
+    def handler(request):
+        method = request.get_method()
+        path = _request_path(request)
+        if method == "GET":
+            assert _query(request)["q"] == [
+                "'root' in parents and name = 'data.bin' and trashed = false"
+            ]
+            return _json_response({"files": []})
+        if method == "POST":
+            return FakeResponse(
+                b"",
+                status=200,
+                headers={"Location": "https://upload.example/session/1"},
+            )
+        assert method == "PUT"
+        assert path == "/session/1"
+        chunk_calls.append(request)
+        if len(chunk_calls) == 1:
+            return urllib.error.HTTPError(
+                request.full_url,
+                429,
+                "Too Many Requests",
+                {"Retry-After": "1"},
+                io.BytesIO(b'{"error":{"message":"slow down"}}'),
+            )
+        assert "Authorization" not in _headers(request)
+        return FakeResponse(b"{}", status=200)
+
+    provider = _provider(
+        provider_module, Transport(handler), sleep=sleeps.append
+    )
+
+    assert provider.upload_stream(io.BytesIO(b"hello"), "/data.bin") == 5
+    assert len(chunk_calls) == 2
+    assert sleeps == [1.0]
+
+
+def test_shared_drive_profile_uses_drive_root_and_corpora(provider_module):
+    profile = {
+        "name": "Team",
+        "protocol": "gdrive",
+        "shared_drive_id": "drive-123",
+    }
+
+    def handler(request):
+        path = _request_path(request)
+        query = _query(request)
+        assert path == "/drive/v3/files"
+        assert query["q"] == ["'drive-123' in parents and trashed = false"]
+        assert query["supportsAllDrives"] == ["true"]
+        assert query["includeItemsFromAllDrives"] == ["true"]
+        assert query["corpora"] == ["drive"]
+        assert query["driveId"] == ["drive-123"]
+        return _json_response({"files": []})
+
+    provider = _provider(
+        provider_module, Transport(handler), profile=profile
+    )
+
+    assert provider.listdir("/") == []
+    assert provider._folder_cache == {"/": "drive-123"}
+
+
+def test_shared_drive_mutations_use_the_shared_drive_root(provider_module):
+    profile = {
+        "name": "Team",
+        "protocol": "gdrive",
+        "shared_drive_id": "drive-123",
+    }
+    payloads = []
+
+    def handler(request):
+        assert _request_path(request) == "/drive/v3/files"
+        assert _query(request) == {"supportsAllDrives": ["true"]}
+        payloads.append(_json_body(request))
+        return _json_response({"id": "new-folder"})
+
+    provider = _provider(
+        provider_module, Transport(handler), profile=profile
+    )
+    provider.mkdir("/Reports")
+    provider.create_file("/empty.txt")
+    provider.close()
+
+    assert payloads == [
+        {
+            "name": "Reports",
+            "mimeType": provider_module.FOLDER_MIME,
+            "parents": ["drive-123"],
+        },
+        {
+            "name": "empty.txt",
+            "mimeType": "application/octet-stream",
+            "parents": ["drive-123"],
+        },
+    ]
+
+
+def test_listdir_resolves_shortcuts_to_links_and_broken_entries(
+    provider_module,
+):
+    root_id = "my-root"
+    folder_mime = provider_module.FOLDER_MIME
+    shortcut_mime = provider_module.SHORTCUT_MIME
+    document_mime = "application/vnd.google-apps.document"
+    metadata = {
+        "docs-id": {
+            "id": "docs-id",
+            "name": "Docs",
+            "mimeType": folder_mime,
+            "parents": [root_id],
+            "trashed": False,
+        },
+        "report-id": {
+            "id": "report-id",
+            "name": "Report",
+            "mimeType": "application/pdf",
+            "size": "42",
+            "parents": ["docs-id"],
+            "trashed": False,
+        },
+        "plan-id": {
+            "id": "plan-id",
+            "name": "Plan",
+            "mimeType": document_mime,
+            "parents": ["docs-id"],
+            "trashed": False,
+        },
+    }
+    root_files = [
+        {
+            "id": "folder-link",
+            "name": "Docs Link",
+            "mimeType": shortcut_mime,
+            "modifiedTime": "2026-01-02T03:04:05Z",
+            "shortcutDetails": {
+                "targetId": "docs-id",
+                "targetMimeType": folder_mime,
+            },
+        },
+        {
+            "id": "report-link",
+            "name": "Report Link",
+            "mimeType": shortcut_mime,
+            "shortcutDetails": {
+                "targetId": "report-id",
+                "targetMimeType": "application/pdf",
+            },
+        },
+        {
+            "id": "plan-link",
+            "name": "Plan Link",
+            "mimeType": shortcut_mime,
+            "shortcutDetails": {
+                "targetId": "plan-id",
+                "targetMimeType": document_mime,
+            },
+        },
+        {
+            "id": "gone-link",
+            "name": "Gone Link",
+            "mimeType": shortcut_mime,
+            "shortcutDetails": {"targetId": "gone-id"},
+        },
+        {"id": "empty-link", "name": "Empty Link", "mimeType": shortcut_mime},
+    ]
+
+    def handler(request):
+        path = _request_path(request)
+        query = _query(request)
+        if path == "/drive/v3/files/root":
+            assert query == {
+                "fields": ["id"],
+                "supportsAllDrives": ["true"],
+            }
+            return _json_response({"id": root_id})
+        if path == "/drive/v3/files":
+            assert query["q"] == ["'root' in parents and trashed = false"]
+            assert "shortcutDetails(targetId, targetMimeType)" in query[
+                "fields"
+            ][0]
+            return _json_response({"files": root_files})
+        if path == "/drive/v3/files/gone-id":
+            return urllib.error.HTTPError(
+                request.full_url,
+                404,
+                "Not Found",
+                {},
+                io.BytesIO(b'{"error":{"message":"File not found"}}'),
+            )
+        file_id = path.rsplit("/", 1)[1]
+        assert query["fields"] == [provider_module.SHORTCUT_FIELDS]
+        return _json_response(metadata[file_id])
+
+    provider = _provider(provider_module, Transport(handler))
+    entries = provider.listdir("/")
+
+    assert [entry.name for entry in entries] == [
+        "Docs Link",
+        "Empty Link",
+        "Gone Link",
+        "Plan Link",
+        "Report Link",
+    ]
+    by_name = {entry.name: entry for entry in entries}
+    folder_link = by_name["Docs Link"]
+    assert folder_link.is_dir is True
+    assert folder_link.is_symlink is True
+    assert folder_link.is_broken_symlink is False
+    assert folder_link.link_target == "/Docs"
+    assert folder_link.modified_epoch > 0
+
+    report_link = by_name["Report Link"]
+    assert report_link.is_dir is False
+    assert report_link.is_symlink is True
+    assert report_link.is_broken_symlink is False
+    assert report_link.link_target == "/Docs/Report"
+    assert report_link.size == 42
+
+    plan_link = by_name["Plan Link"]
+    assert plan_link.is_dir is False
+    assert plan_link.is_symlink is True
+    assert plan_link.is_broken_symlink is False
+    assert plan_link.link_target == "/Docs/Plan.docx"
+
+    for name in ("Empty Link", "Gone Link"):
+        broken = by_name[name]
+        assert broken.is_dir is False
+        assert broken.is_symlink is True
+        assert broken.is_broken_symlink is True
+        assert broken.link_target == ""
+
+
+def test_folder_shortcut_can_be_listed_and_downloaded_through(
+    provider_module,
+):
+    folder_mime = provider_module.FOLDER_MIME
+    shortcut_mime = provider_module.SHORTCUT_MIME
+
+    def handler(request):
+        path = _request_path(request)
+        query = _query(request)
+        if path == "/drive/v3/files/report-id":
+            assert query["alt"] == ["media"]
+            assert query["supportsAllDrives"] == ["true"]
+            return FakeResponse(b"hello")
+        assert path == "/drive/v3/files"
+        q = query["q"][0]
+        if q == (
+            "'root' in parents and name = 'Docs Link' "
+            f"and mimeType = '{folder_mime}' and trashed = false"
+        ):
+            return _json_response({"files": []})
+        if q == (
+            "'root' in parents and name = 'Docs Link' "
+            f"and mimeType = '{shortcut_mime}' and trashed = false"
+        ):
+            return _json_response(
+                {
+                    "files": [
+                        {
+                            "id": "folder-link",
+                            "mimeType": shortcut_mime,
+                            "shortcutDetails": {
+                                "targetId": "real-docs",
+                                "targetMimeType": folder_mime,
+                            },
+                        }
+                    ]
+                }
+            )
+        if q == "'real-docs' in parents and trashed = false":
+            return _json_response(
+                {
+                    "files": [
+                        {
+                            "id": "report-id",
+                            "name": "Report.txt",
+                            "mimeType": "text/plain",
+                            "size": "5",
+                        }
+                    ]
+                }
+            )
+        if q == (
+            "'real-docs' in parents and name = 'Report.txt' "
+            "and trashed = false"
+        ):
+            return _json_response(
+                {
+                    "files": [
+                        {
+                            "id": "report-id",
+                            "name": "Report.txt",
+                            "mimeType": "text/plain",
+                        }
+                    ]
+                }
+            )
+        raise AssertionError(q)
+
+    provider = _provider(provider_module, Transport(handler))
+    entries = provider.listdir("/Docs Link")
+    assert [entry.path for entry in entries] == ["/Docs Link/Report.txt"]
+
+    output = io.BytesIO()
+    provider.download_stream("/Docs Link/Report.txt", output)
+    assert output.getvalue() == b"hello"
+
+
+def test_create_symlink_creates_a_shortcut_to_a_native_document(
+    provider_module,
+):
+    folder_mime = provider_module.FOLDER_MIME
+    shortcut_mime = provider_module.SHORTCUT_MIME
+    document_mime = "application/vnd.google-apps.document"
+    posts = []
+
+    def handler(request):
+        method = request.get_method()
+        path = _request_path(request)
+        query = _query(request)
+        if method == "POST":
+            posts.append((path, query, _json_body(request)))
+            return _json_response({"id": "link-id", "mimeType": shortcut_mime})
+        assert method == "GET"
+        assert path == "/drive/v3/files"
+        q = query["q"][0]
+        if q == (
+            "'root' in parents and name = 'Docs' "
+            f"and mimeType = '{folder_mime}' and trashed = false"
+        ):
+            return _json_response({"files": [{"id": "docs-id"}]})
+        if q == "'root' in parents and name = 'Docs' and trashed = false":
+            return _json_response(
+                {"files": [{"id": "docs-id", "name": "Docs", "mimeType": folder_mime}]}
+            )
+        if q == (
+            "'docs-id' in parents and name = 'Plan.docx' "
+            "and trashed = false"
+        ):
+            return _json_response({"files": []})
+        if q == (
+            "'docs-id' in parents and name = 'Plan' "
+            f"and mimeType = '{document_mime}' and trashed = false"
+        ):
+            return _json_response(
+                {
+                    "files": [
+                        {
+                            "id": "doc-id",
+                            "name": "Plan",
+                            "mimeType": document_mime,
+                        }
+                    ]
+                }
+            )
+        raise AssertionError(q)
+
+    provider = _provider(provider_module, Transport(handler))
+    provider.create_symlink("/Plan Link", "Docs/Plan.docx")
+
+    assert posts == [
+        (
+            "/drive/v3/files",
+            {"supportsAllDrives": ["true"]},
+            {
+                "name": "Plan Link",
+                "mimeType": shortcut_mime,
+                "parents": ["root"],
+                "shortcutDetails": {"targetId": "doc-id"},
+            },
+        )
+    ]
+
+
+def test_create_symlink_rejects_missing_targets_and_root(provider_module):
+    calls = []
+
+    def handler(request):
+        calls.append(_request_path(request))
+        return _json_response({"files": []})
+
+    provider = _provider(provider_module, Transport(handler))
+
+    with pytest.raises(RemoteFileSystemError, match="root folder"):
+        provider.create_symlink("/", "Docs")
+    with pytest.raises(RemoteFileSystemError, match="without a target"):
+        provider.create_symlink("/link", "  ")
+    with pytest.raises(RemoteFileSystemError, match="link target not found"):
+        provider.create_symlink("/link", "Missing.txt")
+    assert len(calls) == 1
+
+
+def test_upload_rejects_overwriting_a_shortcut(provider_module):
+    shortcuts = [
+        {
+            "id": "link-id",
+            "name": "link",
+            "mimeType": provider_module.SHORTCUT_MIME,
+            "shortcutDetails": {"targetId": "target-id"},
+        }
+    ]
+
+    def handler(request):
+        assert request.get_method() == "GET"
+        return _json_response({"files": shortcuts})
+
+    provider = _provider(provider_module, Transport(handler))
+    with pytest.raises(RemoteFileSystemError, match="cannot overwrite the shortcut"):
+        provider.upload_stream(io.BytesIO(b"data"), "/link")

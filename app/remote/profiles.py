@@ -54,6 +54,7 @@ class RemoteProfile:
     private_key: str = ""
     use_agent: bool = False
     use_ssh_config: bool = False
+    shared_drive_id: str = ""
 
     def to_dict(self) -> dict:
         return {
@@ -66,6 +67,7 @@ class RemoteProfile:
             "private_key": self.private_key,
             "use_agent": self.use_agent,
             "use_ssh_config": self.use_ssh_config,
+            "shared_drive_id": self.shared_drive_id,
         }
 
     @classmethod
@@ -83,6 +85,7 @@ class RemoteProfile:
                 private_key=data.get("private_key", ""),
                 use_agent=bool(data.get("use_agent", False)),
                 use_ssh_config=bool(data.get("use_ssh_config", False)),
+                shared_drive_id=str(data.get("shared_drive_id", "") or ""),
             )
         )
 
@@ -96,6 +99,7 @@ def normalize_profile(profile: RemoteProfile) -> RemoteProfile:
     private_key = str(profile.private_key or "").strip()
     use_agent = bool(profile.use_agent)
     use_ssh_config = bool(profile.use_ssh_config)
+    shared_drive_id = str(profile.shared_drive_id or "").strip()
 
     if not name:
         raise RemoteProfileError(translation_manager.translate("RemoteProfiles", "Connection name is required."))
@@ -172,6 +176,24 @@ def normalize_profile(profile: RemoteProfile) -> RemoteProfile:
                 "Choose either a private key or SSH agent authentication.",
             )
         )
+    if shared_drive_id and protocol != GDRIVE:
+        raise RemoteProfileError(
+            translation_manager.translate(
+                "RemoteProfiles",
+                "Shared Drive ID is only supported for Google Drive profiles.",
+            )
+        )
+    if shared_drive_id and (
+        any(character.isspace() for character in shared_drive_id)
+        or "/" in shared_drive_id
+        or "\\" in shared_drive_id
+    ):
+        raise RemoteProfileError(
+            translation_manager.translate(
+                "RemoteProfiles",
+                "Shared Drive ID must not contain spaces or slashes.",
+            )
+        )
 
     start_path = normalize_remote_path(str(profile.start_path or "/"))
 
@@ -186,6 +208,7 @@ def normalize_profile(profile: RemoteProfile) -> RemoteProfile:
         private_key=private_key,
         use_agent=use_agent,
         use_ssh_config=use_ssh_config,
+        shared_drive_id=shared_drive_id,
     )
 
 

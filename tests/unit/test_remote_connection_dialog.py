@@ -710,3 +710,94 @@ def test_clearing_a_plugin_secret_unlocks_a_locked_vault_first(
     assert sessions.saved_plugin_secret(
         "org.example.drive", "client_secret"
     ) is None
+
+
+def test_shared_drive_row_is_only_shown_for_gdrive_and_saved(
+    qtbot, tmp_path
+):
+    dialog, _settings, store, _sessions, _vault, _plugin = _oauth_dialog(
+        qtbot, tmp_path
+    )
+
+    assert dialog._form.isRowVisible(dialog._shared_drive_row) is False
+    dialog.protocol_combo.setCurrentIndex(
+        dialog.protocol_combo.findData("gdrive")
+    )
+    assert dialog._form.isRowVisible(dialog._shared_drive_row) is True
+    assert dialog.shared_drive_edit.placeholderText() == (
+        translation_manager.translate(
+            "RemoteConnectionDialog", "Leave empty for My Drive"
+        )
+    )
+
+    dialog.name_edit.setText("Team")
+    dialog.shared_drive_edit.setText(" drive-123 ")
+    dialog._validate_and_accept()
+
+    profile, _credential = dialog.get_connection()
+    assert profile.protocol == "gdrive"
+    assert profile.shared_drive_id == "drive-123"
+    assert store.get("Team").shared_drive_id == "drive-123"
+
+
+def test_switching_from_gdrive_to_ftp_drops_the_shared_drive_id(
+    qtbot, tmp_path
+):
+    dialog, _settings, _store, _sessions, _vault, _plugin = _oauth_dialog(
+        qtbot, tmp_path
+    )
+    dialog.protocol_combo.setCurrentIndex(
+        dialog.protocol_combo.findData("gdrive")
+    )
+    dialog.name_edit.setText("Cloud")
+    dialog.shared_drive_edit.setText("drive-123")
+
+    dialog.protocol_combo.setCurrentIndex(
+        dialog.protocol_combo.findData("ftp")
+    )
+    assert dialog._form.isRowVisible(dialog._shared_drive_row) is False
+    dialog.host_edit.setText("ftp.example.com")
+
+    profile = dialog.build_profile()
+
+    assert profile.protocol == "ftp"
+    assert profile.shared_drive_id == ""
+
+
+def test_saved_gdrive_profile_restores_the_shared_drive_id(
+    qtbot, tmp_path
+):
+    settings = PluginSettingsManager()
+    store = RemoteProfileStore(settings)
+    store.save(
+        RemoteProfile(
+            "Team",
+            "gdrive",
+            "",
+            0,
+            shared_drive_id="drive-123",
+        )
+    )
+    plugin = OAuthPlugin()
+    plugin_manager = PluginManager({"gdrive": plugin})
+    vault = RemotePasswordVault(str(tmp_path / "secrets.vault"))
+    sessions = RemoteSessionManager(
+        plugin_manager, store, vault, settings_manager=settings
+    )
+    dialog = RemoteConnectionDialog(
+        None,
+        store,
+        available_schemes=["ftp", "gdrive"],
+        settings_manager=settings,
+        plugin_manager=plugin_manager,
+        session_manager=sessions,
+    )
+    qtbot.addWidget(dialog)
+
+    dialog.profile_combo.setCurrentIndex(
+        dialog.profile_combo.findData("Team")
+    )
+
+    assert dialog.shared_drive_edit.text() == "drive-123"
+    assert dialog._form.isRowVisible(dialog._shared_drive_row) is True
+    assert dialog.build_profile().shared_drive_id == "drive-123"
