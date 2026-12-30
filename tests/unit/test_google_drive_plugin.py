@@ -705,6 +705,342 @@ def test_download_stream_skips_prefix_if_server_ignores_range(provider_module):
     assert _headers(calls["download"])["Range"] == "bytes=5-"
 
 
+def test_listdir_marks_native_google_documents_with_export_extensions(
+    provider_module,
+):
+    def handler(request):
+        return _json_response(
+            {
+                "files": [
+                    {
+                        "id": "doc",
+                        "name": "Notes",
+                        "mimeType": "application/vnd.google-apps.document",
+                    },
+                    {
+                        "id": "sheet",
+                        "name": "Budget",
+                        "mimeType": "application/vnd.google-apps.spreadsheet",
+                    },
+                    {
+                        "id": "slides",
+                        "name": "Slides",
+                        "mimeType": "application/vnd.google-apps.presentation",
+                    },
+                    {
+                        "id": "drawing",
+                        "name": "Sketch",
+                        "mimeType": "application/vnd.google-apps.drawing",
+                    },
+                    {
+                        "id": "named",
+                        "name": "Draft.docx",
+                        "mimeType": "application/vnd.google-apps.document",
+                    },
+                    {
+                        "id": "form",
+                        "name": "Survey",
+                        "mimeType": "application/vnd.google-apps.form",
+                    },
+                ]
+            }
+        )
+
+    provider = _provider(provider_module, Transport(handler))
+    entries = provider.listdir("/")
+
+    assert [(entry.name, entry.path) for entry in entries] == [
+        ("Budget.xlsx", "/Budget.xlsx"),
+        ("Draft.docx.docx", "/Draft.docx.docx"),
+        ("Notes.docx", "/Notes.docx"),
+        ("Sketch.png", "/Sketch.png"),
+        ("Slides.pptx", "/Slides.pptx"),
+        ("Survey", "/Survey"),
+    ]
+    assert all(entry.is_dir is False and entry.size == 0 for entry in entries)
+
+
+@pytest.mark.parametrize(
+    ("mime_type", "display_name", "export_mime"),
+    [
+        (
+            "application/vnd.google-apps.document",
+            "Notes.docx",
+            "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+        ),
+        (
+            "application/vnd.google-apps.spreadsheet",
+            "Notes.xlsx",
+            "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        ),
+        (
+            "application/vnd.google-apps.presentation",
+            "Notes.pptx",
+            "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+        ),
+        (
+            "application/vnd.google-apps.drawing",
+            "Notes.png",
+            "image/png",
+        ),
+    ],
+)
+def test_download_native_google_document_exports_to_office_format(
+    provider_module, mime_type, display_name, export_mime
+):
+    requests = []
+
+    def handler(request):
+        requests.append(request)
+        path = _request_path(request)
+        query = _query(request)
+        if path == "/drive/v3/files":
+            if query["q"] == [
+                f"'root' in parents and name = '{display_name}' and trashed = false"
+            ]:
+                return _json_response({"files": []})
+            assert query["q"] == [
+                "'root' in parents and name = 'Notes' and "
+                f"mimeType = '{mime_type}' and trashed = false"
+            ]
+            assert query["fields"] == ["files(id, name, mimeType, size)"]
+            return _json_response(
+                {
+                    "files": [
+                        {
+                            "id": "native-id",
+                            "name": "Notes",
+                            "mimeType": mime_type,
+                        }
+                    ]
+                }
+            )
+        assert path == "/drive/v3/files/native-id/export"
+        assert query == {"mimeType": [export_mime]}
+        assert _headers(request)["Authorization"] == "Bearer access-token"
+        return FakeResponse(b"exported")
+
+    base = display_name.rsplit(".", 1)[1]
+    source_name = display_name[: -len(base) - 1]
+    # The loop uses the same Drive base name for every rendered extension.
+    assert source_name == "Notes"
+    provider = _provider(provider_module, Transport(handler))
+    output = io.BytesIO()
+    progress = []
+    written = provider.download_stream(
+        f"/{source_name}.{base}", output, progress=progress.append
+    )
+
+    assert written == 8
+    assert output.getvalue() == b"exported"
+    assert progress == [8]
+    assert len(requests) == 3
+
+
+def test_download_native_google_document_exports_to_a_local_file(
+    provider_module, tmp_path
+):
+    def handler(request):
+        path = _request_path(request)
+        query = _query(request)
+        if path == "/drive/v3/files":
+            if query["q"] == [
+                "'root' in parents and name = 'Notes.docx' and trashed = false"
+            ]:
+                return _json_response({"files": []})
+            return _json_response(
+                {
+                    "files": [
+                        {
+                            "id": "native-id",
+                            "name": "Notes",
+                            "mimeType": "application/vnd.google-apps.document",
+                        }
+                    ]
+                }
+            )
+        assert path == "/drive/v3/files/native-id/export"
+        assert _query(request) == {
+            "mimeType": [
+                "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+            ]
+        }
+        return FakeResponse(b"docx-bytes")
+
+    provider = _provider(provider_module, Transport(handler))
+    target = tmp_path / "Notes.docx"
+
+    written = provider.download_file("/Notes.docx", str(target))
+
+    assert written == 10
+    assert target.read_bytes() == b"docx-bytes"
+
+
+def test_download_native_google_document_skips_prefix_when_resuming(
+    provider_module,
+):
+    requests = []
+
+    def handler(request):
+        requests.append(request)
+        path = _request_path(request)
+        query = _query(request)
+        if path == "/drive/v3/files":
+            if query["q"] == [
+                "'root' in parents and name = 'Notes.docx' and trashed = false"
+            ]:
+                return _json_response({"files": []})
+            return _json_response(
+                {
+                    "files": [
+                        {
+                            "id": "native-id",
+                            "name": "Notes",
+                            "mimeType": "application/vnd.google-apps.document",
+                        }
+                    ]
+                }
+            )
+        assert path == "/drive/v3/files/native-id/export"
+        assert _headers(request)["Range"] == "bytes=4-"
+        return FakeResponse(b"exported")
+
+    provider = _provider(provider_module, Transport(handler))
+    output = io.BytesIO()
+
+    written = provider.download_stream("/Notes.docx", output, offset=4)
+
+    assert written == 4
+    assert output.getvalue() == b"rted"
+
+
+def test_unsupported_native_google_document_cannot_be_downloaded(
+    provider_module,
+):
+    requests = []
+
+    def handler(request):
+        requests.append(request)
+        assert _request_path(request) == "/drive/v3/files"
+        return _json_response(
+            {
+                "files": [
+                    {
+                        "id": "form-id",
+                        "name": "Survey",
+                        "mimeType": "application/vnd.google-apps.form",
+                    }
+                ]
+            }
+        )
+
+    provider = _provider(provider_module, Transport(handler))
+    with pytest.raises(
+        RemoteFileSystemError,
+        match="cannot download the native Google document '/Survey'",
+    ):
+        provider.download_stream("/Survey", io.BytesIO())
+    assert len(requests) == 1
+
+
+def test_native_google_document_rename_uses_display_extension(
+    provider_module,
+):
+    requests = []
+
+    def handler(request):
+        requests.append(request)
+        method = request.get_method()
+        if method == "GET":
+            query = _query(request)["q"][0]
+            if "name = 'Doc.docx'" in query:
+                return _json_response({"files": []})
+            assert "name = 'Doc'" in query
+            assert "mimeType = 'application/vnd.google-apps.document'" in query
+            return _json_response(
+                {
+                    "files": [
+                        {
+                            "id": "doc-id",
+                            "name": "Doc",
+                            "mimeType": "application/vnd.google-apps.document",
+                        }
+                    ]
+                }
+            )
+        assert method == "PATCH"
+        assert _request_path(request) == "/drive/v3/files/doc-id"
+        assert _json_body(request) == {"name": "New"}
+        return _json_response({"id": "doc-id"})
+
+    provider = _provider(provider_module, Transport(handler))
+    provider.rename("/Doc.docx", "/New.docx")
+    assert len(requests) == 3
+
+    requests.clear()
+    with pytest.raises(
+        RemoteFileSystemError,
+        match="document names must end with '.docx'",
+    ):
+        provider.rename("/Doc.docx", "/New")
+    assert all(request.get_method() == "GET" for request in requests)
+
+
+def test_copy_file_exports_native_google_document(provider_module):
+    def handler(request):
+        method = request.get_method()
+        path = _request_path(request)
+        query = _query(request)
+        if method == "GET" and path == "/drive/v3/files":
+            names = query["q"][0]
+            if "name = 'Notes.docx'" in names:
+                return _json_response({"files": []})
+            if "name = 'Notes'" in names:
+                return _json_response(
+                    {
+                        "files": [
+                            {
+                                "id": "native-id",
+                                "name": "Notes",
+                                "mimeType": "application/vnd.google-apps.document",
+                            }
+                        ]
+                    }
+                )
+            return _json_response({"files": []})
+        if method == "GET":
+            assert path == "/drive/v3/files/native-id/export"
+            assert _query(request)["mimeType"] == [
+                "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+            ]
+            return FakeResponse(b"docx")
+        if method == "POST":
+            assert path == "/upload/drive/v3/files"
+            assert _json_body(request) == {
+                "name": "Copy.docx",
+                "parents": ["root"],
+                "mimeType": "application/octet-stream",
+            }
+            return FakeResponse(
+                b"",
+                status=200,
+                headers={"Location": "https://upload.example/session/doc"},
+            )
+        assert method == "PUT"
+        assert request.data == b"docx"
+        return _json_response({"id": "copy-id"})
+
+    provider = _provider(provider_module, Transport(handler))
+    progress = []
+
+    written = provider.copy_file(
+        "/Notes.docx", "/Copy.docx", progress=progress.append
+    )
+
+    assert written == 4
+    assert progress == [4]
+
+
 def test_download_file_appends_for_resume_and_overwrites_without_offset(
     provider_module, tmp_path
 ):
@@ -1033,7 +1369,7 @@ def test_upload_rejects_folders_native_documents_and_missing_session(
     with pytest.raises(
         RemoteFileSystemError, match="native Google document"
     ):
-        provider.upload_stream(io.BytesIO(b"data"), "/Doc")
+        provider.upload_stream(io.BytesIO(b"data"), "/Doc.docx")
 
     def no_location(request):
         if request.get_method() == "GET":
