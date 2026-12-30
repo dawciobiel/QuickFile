@@ -1,0 +1,37 @@
+{
+  "id": "org.quickfile.google_drive",
+  "group_id": "org.quickfile",
+  "artifact_id": "google_drive",
+  "version": "1.4.0",
+  "type": "remote_filesystem",
+  "name": "Google Drive",
+  "description": "Browses, downloads, exports, uploads and manages files on Google Drive in QuickFile panels, including Shared Drives, shortcuts and Shared Drive selection.",
+  "entry_point": "plugin:GoogleDrivePlugin",
+  "class_name": "GoogleDrivePlugin",
+  "schemes": [
+    "gdrive"
+  ],
+  "platforms": [
+    "windows",
+    "linux",
+    "macos"
+  ],
+  "sandboxed": false,
+  "settings": {
+    "schema": {
+      "client_id": {
+        "type": "string",
+        "title": "OAuth client ID",
+        "description": "Client ID of your Google OAuth desktop app.",
+        "default": ""
+      },
+      "client_secret": {
+        "type": "string",
+        "title": "OAuth client secret",
+        "description": "Client secret of your Google OAuth desktop app. It is stored in the encrypted vault, never in settings.json.",
+        "default": "",
+        "secret": true
+      }
+    }
+  }
+}

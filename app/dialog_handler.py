@@ -486,17 +486,17 @@ class DialogHandler:
         if browser.remote_sessions.requires_oauth(profile.protocol) is True:
             from ui.remote_oauth_dialog import authorize_remote_profile
 
-            # A saved authorization is reused when the vault is already open
-            # or can be unlocked from the system keychain. Otherwise the user
-            # signs in again in the browser.
-            try:
-                password = browser.remote_sessions.saved_password(profile)
-            except RemoteVaultError:
-                password = None
-            if password is None:
-                password = authorize_remote_profile(
-                    self.main_window, browser.remote_sessions, profile
-                )
+            # A credential returned by the dialog (for example after loading
+            # Shared Drives) avoids a second browser authorization.
+            if not password:
+                try:
+                    password = browser.remote_sessions.saved_password(profile)
+                except RemoteVaultError:
+                    password = None
+                if password is None:
+                    password = authorize_remote_profile(
+                        self.main_window, browser.remote_sessions, profile
+                    )
             if password is None:
                 return
         try:

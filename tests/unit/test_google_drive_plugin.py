@@ -272,6 +272,70 @@ def test_plugin_creates_filesystem_with_configured_client_options(plugin_module)
     assert filesystem._credential["access_token"] == "access-token"
 
 
+def test_plugin_lists_shared_drives_and_closes_the_filesystem(
+    plugin_module, monkeypatch
+):
+    captured = {}
+
+    class FakeFileSystem:
+        def __init__(
+            self, profile, credential, *, client_id, client_secret
+        ):
+            captured["profile"] = profile
+            captured["credential"] = credential
+            captured["client_id"] = client_id
+            captured["client_secret"] = client_secret
+
+        def list_shared_drives(self):
+            return [{"id": "drive-1", "name": "Team"}]
+
+        def close(self):
+            captured["closed"] = True
+
+    monkeypatch.setattr(plugin_module, "GoogleDriveFileSystem", FakeFileSystem)
+    plugin = plugin_module.GoogleDrivePlugin()
+    plugin.configure(
+        {"client_id": "public-id", "client_secret": "top-secret"}
+    )
+
+    assert plugin.list_shared_drives("credential") == [
+        {"id": "drive-1", "name": "Team"}
+    ]
+    assert captured["profile"] == {
+        "name": "Google Drive",
+        "protocol": "gdrive",
+    }
+    assert captured["credential"] == "credential"
+    assert captured["client_id"] == "public-id"
+    assert captured["client_secret"] == "top-secret"
+    assert captured["closed"] is True
+
+
+def test_plugin_closes_the_filesystem_when_listing_drives_fails(
+    plugin_module, monkeypatch
+):
+    closed = []
+
+    class FailingFileSystem:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        def list_shared_drives(self):
+            raise RemoteFileSystemError("drive listing failed")
+
+        def close(self):
+            closed.append(True)
+
+    monkeypatch.setattr(
+        plugin_module, "GoogleDriveFileSystem", FailingFileSystem
+    )
+    plugin = plugin_module.GoogleDrivePlugin()
+
+    with pytest.raises(RemoteFileSystemError, match="drive listing failed"):
+        plugin.list_shared_drives("credential")
+    assert closed == [True]
+
+
 @pytest.mark.parametrize(
     "credential",
     [
@@ -1978,6 +2042,93 @@ def test_shared_drive_profile_uses_drive_root_and_corpora(provider_module):
 
     assert provider.listdir("/") == []
     assert provider._folder_cache == {"/": "drive-123"}
+
+
+def test_list_shared_drives_paginates_deduplicates_and_sorts(
+    provider_module,
+):
+    requests = []
+
+    def handler(request):
+        requests.append(request)
+        assert request.get_method() == "GET"
+        assert _request_path(request) == "/drive/v3/drives"
+        assert _headers(request)["Authorization"] == "Bearer access-token"
+        query = _query(request)
+        assert query["pageSize"] == ["100"]
+        assert query["fields"] == [
+            "nextPageToken, drives(id, name)"
+        ]
+        if query.get("pageToken") == ["page-2"]:
+            return _json_response(
+                {"drives": [{"id": "drive-d", "name": "alpha"}]}
+            )
+        return _json_response(
+            {
+                "drives": [
+                    {"id": "drive-b", "name": "Bravo"},
+                    {"id": "drive-a", "name": "Alpha"},
+                    {"id": "drive-a", "name": "Duplicate"},
+                    {"id": "", "name": "No ID"},
+                    {"id": "drive-c"},
+                    "not-a-dict",
+                ],
+                "nextPageToken": "page-2",
+            }
+        )
+
+    provider = _provider(provider_module, Transport(handler))
+
+    assert provider.list_shared_drives() == [
+        {"id": "drive-a", "name": "Alpha"},
+        {"id": "drive-d", "name": "alpha"},
+        {"id": "drive-b", "name": "Bravo"},
+        {"id": "drive-c", "name": "drive-c"},
+    ]
+    assert len(requests) == 2
+
+
+def test_list_shared_drives_rejects_invalid_responses_and_page_tokens(
+    provider_module,
+):
+    def invalid_list(request):
+        return _json_response({"drives": {"id": "not-a-list"}})
+
+    provider = _provider(provider_module, Transport(invalid_list))
+    with pytest.raises(
+        RemoteFileSystemError, match="invalid shared drive list"
+    ):
+        provider.list_shared_drives()
+
+    def repeated_token(request):
+        return _json_response(
+            {"drives": [], "nextPageToken": "again"}
+        )
+
+    provider = _provider(provider_module, Transport(repeated_token))
+    with pytest.raises(
+        RemoteFileSystemError, match="repeated page token"
+    ):
+        provider.list_shared_drives()
+
+
+def test_list_shared_drives_requires_a_sufficient_scope(provider_module):
+    def handler(request):
+        return urllib.error.HTTPError(
+            request.full_url,
+            403,
+            "Forbidden",
+            {},
+            io.BytesIO(
+                b'{"error":{"message":"Insufficient Permission: insufficient authentication scopes"}}'
+            ),
+        )
+
+    provider = _provider(provider_module, Transport(handler))
+    with pytest.raises(
+        RemoteAuthenticationError, match="grant the required permissions"
+    ):
+        provider.list_shared_drives()
 
 
 def test_shared_drive_mutations_use_the_shared_drive_root(provider_module):

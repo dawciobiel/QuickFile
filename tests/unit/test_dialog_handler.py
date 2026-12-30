@@ -2095,3 +2095,40 @@ def test_cancelled_oauth_authorization_does_not_open_the_panel(
     browser.remote_sessions.open.assert_not_called()
     remember.assert_not_called()
     browser.open_remote_path.assert_not_called()
+
+
+def test_oauth_connection_reuses_the_credential_from_the_dialog(
+    dialog_handler, mocker
+):
+    from app.remote.profiles import RemoteProfile
+
+    browser = _remote_browser()
+    dialog_handler.main_window.folder_browser = browser
+    dialog_handler.task_queue_manager.plugin_manager.get_remote_schemes.return_value = [
+        "gdrive"
+    ]
+    profile = RemoteProfile("Drive", "gdrive", "", 0)
+    dialog = MagicMock()
+    dialog.exec.return_value = QDialog.DialogCode.Accepted
+    dialog.get_connection.return_value = (profile, "dialog-credential")
+    dialog.remembers_password.return_value = False
+    mocker.patch(
+        "ui.remote_connection_dialog.RemoteConnectionDialog",
+        return_value=dialog,
+    )
+    browser.remote_sessions.requires_oauth.return_value = True
+    authorize = mocker.patch(
+        "ui.remote_oauth_dialog.authorize_remote_profile",
+        return_value="other-credential",
+    )
+    remember = mocker.patch.object(dialog_handler, "_remember_remote_password")
+
+    dialog_handler.open_remote_connection_dialog()
+
+    browser.remote_sessions.saved_password.assert_not_called()
+    authorize.assert_not_called()
+    browser.remote_sessions.open.assert_called_once_with(
+        profile, "dialog-credential"
+    )
+    remember.assert_not_called()
+    browser.open_remote_path.assert_called_once_with("gdrive://Drive/")

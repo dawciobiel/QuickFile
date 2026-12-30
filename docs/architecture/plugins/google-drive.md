@@ -2,7 +2,7 @@
 
 ## Cel
 
-Wbudowana wtyczka `org.quickfile.google_drive` 1.3.0 integruje QuickFile z
+Wbudowana wtyczka `org.quickfile.google_drive` 1.4.0 integruje QuickFile z
 Google Drive jako **zdalny system plików** widoczny w istniejących panelach.
 Etap 1 (0.21.140) obejmował autoryzację OAuth 2.0, listowanie katalogów i
 pobieranie plików. Etap 2 (0.21.141) dodał wysyłanie plików (również wznawianie
@@ -10,11 +10,14 @@ od offsetu), kopiowanie zdalne, tworzenie katalogów i pustych plików, zmianę
 nazwy/przenoszenie, usuwanie oraz ustawianie czasu modyfikacji. Etap 3
 (0.21.142) obsługuje natywne dokumenty Google: Dokumenty, Arkusze, Prezentacje
 i Rysunki są widoczne w panelach z rozszerzeniem eksportu i pobierane przez
-`files.export` (DOCX, XLSX, PPTX i PNG). Etap 4 (0.21.143) dodaje obsługę
+`files.export` (DOCX, XLSX, PPTX i PNG). Etap 4 (0.21.143) dodał obsługę
 Shared Drives (wybór dysku współdzielonego przez `shared_drive_id` profilu),
 skróty Google Drive mapowane na dowiązania symboliczne QuickFile (w tym
 tworzenie skrótów przez `create_symlink()`) oraz ponawianie żądań przy HTTP 429
-i 5xx z wykładniczym backoffem i obsługą `Retry-After`.
+i 5xx z wykładniczym backoffem i obsługą `Retry-After`. Etap 5 (0.21.144)
+pobiera dostępne dyski współdzielone przez `drives.list` i pozwala wybrać je z
+listy w dialogu połączenia (`Load Shared Drives...`), zachowując możliwość
+ręcznego wpisania identyfikatora i wyboru `My Drive`.
 
 Wtyczka używa zakresu `https://www.googleapis.com/auth/drive` i Google Drive
 REST API v3. Profil uwierzytelniony jeszcze w wersji 1.0.0 ma zapisany token
@@ -35,10 +38,12 @@ Provider rozpoznaje odpowiedź HTTP 403 o brakującym zakresie i zgłasza
    aplikacji. Opcjonalny checkbox `Remember authorization in the encrypted vault`
    zapisuje credential (access + refresh token) w zaszyfrowanym magazynie, żeby
    kolejne uruchomienia nie wymagały ponownej zgody.
-5. Aby otworzyć dysk współdzielony (Shared Drive), wpisz jego identyfikator w
-   polu `Shared Drive ID:` (widocznym tylko dla protokołu Google Drive). Puste
-   pole oznacza `My Drive`. Identyfikator nie może zawierać spacji ani
-   ukośników i jest zapisywany w profilu jako `shared_drive_id`.
+5. Aby otworzyć dysk współdzielony (Shared Drive), kliknij
+   `Load Shared Drives...` i wybierz dysk z listy (`My Drive` oznacza brak
+   dysku współdzielonego) albo wpisz jego identyfikator w polu `Shared Drive ID:`
+   (widocznym tylko dla protokołu Google Drive). Puste pole oznacza `My Drive`.
+   Identyfikator nie może zawierać spacji ani ukośników i jest zapisywany w
+   profilu jako `shared_drive_id`.
 
 `client_id` jest zwykłym ustawieniem publicznym i trafia do `settings.json` pod
 `plugin_settings.org.quickfile.google_drive`. Pole `client_secret` ma w
@@ -58,11 +63,23 @@ identyfikatorów Drive przez zapytania `files.list`.
 Profile `gdrive` nie mają serwera, portu ani użytkownika: `normalize_profile()`
 zeruje `host`, `port` i `username`, a `DEFAULT_PORTS["gdrive"] == 0`. Dialog
 połączenia ukrywa pola hosta/portu/użytkownika/hasła i zamiast nich pokazuje
-przycisk `Plugin settings...` oraz pole `Shared Drive ID:` (tylko dla
-`gdrive`). Puste pole wybiera `My Drive`; niepuste jest przycinane i
-walidowane (tylko profile Google Drive, bez spacji i ukośników), a
-przełączenie profilu na FTP/SFTP usuwa tę wartość. Nazwa profilu jest
-walidowana jak dla FTP/SFTP.
+przycisk `Plugin settings...` oraz pole `Shared Drive ID:` z przyciskiem
+`Load Shared Drives...` (tylko dla `gdrive`). Puste pole wybiera `My Drive`;
+niepuste jest przycinane i walidowane (tylko profile Google Drive, bez spacji
+i ukośników), a przełączenie profilu na FTP/SFTP usuwa tę wartość. Nazwa
+profilu jest walidowana jak dla FTP/SFTP.
+
+Przycisk `Load Shared Drives...` używa zapisanego credentialu profilu z
+magazynu (w razie potrzeby pytając o hasło główne albo keychain), a gdy go
+brak — uruchamia autoryzację w przeglądarce. Świeżo uzyskany credential jest
+zapamiętywany w dialogu na czas jego otwarcia, więc ponowne wczytanie listy
+ani połączenie nie wymaga drugiej autoryzacji. Lista jest pobierana przez
+metodę `list_shared_drives()` wtyczki (skonfigurowanej przez
+`RemoteSessionManager.configured_plugin()`, z sekretami z odblokowanego
+magazynu) i pokazywana w `QInputDialog`; pierwsza pozycja `My Drive` czyści
+`shared_drive_id`, a wybranie dysku wpisuje jego identyfikator. Ręczne wpisanie
+identyfikatora pozostaje dostępne; błąd pobierania listy jest pokazywany w
+oknie ostrzeżenia i nie zmienia bieżącej wartości pola.
 
 ## Przepływ OAuth
 
@@ -88,10 +105,13 @@ Po uzyskaniu credentiala wtyczka zwraca JSON z `access_token`,
 `refresh_token`, `token_type`, `scope`, `obtained_at` i opcjonalnie
 `expires_at`. Host przekazuje go do `create_filesystem()` w pamięci i — gdy
 użytkownik zaznaczył zapamiętanie — zapisuje w magazynie jako hasło profilu.
+Jeśli dialog pobrał listę dysków współdzielonych i zwrócił credential w
+`get_connection()`, `DialogHandler` używa go bez ponownej autoryzacji zamiast
+odczytywać zapis z magazynu.
 
 ## Provider
 
-`plugins/org.quickfile.google_drive/1.3.0/gdrive_provider.py`:
+`plugins/org.quickfile.google_drive/1.4.0/gdrive_provider.py`:
 
 * `listdir()` — `files.list` z `q='<folder id>' in parents and trashed = false`,
   `pageSize=1000`, obsługa `nextPageToken` z ochroną przed powtórzonym
@@ -121,6 +141,16 @@ użytkownik zaznaczył zapamiętanie — zapisuje w magazynie jako hasło profil
   `supportsAllDrives=true` i `includeItemsFromAllDrives=true`. Operacje
   tworzenia, zmiany i usuwania nadal przekazują `supportsAllDrives=true`, a
   cache korzenia po `close()` wraca do identyfikatora dysku współdzielonego.
+* `list_shared_drives()` — pobiera dostępne dyski współdzielone przez
+  `GET /drive/v3/drives` z `pageSize=100` i
+  `fields=nextPageToken, drives(id, name)`, z paginacją `pageToken` i ochroną
+  przed powtórzonym tokenem. Puste lub zduplikowane identyfikatory oraz wpisy
+  niebędące obiektami są pomijane, nazwa bez wartości przyjmuje identyfikator,
+  a wynik jest sortowany alfabetycznie (bez rozróżniania wielkości liter).
+  Wtyczka udostępnia `list_shared_drives(credential)`, które tworzy tymczasowy
+  provider z tym samym `client_id`/`client_secret`, pobiera listę i zamyka go
+  również przy błędzie. Zapytanie korzysta z typowego odświeżania tokenu po
+  401, mapowania 403 braku zakresu i ponawiania 429/5xx.
 * Rozwiązywanie nazw ścieżek — `_resolve_folder_id()` pyta Drive o kolejne
   katalogi i cache'uje wyniki w pamięci sesji (cache jest czyszczony przez
   `close()`). Przy duplikatach nazw wybierany jest pierwszy pasujący wpis.
@@ -216,10 +246,11 @@ rozdziela opcje przez `split_secret_options()` i nie zapisuje sekretów do
   nadpisanie takiego dokumentu uploadem jest odrzucane (podobnie jak
   nadpisanie skrótu Drive). Formularze, skrypty i inne nieobsługiwane typy
   natywne nie mają eksportu i kończą pobieranie czytelnym błędem.
-* Wybór dysku współdzielonego odbywa się przez wpisanie identyfikatora
-  `shared_drive_id` w profilu; provider nie pobiera listy dostępnych dysków
-  współdzielonych. Wyszukiwanie po nazwach w obrębie wybranego dysku nadal
-  wybiera pierwszy pasujący wpis przy duplikatach nazw.
+* Wybór dysku współdzielonego z listy pokazuje tylko dyski zwrócone przez
+  `drives.list` dla uwierzytelnionego konta; nadal można ręcznie wpisać
+  identyfikator `shared_drive_id` w profilu, a przy braku dostępu do listy
+  użytkownik może wybrać `My Drive`. Wyszukiwanie po nazwach w obrębie
+  wybranego dysku nadal wybiera pierwszy pasujący wpis przy duplikatach nazw.
 * Ścieżki są rozwiązywane po nazwach, więc przy zdublowanych nazwach w tym
   samym katalogu używany jest pierwszy wynik.
 * Przerwana sesja resumable nie jest zapisywana między uruchomieniami; plik
@@ -243,19 +274,26 @@ rozdziela opcje przez `split_secret_options()` i nie zapisuje sekretów do
   katalogów i natywnych dokumentów, eksport Dokumentów/Arkuszy/Prezentacji/
   Rysunków z rozszerzeniami i offsetem, zmianę nazwy natywnego dokumentu,
   kopiowanie eksportu, 403 braku zakresu, Shared Drives (`corpora`/`driveId`,
-  korzeń dysku w zapytaniach i mutacjach), rozwiązywanie skrótów do plików i
-  katalogów (w tym uszkodzonych i natywnych dokumentów), wejście w katalog przez
-  skrót, tworzenie skrótu przez `create_symlink()` z walidacją celu oraz
-  ponawianie 429/5xx z `Retry-After`, backoffem, limitem prób i wyłączeniem
-  ponowień dla `POST` tworzących.
+  korzeń dysku w zapytaniach i mutacjach), listowanie dysków współdzielonych
+  przez `drives.list` (paginacja, deduplikacja, sortowanie, walidacja
+  odpowiedzi i 403), rozwiązywanie skrótów do plików i katalogów (w tym
+  uszkodzonych i natywnych dokumentów), wejście w katalog przez skrót,
+  tworzenie skrótu przez `create_symlink()` z walidacją celu, zamykanie
+  tymczasowego providera przez wtyczkę oraz ponawianie 429/5xx z
+  `Retry-After`, backoffem, limitem prób i wyłączeniem ponowień dla `POST`
+  tworzących.
 * `tests/unit/test_remote_oauth_dialog.py` — dialog postępu autoryzacji,
   anulowanie, raportowanie błędów i odblokowanie magazynu.
 * `tests/unit/test_remote_connection_dialog.py` — ukrywanie pól OAuth, przycisk
-  `Plugin settings...`, zapis publicznych opcji i sekretów w magazynie.
+  `Plugin settings...`, zapis publicznych opcji i sekretów w magazynie,
+  wczytywanie i wybór Shared Drive (zapisany credential, autoryzacja w
+  przeglądarce, blokada magazynu, anulowanie, błędy i `My Drive`).
 * `tests/unit/test_remote_session.py`, `tests/unit/test_remote_vault.py` —
-  konfiguracja wtyczki, cykl życia sekretów wtyczek i zgodność starych sejfów.
+  konfiguracja wtyczki (`configured_plugin()`), cykl życia sekretów wtyczek i
+  zgodność starych sejfów.
 * `tests/unit/test_dialog_handler.py`, `tests/unit/test_remote_view.py` —
-  użycie zapisanego credentialu, autoryzacja w przeglądarce i anulowanie.
+  użycie zapisanego credentialu, credentialu zwróconego z dialogu,
+  autoryzacja w przeglądarce i anulowanie.
 * `tests/unit/test_plugin_settings.py`,
   `tests/unit/test_plugin_settings_dialog.py`,
   `tests/unit/test_create_archive_dialog_settings.py` — walidacja

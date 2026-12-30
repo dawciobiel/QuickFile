@@ -25,6 +25,7 @@ from PyQt6.QtWidgets import (
     QFileDialog,
     QFormLayout,
     QHBoxLayout,
+    QInputDialog,
     QLabel,
     QLineEdit,
     QMessageBox,
@@ -55,7 +56,7 @@ from app.remote.profiles import (
     normalize_profile,
 )
 from app.remote.ssh_config import profile_identity_file
-from app.remote.vault import RemoteVaultError
+from app.remote.vault import RemoteVaultError, RemoteVaultLocked
 from app.translation_manager import translation_manager
 from ui.vault_password_dialog import ask_master_password
 from utils.plugin_settings_dialog import PluginSettingsDialog
@@ -78,6 +79,8 @@ class RemoteConnectionDialog(QDialog):
         self._plugin_manager = plugin_manager
         self._session_manager = session_manager
         self._result = None
+        self._oauth_credential = ""
+        self._oauth_credential_scheme = ""
         self.setWindowTitle(translation_manager.translate("RemoteConnectionDialog", "Remote Connection"))
         self.setModal(True)
 
@@ -135,11 +138,20 @@ class RemoteConnectionDialog(QDialog):
                 "RemoteConnectionDialog", "Leave empty for My Drive"
             )
         )
+        self.load_shared_drives_button = QPushButton(
+            translation_manager.translate(
+                "RemoteConnectionDialog", "Load Shared Drives..."
+            )
+        )
+        shared_drive_layout = QHBoxLayout()
+        shared_drive_layout.setContentsMargins(0, 0, 0, 0)
+        shared_drive_layout.addWidget(self.shared_drive_edit, 1)
+        shared_drive_layout.addWidget(self.load_shared_drives_button)
         form.addRow(
             translation_manager.translate(
                 "RemoteConnectionDialog", "Shared Drive ID:"
             ),
-            self.shared_drive_edit,
+            shared_drive_layout,
         )
 
         self._private_key_row = form.rowCount()
@@ -223,6 +235,9 @@ class RemoteConnectionDialog(QDialog):
             self._update_credential_fields
         )
         self.browse_key_button.clicked.connect(self._browse_private_key)
+        self.load_shared_drives_button.clicked.connect(
+            self._load_shared_drives
+        )
         self.use_agent_checkbox.toggled.connect(
             self._on_use_agent_toggled
         )
@@ -417,9 +432,157 @@ class RemoteConnectionDialog(QDialog):
             self._settings_manager.set_plugin_settings(
                 plugin_id, public_options
             )
+            self._oauth_credential = ""
+            self._oauth_credential_scheme = ""
+
+    def _resolve_oauth_credential(self, profile):
+        """Returns ``(credential, may_authorize)`` for a Google Drive profile."""
+        if (
+            self._oauth_credential
+            and self._oauth_credential_scheme == profile.protocol
+        ):
+            return self._oauth_credential, True
+        sessions = self._session_manager
+        if sessions is None:
+            return "", False
+        try:
+            stored = sessions.saved_password(profile)
+        except RemoteVaultLocked:
+            master_password = ask_master_password(self, creating=False)
+            if master_password is None:
+                return "", False
+            try:
+                stored = sessions.saved_password(profile, master_password)
+            except RemoteVaultError as error:
+                QMessageBox.warning(
+                    self,
+                    translation_manager.translate(
+                        "RemoteConnectionDialog", "Encrypted Vault"
+                    ),
+                    str(error),
+                )
+                return "", False
+        except RemoteVaultError as error:
+            QMessageBox.warning(
+                self,
+                translation_manager.translate(
+                    "RemoteConnectionDialog", "Encrypted Vault"
+                ),
+                str(error),
+            )
+            return "", False
+        if stored:
+            return stored, True
+        return "", True
+
+    def _show_shared_drive_error(self, error):
+        QMessageBox.warning(
+            self,
+            translation_manager.translate(
+                "RemoteConnectionDialog", "Remote Connection"
+            ),
+            translation_manager.translate(
+                "RemoteConnectionDialog",
+                "Could not load Shared Drives: {error}",
+            ).format(error=error),
+        )
+
+    def _load_shared_drives(self):
+        plugin = self._plugin_for_scheme(GDRIVE)
+        loader = getattr(plugin, "list_shared_drives", None)
+        if not callable(loader) or self._session_manager is None:
+            return
+        profile_name = self.name_edit.text().strip() or "Google Drive"
+        profile = RemoteProfile(
+            name=profile_name, protocol=GDRIVE, host="", port=0
+        )
+        credential, may_authorize = self._resolve_oauth_credential(profile)
+        if not credential:
+            if not may_authorize:
+                return
+            from ui.remote_oauth_dialog import authorize_remote_profile
+
+            credential = authorize_remote_profile(
+                self, self._session_manager, profile
+            )
+            if not credential:
+                return
+        credential = str(credential)
+        self._oauth_credential = credential
+        self._oauth_credential_scheme = GDRIVE
+
+        configured = None
+        getter = getattr(self._session_manager, "configured_plugin", None)
+        if callable(getter):
+            try:
+                configured = getter(GDRIVE)
+            except Exception as error:  # noqa: BLE001 - shown to the user
+                self._show_shared_drive_error(error)
+                return
+        load = getattr(configured, "list_shared_drives", None)
+        if not callable(load):
+            load = loader
+        try:
+            drives = load(credential)
+        except Exception as error:  # noqa: BLE001 - shown to the user
+            self._show_shared_drive_error(error)
+            return
+
+        drive_entries = []
+        if isinstance(drives, list):
+            for item in drives:
+                if not isinstance(item, dict):
+                    continue
+                drive_id = str(item.get("id") or "").strip()
+                if not drive_id:
+                    continue
+                name = str(item.get("name") or drive_id)
+                drive_entries.append((drive_id, name))
+
+        items = [
+            translation_manager.translate(
+                "RemoteConnectionDialog", "My Drive"
+            )
+        ]
+        items.extend(
+            f"{name} ({drive_id})" for drive_id, name in drive_entries
+        )
+        current_id = self.shared_drive_edit.text().strip()
+        current_index = 0
+        for index, (drive_id, _name) in enumerate(
+            drive_entries, start=1
+        ):
+            if drive_id == current_id:
+                current_index = index
+                break
+        choice, accepted = QInputDialog.getItem(
+            self,
+            translation_manager.translate(
+                "RemoteConnectionDialog", "Select Shared Drive"
+            ),
+            translation_manager.translate(
+                "RemoteConnectionDialog",
+                "Select a Shared Drive for this profile:",
+            ),
+            items,
+            current_index,
+            False,
+        )
+        if not accepted:
+            return
+        try:
+            selected = items.index(choice)
+        except ValueError:
+            return
+        if selected == 0:
+            self.shared_drive_edit.clear()
+        else:
+            self.shared_drive_edit.setText(drive_entries[selected - 1][0])
 
     def _on_protocol_changed(self):
         scheme = self._current_scheme()
+        self._oauth_credential = ""
+        self._oauth_credential_scheme = ""
         new_default = DEFAULT_PORTS.get(scheme, 21)
         if self.port_spin.value() in (self._last_default_port, 0):
             self.port_spin.setValue(new_default)
@@ -448,7 +611,7 @@ class RemoteConnectionDialog(QDialog):
     def _update_credential_fields(self):
         scheme = self._current_scheme()
         is_oauth = self._is_oauth_scheme(scheme)
-        _plugin, schema = self._schema_for_scheme(scheme)
+        plugin, schema = self._schema_for_scheme(scheme)
         self.plugin_settings_button.setVisible(
             bool(schema) and self._settings_manager is not None
         )
@@ -457,6 +620,12 @@ class RemoteConnectionDialog(QDialog):
         self._form.setRowVisible(self._username_row, not is_oauth)
         self._form.setRowVisible(
             self._shared_drive_row, scheme == GDRIVE and is_oauth
+        )
+        self.load_shared_drives_button.setVisible(
+            scheme == GDRIVE
+            and is_oauth
+            and self._session_manager is not None
+            and callable(getattr(plugin, "list_shared_drives", None))
         )
         if is_oauth:
             self._form.setRowVisible(self._ssh_config_row, False)
@@ -560,6 +729,8 @@ class RemoteConnectionDialog(QDialog):
             self._fill_from_profile(stored)
 
     def _fill_from_profile(self, profile):
+        self._oauth_credential = ""
+        self._oauth_credential_scheme = ""
         self.name_edit.setText(profile.name)
         scheme_index = self.protocol_combo.findData(profile.protocol)
         if scheme_index >= 0:
@@ -651,7 +822,11 @@ class RemoteConnectionDialog(QDialog):
                 return
 
         if self._is_oauth_scheme(profile.protocol):
-            credential = ""
+            credential = (
+                self._oauth_credential
+                if self._oauth_credential_scheme == profile.protocol
+                else ""
+            )
         elif profile.use_agent:
             credential = ""
         else:

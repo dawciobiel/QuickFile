@@ -552,6 +552,41 @@ def test_plugin_secrets_never_come_from_settings_or_a_locked_vault(tmp_path):
     assert vault.is_unlocked is False
 
 
+def test_configured_plugin_applies_public_settings_and_vault_secret(
+    tmp_path,
+):
+    manager, _profile, plugin, _settings, _vault = make_oauth_manager(
+        tmp_path,
+        plugin_settings={"org.example.oauth": {"client_id": "public-id"}},
+    )
+    manager.remember_plugin_secret(
+        "org.example.oauth", "client_secret", "vault-secret", "master-secret"
+    )
+
+    configured = manager.configured_plugin("gdrive")
+
+    assert configured is plugin
+    assert plugin.configured[-1] == {
+        "client_id": "public-id",
+        "client_secret": "vault-secret",
+    }
+
+
+def test_configured_plugin_omits_vault_secret_when_locked(tmp_path):
+    manager, _profile, plugin, _settings, _vault = make_oauth_manager(
+        tmp_path,
+        plugin_settings={"org.example.oauth": {"client_id": "public-id"}},
+    )
+    manager.remember_plugin_secret(
+        "org.example.oauth", "client_secret", "vault-secret", "master-secret"
+    )
+    manager.lock_vault()
+
+    manager.configured_plugin("gdrive")
+
+    assert plugin.configured[-1] == {"client_id": "public-id"}
+
+
 def test_plugin_configuration_tolerates_a_broken_settings_store(tmp_path):
     manager, profile, plugin, settings, _vault = make_oauth_manager(tmp_path)
 

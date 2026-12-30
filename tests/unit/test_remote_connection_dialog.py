@@ -11,6 +11,7 @@ import json
 
 from PyQt6.QtWidgets import QDialog, QFileDialog, QMessageBox
 
+from app.plugin_system.api import RemoteFileSystemError
 from app.remote.profiles import RemoteProfile, RemoteProfileStore, SETTINGS_KEY
 from app.remote.session import RemoteSessionManager
 from app.remote.vault import RemotePasswordVault
@@ -437,11 +438,22 @@ class OAuthPlugin:
         "settings": {"schema": OAUTH_SCHEMA},
     }
 
+    def __init__(self):
+        self.shared_drives = [{"id": "drive-team", "name": "Team Drive"}]
+        self.shared_drive_credentials = []
+        self.shared_drive_error = None
+
     def get_name(self):
         return "Google Drive"
 
     def get_auth_mode(self, scheme):
         return "oauth" if scheme == "gdrive" else "password"
+
+    def list_shared_drives(self, credential):
+        self.shared_drive_credentials.append(credential)
+        if self.shared_drive_error is not None:
+            raise self.shared_drive_error
+        return list(self.shared_drives)
 
 
 class PluginManager:
@@ -801,3 +813,233 @@ def test_saved_gdrive_profile_restores_the_shared_drive_id(
     assert dialog.shared_drive_edit.text() == "drive-123"
     assert dialog._form.isRowVisible(dialog._shared_drive_row) is True
     assert dialog.build_profile().shared_drive_id == "drive-123"
+
+
+def test_load_shared_drives_button_is_only_shown_for_gdrive(
+    qtbot, tmp_path
+):
+    dialog, _settings, _store, _sessions, _vault, _plugin = _oauth_dialog(
+        qtbot, tmp_path
+    )
+
+    assert dialog.load_shared_drives_button.isHidden() is True
+    dialog.protocol_combo.setCurrentIndex(
+        dialog.protocol_combo.findData("gdrive")
+    )
+    assert dialog.load_shared_drives_button.isHidden() is False
+    dialog.protocol_combo.setCurrentIndex(
+        dialog.protocol_combo.findData("ftp")
+    )
+    assert dialog.load_shared_drives_button.isHidden() is True
+
+
+def test_load_shared_drives_uses_saved_credential_and_applies_selection(
+    qtbot, tmp_path, monkeypatch
+):
+    dialog, _settings, store, sessions, _vault, plugin = _oauth_dialog(
+        qtbot, tmp_path
+    )
+    profile = store.save(RemoteProfile("Team", "gdrive", "", 0))
+    sessions.remember_password(
+        profile, "saved-credential", "master-secret"
+    )
+    dialog.protocol_combo.setCurrentIndex(
+        dialog.protocol_combo.findData("gdrive")
+    )
+    dialog.name_edit.setText("Team")
+    monkeypatch.setattr(
+        "ui.remote_connection_dialog.QInputDialog.getItem",
+        lambda *args, **kwargs: ("Team Drive (drive-team)", True),
+    )
+
+    dialog._load_shared_drives()
+
+    assert plugin.shared_drive_credentials == ["saved-credential"]
+    assert dialog.shared_drive_edit.text() == "drive-team"
+
+    dialog._validate_and_accept()
+    saved_profile, credential = dialog.get_connection()
+    assert saved_profile.shared_drive_id == "drive-team"
+    assert credential == "saved-credential"
+
+
+def test_load_shared_drives_authorizes_and_reuses_the_new_credential(
+    qtbot, tmp_path, monkeypatch
+):
+    dialog, _settings, _store, _sessions, _vault, plugin = _oauth_dialog(
+        qtbot, tmp_path
+    )
+    dialog.protocol_combo.setCurrentIndex(
+        dialog.protocol_combo.findData("gdrive")
+    )
+    dialog.name_edit.setText("Cloud")
+    authorize_calls = []
+
+    def fake_authorize(parent, sessions, profile):
+        authorize_calls.append(
+            (parent, sessions, profile.name, profile.protocol)
+        )
+        return "browser-credential"
+
+    choices = [
+        ("Team Drive (drive-team)", True),
+        ("My Drive", True),
+    ]
+    monkeypatch.setattr(
+        "ui.remote_oauth_dialog.authorize_remote_profile",
+        fake_authorize,
+    )
+    monkeypatch.setattr(
+        "ui.remote_connection_dialog.QInputDialog.getItem",
+        lambda *args, **kwargs: choices.pop(0),
+    )
+
+    dialog._load_shared_drives()
+    assert dialog.shared_drive_edit.text() == "drive-team"
+    assert len(authorize_calls) == 1
+    assert authorize_calls[0][2:] == ("Cloud", "gdrive")
+    assert plugin.shared_drive_credentials == ["browser-credential"]
+
+    dialog._load_shared_drives()
+    assert dialog.shared_drive_edit.text() == ""
+    assert len(authorize_calls) == 1
+    assert plugin.shared_drive_credentials == [
+        "browser-credential",
+        "browser-credential",
+    ]
+
+    dialog._validate_and_accept()
+    profile, credential = dialog.get_connection()
+    assert profile.shared_drive_id == ""
+    assert credential == "browser-credential"
+
+
+def test_load_shared_drives_cancelled_authorization_keeps_the_id(
+    qtbot, tmp_path, monkeypatch
+):
+    dialog, _settings, _store, _sessions, _vault, plugin = _oauth_dialog(
+        qtbot, tmp_path
+    )
+    dialog.protocol_combo.setCurrentIndex(
+        dialog.protocol_combo.findData("gdrive")
+    )
+    dialog.shared_drive_edit.setText("manual-id")
+    monkeypatch.setattr(
+        "ui.remote_oauth_dialog.authorize_remote_profile",
+        lambda *args, **kwargs: None,
+    )
+    monkeypatch.setattr(
+        "ui.remote_connection_dialog.QInputDialog.getItem",
+        lambda *args, **kwargs: (_ for _ in ()).throw(
+            AssertionError("selection dialog should not open")
+        ),
+    )
+
+    dialog._load_shared_drives()
+
+    assert plugin.shared_drive_credentials == []
+    assert dialog.shared_drive_edit.text() == "manual-id"
+
+
+def test_load_shared_drives_unlocks_the_vault_for_a_saved_credential(
+    qtbot, tmp_path, monkeypatch
+):
+    dialog, _settings, store, sessions, _vault, plugin = _oauth_dialog(
+        qtbot, tmp_path
+    )
+    profile = store.save(RemoteProfile("Team", "gdrive", "", 0))
+    sessions.remember_password(
+        profile, "saved-credential", "master-secret"
+    )
+    sessions.lock_vault()
+    prompts = []
+
+    def ask(parent, creating=False):
+        prompts.append(creating)
+        return "master-secret"
+
+    monkeypatch.setattr(
+        "ui.remote_connection_dialog.ask_master_password", ask
+    )
+    monkeypatch.setattr(
+        "ui.remote_connection_dialog.QInputDialog.getItem",
+        lambda *args, **kwargs: ("Team Drive (drive-team)", True),
+    )
+    dialog.protocol_combo.setCurrentIndex(
+        dialog.protocol_combo.findData("gdrive")
+    )
+    dialog.name_edit.setText("Team")
+
+    dialog._load_shared_drives()
+
+    assert prompts == [False]
+    assert plugin.shared_drive_credentials == ["saved-credential"]
+    assert dialog.shared_drive_edit.text() == "drive-team"
+
+
+def test_load_shared_drives_cancelled_master_password_does_nothing(
+    qtbot, tmp_path, monkeypatch
+):
+    dialog, _settings, store, sessions, _vault, plugin = _oauth_dialog(
+        qtbot, tmp_path
+    )
+    profile = store.save(RemoteProfile("Team", "gdrive", "", 0))
+    sessions.remember_password(
+        profile, "saved-credential", "master-secret"
+    )
+    sessions.lock_vault()
+    monkeypatch.setattr(
+        "ui.remote_connection_dialog.ask_master_password",
+        lambda parent, creating=False: None,
+    )
+    monkeypatch.setattr(
+        "ui.remote_connection_dialog.QInputDialog.getItem",
+        lambda *args, **kwargs: (_ for _ in ()).throw(
+            AssertionError("selection dialog should not open")
+        ),
+    )
+    dialog.protocol_combo.setCurrentIndex(
+        dialog.protocol_combo.findData("gdrive")
+    )
+    dialog.name_edit.setText("Team")
+
+    dialog._load_shared_drives()
+
+    assert plugin.shared_drive_credentials == []
+    assert dialog.shared_drive_edit.text() == ""
+
+
+def test_load_shared_drives_reports_errors_and_keeps_the_id(
+    qtbot, tmp_path, monkeypatch
+):
+    dialog, _settings, store, sessions, _vault, plugin = _oauth_dialog(
+        qtbot, tmp_path
+    )
+    profile = store.save(RemoteProfile("Team", "gdrive", "", 0))
+    sessions.remember_password(
+        profile, "saved-credential", "master-secret"
+    )
+    plugin.shared_drive_error = RemoteFileSystemError("drives unavailable")
+    warnings = []
+    monkeypatch.setattr(
+        QMessageBox,
+        "warning",
+        lambda *args: warnings.append(args),
+    )
+    monkeypatch.setattr(
+        "ui.remote_connection_dialog.QInputDialog.getItem",
+        lambda *args, **kwargs: (_ for _ in ()).throw(
+            AssertionError("selection dialog should not open")
+        ),
+    )
+    dialog.protocol_combo.setCurrentIndex(
+        dialog.protocol_combo.findData("gdrive")
+    )
+    dialog.name_edit.setText("Team")
+    dialog.shared_drive_edit.setText("manual-id")
+
+    dialog._load_shared_drives()
+
+    assert len(warnings) == 1
+    assert "drives unavailable" in warnings[0][2]
+    assert dialog.shared_drive_edit.text() == "manual-id"
