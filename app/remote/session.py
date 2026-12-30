@@ -101,6 +101,10 @@ class RemoteSessionManager:
                     options[name] = value
         configure(dict(options))
 
+    def configured_plugin(self, scheme: str):
+        """Returns the remote plugin for ``scheme`` with its settings applied."""
+        return self._plugin_for(scheme)
+
     def plugin_secret_names(self, scheme: str) -> list[str]:
         """Secret option names declared by the plugin for a scheme."""
         getter = getattr(
