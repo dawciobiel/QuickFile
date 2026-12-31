@@ -164,8 +164,15 @@ def test_metadata_and_plugin_contract(plugin_dir, plugin_module):
     assert metadata["type"] == "remote_filesystem"
     assert metadata["schemes"] == ["gdrive"]
     assert metadata["sandboxed"] is False
-    assert set(metadata["settings"]["schema"]) == {"client_id", "client_secret"}
+    assert set(metadata["settings"]["schema"]) == {
+        "client_id",
+        "client_secret",
+        "convert_uploads",
+    }
     assert metadata["settings"]["schema"]["client_secret"]["secret"] is True
+    convert_field = metadata["settings"]["schema"]["convert_uploads"]
+    assert convert_field["type"] == "boolean"
+    assert convert_field["default"] is False
     assert plugin.get_name() == "Google Drive"
     assert plugin.get_schemes() == ["gdrive"]
     assert plugin.get_auth_mode("gdrive") == "oauth"
@@ -270,7 +277,20 @@ def test_plugin_creates_filesystem_with_configured_client_options(plugin_module)
 
     assert filesystem._client_id == "public-id"
     assert filesystem._client_secret == "top-secret"
+    assert filesystem._convert_uploads is False
     assert filesystem._credential["access_token"] == "access-token"
+
+    plugin.configure(
+        {
+            "client_id": "public-id",
+            "client_secret": "top-secret",
+            "convert_uploads": True,
+        }
+    )
+    filesystem = plugin.create_filesystem(
+        {"name": "Drive", "protocol": "gdrive"}, _credential()
+    )
+    assert filesystem._convert_uploads is True
 
 
 def test_plugin_lists_shared_drives_and_closes_the_filesystem(
@@ -1431,8 +1451,8 @@ def test_upload_rejects_folders_native_documents_and_missing_session(
             {
                 "files": [
                     {
-                        "id": "doc-id",
-                        "mimeType": "application/vnd.google-apps.document",
+                        "id": "form-id",
+                        "mimeType": "application/vnd.google-apps.form",
                     }
                 ]
             }
@@ -1442,7 +1462,7 @@ def test_upload_rejects_folders_native_documents_and_missing_session(
     with pytest.raises(
         RemoteFileSystemError, match="native Google document"
     ):
-        provider.upload_stream(io.BytesIO(b"data"), "/Doc.docx")
+        provider.upload_stream(io.BytesIO(b"data"), "/Survey")
 
     def no_location(request):
         if request.get_method() == "GET":
@@ -2849,3 +2869,199 @@ def test_permission_operations_follow_shortcut_targets(provider_module):
         "/drive/v3/files/target-1",
         "/drive/v3/files/target-1/permissions",
     ]
+
+
+@pytest.mark.parametrize(
+    "filename, native_mime, source_mime",
+    [
+        (
+            "Plan.docx",
+            "application/vnd.google-apps.document",
+            "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+        ),
+        (
+            "Budget.xlsx",
+            "application/vnd.google-apps.spreadsheet",
+            "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        ),
+        (
+            "Slides.pptx",
+            "application/vnd.google-apps.presentation",
+            "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+        ),
+        (
+            "Diagram.png",
+            "application/vnd.google-apps.drawing",
+            "image/png",
+        ),
+    ],
+)
+def test_upload_with_conversion_imports_native_google_formats(
+    provider_module, filename, native_mime, source_mime
+):
+    requests = []
+
+    def handler(request):
+        requests.append(request)
+        method = request.get_method()
+        if method == "GET":
+            return _json_response({"files": []})
+        if method == "POST":
+            assert _request_path(request) == "/upload/drive/v3/files"
+            assert _header(request, "X-Upload-Content-Type") == source_mime
+            base_name = filename.rsplit(".", 1)[0]
+            assert _json_body(request) == {
+                "name": base_name,
+                "parents": ["root"],
+                "mimeType": native_mime,
+            }
+            return FakeResponse(
+                b"",
+                status=200,
+                headers={"Location": "https://upload.example/native"},
+            )
+        assert method == "PUT"
+        assert request.data == b"payload"
+        return _json_response({"id": "native-id"})
+
+    provider = _provider(
+        provider_module, Transport(handler), convert_uploads=True
+    )
+
+    written = provider.upload_stream(
+        io.BytesIO(b"payload"), f"/{filename}"
+    )
+
+    assert written == 7
+    assert [request.get_method() for request in requests] == [
+        "GET",
+        "GET",
+        "POST",
+        "PUT",
+    ]
+
+
+def test_upload_without_conversion_keeps_office_file_as_binary(
+    provider_module,
+):
+    def handler(request):
+        method = request.get_method()
+        if method == "GET":
+            return _json_response({"files": []})
+        if method == "POST":
+            assert _header(request, "X-Upload-Content-Type") == (
+                "application/octet-stream"
+            )
+            assert _json_body(request) == {
+                "name": "Plan.docx",
+                "parents": ["root"],
+                "mimeType": "application/octet-stream",
+            }
+            return FakeResponse(
+                b"",
+                status=200,
+                headers={"Location": "https://upload.example/binary"},
+            )
+        assert method == "PUT"
+        return _json_response({"id": "binary-id"})
+
+    provider = _provider(provider_module, Transport(handler))
+
+    assert provider.upload_stream(io.BytesIO(b"data"), "/Plan.docx") == 4
+
+
+def test_upload_overwrites_existing_native_document_by_import(provider_module):
+    requests = []
+
+    def handler(request):
+        requests.append(request)
+        method = request.get_method()
+        query = _query(request)
+        if method == "GET":
+            if query["q"] == [
+                "'root' in parents and name = 'Report.docx' and trashed = false"
+            ]:
+                return _json_response({"files": []})
+            assert query["q"] == [
+                "'root' in parents and name = 'Report' "
+                "and mimeType = 'application/vnd.google-apps.document' "
+                "and trashed = false"
+            ]
+            return _json_response(
+                {
+                    "files": [
+                        {
+                            "id": "doc-id",
+                            "name": "Report",
+                            "mimeType": "application/vnd.google-apps.document",
+                        }
+                    ]
+                }
+            )
+        if method == "PATCH":
+            assert _request_path(request) == (
+                "/upload/drive/v3/files/doc-id"
+            )
+            assert _query(request) == {
+                "uploadType": ["resumable"],
+                "supportsAllDrives": ["true"],
+            }
+            assert _header(request, "X-Upload-Content-Type") == (
+                "application/vnd.openxmlformats-officedocument."
+                "wordprocessingml.document"
+            )
+            assert _json_body(request) == {
+                "name": "Report",
+                "mimeType": "application/vnd.google-apps.document",
+            }
+            return FakeResponse(
+                b"",
+                status=200,
+                headers={"Location": "https://upload.example/update"},
+            )
+        assert method == "PUT"
+        assert request.data == b"new docx"
+        return _json_response({"id": "doc-id"})
+
+    provider = _provider(provider_module, Transport(handler))
+
+    written = provider.upload_stream(
+        io.BytesIO(b"new docx"), "/Report.docx"
+    )
+
+    assert written == 8
+    assert [request.get_method() for request in requests] == [
+        "GET",
+        "GET",
+        "PATCH",
+        "PUT",
+    ]
+
+
+def test_upload_rejects_resuming_into_native_document(provider_module):
+    def handler(request):
+        query = _query(request)
+        if query["q"] == [
+            "'root' in parents and name = 'Report.docx' and trashed = false"
+        ]:
+            return _json_response({"files": []})
+        return _json_response(
+            {
+                "files": [
+                    {
+                        "id": "doc-id",
+                        "name": "Report",
+                        "mimeType": "application/vnd.google-apps.document",
+                    }
+                ]
+            }
+        )
+
+    provider = _provider(provider_module, Transport(handler))
+
+    with pytest.raises(
+        RemoteFileSystemError, match="cannot resume an upload into the native"
+    ):
+        provider.upload_stream(
+            io.BytesIO(b"data"), "/Report.docx", offset=2
+        )

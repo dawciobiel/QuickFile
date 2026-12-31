@@ -1469,5 +1469,7 @@
     "RemoteShareDialog.Change Role": "Zmień rolę",
     "RemoteShareDialog.Select a new role:": "Wybierz nową rolę:",
     "RemoteShareDialog.Remove Permission": "Usuń uprawnienie",
-    "RemoteShareDialog.Remove access for '{recipient}'?": "Usunąć dostęp dla '{recipient}'?"
+    "RemoteShareDialog.Remove access for '{recipient}'?": "Usunąć dostęp dla '{recipient}'?",
+    "PluginSettings.Convert uploads to Google Docs": "Konwertuj wysyłane pliki do Dokumentów Google",
+    "PluginSettings.Convert uploaded .docx, .xlsx, .pptx and .png files into native Google Docs, Sheets, Slides and Drawings.": "Konwertuj wysyłane pliki .docx, .xlsx, .pptx i .png do natywnych Dokumentów, Arkuszy, Prezentacji i Rysunków Google."
 }
