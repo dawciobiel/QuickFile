@@ -93,6 +93,7 @@ class MenuPanel:
             "operations.new_file": get_resource_path(os.path.join(base_path, "new_file.svg")),
             "operations.change_owner": get_resource_path(os.path.join(base_path, "change_owner.svg")),
             "operations.change_permissions": get_resource_path(os.path.join(base_path, "change_owner.svg")),
+            "operations.share": get_resource_path(os.path.join(base_path, "share.svg")),
             "operations.open_terminal": get_resource_path(os.path.join(base_path, "subdirectory_arrow_right.svg")),
             "operations.open_admin_terminal": get_resource_path(os.path.join(base_path, "subdirectory_arrow_right.svg")), # Re-using icon
             "view.new_tab": get_resource_path(os.path.join(base_path, "new_tab.svg")),
@@ -137,6 +138,7 @@ class MenuPanel:
                                       self.app_logic_handler.create_new_directory),
             "operations.change_owner": (translation_manager.translate("MenuPanel", "Change Owner"), self.app_logic_handler.change_owner),
             "operations.change_permissions": (translation_manager.translate("MenuPanel", "Change Permissions"), self.app_logic_handler.change_permissions),
+            "operations.share": (translation_manager.translate("MenuPanel", "Share..."), self.app_logic_handler.share_selected_item),
             "operations.open_terminal": (translation_manager.translate("MenuPanel", "Open Terminal Here"), self.app_logic_handler.open_terminal_here),
             "operations.open_admin_terminal": (translation_manager.translate("MenuPanel", "Open Admin Terminal Here"), self.app_logic_handler.open_admin_terminal_here),
             # Selection Menu
@@ -270,6 +272,8 @@ class MenuPanel:
             self._add_action_to_menu(
                 self.operations_menu, "operations.change_permissions"
             )
+        if "operations.share" in self.actions:
+            self._add_action_to_menu(self.operations_menu, "operations.share")
 
         self.operations_menu.addSeparator()
         self._add_action_to_menu(self.operations_menu, "operations.open_terminal")

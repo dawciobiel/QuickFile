@@ -2132,3 +2132,73 @@ def test_oauth_connection_reuses_the_credential_from_the_dialog(
     )
     remember.assert_not_called()
     browser.open_remote_path.assert_called_once_with("gdrive://Drive/")
+
+
+def test_set_remote_sharing_opens_share_dialog_with_open_session(
+    dialog_handler, mocker
+):
+    browser = _remote_browser_with_entry(
+        RemoteEntry("hello.txt", "gdrive://Work/hello.txt", False, 5)
+    )
+    filesystem = MagicMock()
+    browser.remote_sessions.get.return_value = filesystem
+    dialog_handler.main_window.folder_browser = browser
+    dialog_class = mocker.patch("app.dialog_handler.RemoteShareDialog")
+    dialog_class.return_value.exec.return_value = QDialog.DialogCode.Accepted
+    log_action = mocker.patch("app.dialog_handler.action_logger.log_action")
+
+    result = dialog_handler.set_remote_sharing("gdrive://Work/hello.txt")
+
+    assert result is True
+    browser.remote_sessions.get.assert_called_once_with("gdrive", "Work")
+    dialog_class.assert_called_once_with(
+        dialog_handler.main_window,
+        path="gdrive://Work/hello.txt",
+        filesystem=filesystem,
+    )
+    dialog_class.return_value.exec.assert_called_once()
+    log_action.assert_called_once_with(
+        "share", path="gdrive://Work/hello.txt"
+    )
+
+
+def test_set_remote_sharing_reports_a_closed_session(dialog_handler, mocker):
+    browser = _remote_browser_with_entry(
+        RemoteEntry("hello.txt", "gdrive://Work/hello.txt", False, 5)
+    )
+    browser.remote_sessions.get.return_value = None
+    dialog_handler.main_window.folder_browser = browser
+    warning = mocker.patch("app.dialog_handler.QMessageBox.warning")
+    dialog_class = mocker.patch("app.dialog_handler.RemoteShareDialog")
+
+    result = dialog_handler.set_remote_sharing("gdrive://Work/hello.txt")
+
+    assert result is False
+    warning.assert_called_once()
+    dialog_class.assert_not_called()
+
+
+def test_set_remote_sharing_rejects_the_remote_root(dialog_handler, mocker):
+    browser = _remote_browser_with_entry()
+    dialog_handler.main_window.folder_browser = browser
+    warning = mocker.patch("app.dialog_handler.QMessageBox.warning")
+    dialog_class = mocker.patch("app.dialog_handler.RemoteShareDialog")
+
+    result = dialog_handler.set_remote_sharing("gdrive://Work/")
+
+    assert result is False
+    warning.assert_called_once()
+    dialog_class.assert_not_called()
+
+
+def test_set_remote_sharing_reports_a_missing_entry(dialog_handler, mocker):
+    browser = _remote_browser_with_entry()
+    dialog_handler.main_window.folder_browser = browser
+    warning = mocker.patch("app.dialog_handler.QMessageBox.warning")
+    dialog_class = mocker.patch("app.dialog_handler.RemoteShareDialog")
+
+    result = dialog_handler.set_remote_sharing("gdrive://Work/missing.txt")
+
+    assert result is False
+    warning.assert_called_once()
+    dialog_class.assert_not_called()

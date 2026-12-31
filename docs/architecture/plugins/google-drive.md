@@ -2,7 +2,7 @@
 
 ## Cel
 
-Wbudowana wtyczka `org.quickfile.google_drive` 1.4.0 integruje QuickFile z
+Wbudowana wtyczka `org.quickfile.google_drive` 1.5.0 integruje QuickFile z
 Google Drive jako **zdalny system plików** widoczny w istniejących panelach.
 Etap 1 (0.21.140) obejmował autoryzację OAuth 2.0, listowanie katalogów i
 pobieranie plików. Etap 2 (0.21.141) dodał wysyłanie plików (również wznawianie
@@ -17,7 +17,13 @@ tworzenie skrótów przez `create_symlink()`) oraz ponawianie żądań przy HTTP
 i 5xx z wykładniczym backoffem i obsługą `Retry-After`. Etap 5 (0.21.144)
 pobiera dostępne dyski współdzielone przez `drives.list` i pozwala wybrać je z
 listy w dialogu połączenia (`Load Shared Drives...`), zachowując możliwość
-ręcznego wpisania identyfikatora i wyboru `My Drive`.
+ręcznego wpisania identyfikatora i wyboru `My Drive`. Etap 6 (0.21.145)
+dodaje udostępnianie plików i katalogów: okno `Share...` (`Operations → Share...`)
+oraz metody `list_permissions()`/`create_permission()`/`update_permission()`/
+`delete_permission()` na `RemoteFileSystem` i w providerze Google Drive
+(Drive permissions API: użytkownicy, grupy, domena i link, role
+`reader`/`commenter`/`writer`/`owner`, powiadomienia e-mail i
+`allowFileDiscovery`).
 
 Wtyczka używa zakresu `https://www.googleapis.com/auth/drive` i Google Drive
 REST API v3. Profil uwierzytelniony jeszcze w wersji 1.0.0 ma zapisany token
@@ -111,7 +117,7 @@ odczytywać zapis z magazynu.
 
 ## Provider
 
-`plugins/org.quickfile.google_drive/1.4.0/gdrive_provider.py`:
+`plugins/org.quickfile.google_drive/1.5.0/gdrive_provider.py`:
 
 * `listdir()` — `files.list` z `q='<folder id>' in parents and trashed = false`,
   `pageSize=1000`, obsługa `nextPageToken` z ochroną przed powtórzonym
@@ -203,6 +209,24 @@ odczytywać zapis z magazynu.
   `RemoteFileSystemError`; `POST` tworzący skrót nie jest ponawiany.
 * `set_modified_time()` — best-effort `PATCH` pola `modifiedTime` w formacie
   RFC 3339 (UTC); nieprawidłowe lub niedodatnie wartości są ignorowane.
+* Udostępnianie — `list_permissions()` (paginacja `GET
+  /drive/v3/files/{id}/permissions`, `supportsAllDrives=true`, `fields` z
+  `id, type, role, emailAddress, domain, displayName, deleted, pendingOwner,
+  allowFileDiscovery`), `create_permission()` (`POST`,
+  `sendNotificationEmail` dla `user`/`group`, `transferOwnership=true` dla roli
+  `owner`, bez ponawiania), `update_permission()` (`PATCH` roli) i
+  `delete_permission()` (`DELETE`) zwracają/operują na `RemotePermission`.
+  Ścieżka jest rozwiązywana przez `_lookup_entry()`, skróty podążają do celu,
+  a udostępnienie korzenia profilu jest odrzucane. Walidacja typu
+  (`user`/`group`/`domain`/`anyone`), roli
+  (`reader`/`commenter`/`writer`/`owner`), adresu e-mail i domeny odbywa się
+  przed żądaniem sieciowym.
+* Okno `Share...` (`ui/remote_share_dialog.py`) jest otwierane z
+  `Operations → Share...` dla zaznaczonego wpisu zdalnego przez
+  `DialogHandler.set_remote_sharing()` i
+  `ApplicationLogicHandler.share_selected_item()`. Pokazuje tabelę uprawnień,
+  pozwala dodać odbiorcę, zmienić rolę i usunąć uprawnienie po potwierdzeniu;
+  wszystkie teksty przechodzą przez `translation_manager.translate`.
 * Tokeny — przed żądaniem odświeża token, gdy brakuje go lub wygasł (z
   marginesem 60 s), a po odpowiedzi HTTP 401 wymusza odświeżenie i ponawia
   żądanie raz. Brak tokenu odświeżania lub błąd odświeżenia kończy się
@@ -237,7 +261,9 @@ rozdziela opcje przez `split_secret_options()` i nie zapisuje sekretów do
 
 * Skróty Google Drive są mapowane na dowiązania symboliczne QuickFile, ale
   nadal brakuje wsparcia dla uprawnień POSIX i właściciela/grupy
-  (`set_permissions()` i `set_ownership()` pozostają nieobsługiwane).
+  (`set_permissions()` i `set_ownership()` pozostają nieobsługiwane); Drive
+  udostępnia własny model uprawnień przez okno `Share...` i metody
+  `*_permission(s)`, a nie chmod/chown.
   `create_symlink()` tworzy skrót Drive, a nie zwykły link POSIX; jego cel musi
   istnieć w aktywnym providerze (korzeń profilu lub Shared Drive), a skróty
   wskazujące poza ten korzeń są oznaczone jako uszkodzone.
@@ -279,9 +305,14 @@ rozdziela opcje przez `split_secret_options()` i nie zapisuje sekretów do
   odpowiedzi i 403), rozwiązywanie skrótów do plików i katalogów (w tym
   uszkodzonych i natywnych dokumentów), wejście w katalog przez skrót,
   tworzenie skrótu przez `create_symlink()` z walidacją celu, zamykanie
-  tymczasowego providera przez wtyczkę oraz ponawianie 429/5xx z
+  tymczasowego providera przez wtyczkę, ponawianie 429/5xx z
   `Retry-After`, backoffem, limitem prób i wyłączeniem ponowień dla `POST`
-  tworzących.
+  tworzących oraz Drive permissions API (`list`/`create`/`update`/`delete`,
+  paginacja, mapowanie pól, walidacja wejścia, skróty, błąd 503 bez ponowień
+  dla `POST`).
+* `tests/unit/test_remote_share_dialog.py` — walidacja odbiorcy i typu,
+  normalizacja żądania, etykiety, tabela uprawnień, dodawanie/zmiana
+  roli/usuwanie/odświeżanie i raportowanie błędów.
 * `tests/unit/test_remote_oauth_dialog.py` — dialog postępu autoryzacji,
   anulowanie, raportowanie błędów i odblokowanie magazynu.
 * `tests/unit/test_remote_connection_dialog.py` — ukrywanie pól OAuth, przycisk
@@ -293,7 +324,8 @@ rozdziela opcje przez `split_secret_options()` i nie zapisuje sekretów do
   zgodność starych sejfów.
 * `tests/unit/test_dialog_handler.py`, `tests/unit/test_remote_view.py` —
   użycie zapisanego credentialu, credentialu zwróconego z dialogu,
-  autoryzacja w przeglądarce i anulowanie.
+  autoryzacja w przeglądarce, anulowanie oraz otwieranie okna udostępniania
+  `Share...` (`set_remote_sharing()`).
 * `tests/unit/test_plugin_settings.py`,
   `tests/unit/test_plugin_settings_dialog.py`,
   `tests/unit/test_create_archive_dialog_settings.py` — walidacja

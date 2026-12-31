@@ -259,6 +259,73 @@ class RemoteEntry:
         )
 
 
+class RemotePermission:
+    """One sharing permission returned by a remote file system.
+
+    Fields mirror the Google Drive permission resource in a protocol-neutral
+    snake_case shape so providers and the sharing dialog do not depend on the
+    wire format. ``type`` is one of ``"user"``, ``"group"``, ``"domain"`` or
+    ``"anyone"``; ``role`` is one of ``"reader"``, ``"commenter"``,
+    ``"writer"`` or ``"owner"``. ``email_address`` applies to users and
+    groups, ``domain`` to domain permissions, and ``allow_file_discovery``
+    tells whether a domain or link permission is discoverable in search.
+    """
+
+    __slots__ = (
+        "id",
+        "type",
+        "role",
+        "email_address",
+        "display_name",
+        "domain",
+        "deleted",
+        "pending_owner",
+        "allow_file_discovery",
+    )
+
+    def __init__(
+        self,
+        id: str = "",
+        permission_type: str = "",
+        role: str = "",
+        email_address: str = "",
+        display_name: str = "",
+        domain: str = "",
+        deleted: bool = False,
+        pending_owner: bool = False,
+        allow_file_discovery: bool = False,
+    ):
+        self.id = str(id or "")
+        self.type = str(permission_type or "")
+        self.role = str(role or "")
+        self.email_address = str(email_address or "")
+        self.display_name = str(display_name or "")
+        self.domain = str(domain or "")
+        self.deleted = bool(deleted)
+        self.pending_owner = bool(pending_owner)
+        self.allow_file_discovery = bool(allow_file_discovery)
+
+    def to_dict(self) -> Dict[str, Any]:
+        return {
+            "id": self.id,
+            "type": self.type,
+            "role": self.role,
+            "email_address": self.email_address,
+            "display_name": self.display_name,
+            "domain": self.domain,
+            "deleted": self.deleted,
+            "pending_owner": self.pending_owner,
+            "allow_file_discovery": self.allow_file_discovery,
+        }
+
+    def __repr__(self) -> str:
+        return (
+            f"RemotePermission(id={self.id!r}, type={self.type!r}, "
+            f"role={self.role!r}, email_address={self.email_address!r}, "
+            f"domain={self.domain!r})"
+        )
+
+
 class RemoteFileSystem(ABC):
     """A connection to one remote server.
 
@@ -490,6 +557,53 @@ class RemoteFileSystem(ABC):
         """
         raise RemoteFileSystemError(
             "This remote file system does not support changing ownership."
+        )
+
+    def list_permissions(self, path: str) -> list[RemotePermission]:
+        """Lists sharing permissions on one remote entry.
+
+        Providers that can expose their sharing model return a list of
+        :class:`RemotePermission` objects. Providers without sharing support
+        raise :class:`RemoteFileSystemError`.
+        """
+        raise RemoteFileSystemError(
+            "This remote file system does not support sharing."
+        )
+
+    def create_permission(
+        self,
+        path: str,
+        permission_type: str,
+        role: str,
+        email_address: str = "",
+        domain: str = "",
+        allow_file_discovery: bool = False,
+        send_notification_email: bool = True,
+    ) -> RemotePermission:
+        """Grants a new sharing permission on one remote entry.
+
+        ``permission_type`` is ``"user"``, ``"group"``, ``"domain"`` or
+        ``"anyone"`` (link sharing). Users and groups need ``email_address``;
+        domains need ``domain``. ``allow_file_discovery`` applies to domain
+        and anyone permissions. The provider returns the permission created
+        by the server.
+        """
+        raise RemoteFileSystemError(
+            "This remote file system does not support sharing."
+        )
+
+    def update_permission(
+        self, path: str, permission_id: str, role: str
+    ) -> RemotePermission:
+        """Changes the role of an existing sharing permission."""
+        raise RemoteFileSystemError(
+            "This remote file system does not support sharing."
+        )
+
+    def delete_permission(self, path: str, permission_id: str) -> None:
+        """Revokes an existing sharing permission."""
+        raise RemoteFileSystemError(
+            "This remote file system does not support sharing."
         )
 
     def home(self) -> str:

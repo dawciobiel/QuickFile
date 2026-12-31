@@ -1,0 +1,2014 @@
+# Copyright (C) 2025 Dawid Bielecki
+# This file is part of QuickFile and is licensed under the GPLv3.
+# See LICENSE file for details.
+
+"""Google Drive provider for the remote file system plugin API.
+
+The provider uses the Google Drive REST API v3 with an OAuth 2.0 access token.
+Paths in QuickFile panels are name-based (``/folder/file.txt``) and are resolved
+to Drive file IDs with ``files.list`` queries. Listing follows ``nextPageToken``
+and downloads stream bytes through ``files.get?alt=media``; an interrupted
+download is resumed with an HTTP ``Range`` request. Uploads use resumable
+sessions with bounded chunks, progress, checkpoint callbacks and the same
+offset-resume contract as the FTP/SFTP providers.
+"""
+
+from __future__ import annotations
+
+import datetime
+import email.utils
+import json
+import math
+import posixpath
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+
+from app.plugin_system.api import (
+    RemoteAuthenticationError,
+    RemoteEntry,
+    RemoteFileSystem,
+    RemoteFileSystemError,
+    RemotePermission,
+    RemoteTransferCancelled,
+)
+from app.remote.oauth import OAuthEndpoints, OAuthError, refresh_access_token
+
+API_BASE = "https://www.googleapis.com/drive/v3"
+UPLOAD_API_BASE = "https://www.googleapis.com/upload/drive/v3"
+TOKEN_URL = "https://oauth2.googleapis.com/token"
+AUTHORIZATION_URL = "https://accounts.google.com/o/oauth2/v2/auth"
+SCOPE = "https://www.googleapis.com/auth/drive"
+FOLDER_MIME = "application/vnd.google-apps.folder"
+SHORTCUT_MIME = "application/vnd.google-apps.shortcut"
+FILES_FIELDS = (
+    "nextPageToken, files(id, name, mimeType, size, modifiedTime, "
+    "shortcutDetails(targetId, targetMimeType))"
+)
+SHORTCUT_FIELDS = (
+    "id, name, mimeType, size, modifiedTime, parents, trashed, "
+    "shortcutDetails(targetId, targetMimeType)"
+)
+DRIVES_FIELDS = "nextPageToken, drives(id, name)"
+PERMISSION_FIELDS = (
+    "id, type, role, emailAddress, domain, displayName, deleted, "
+    "pendingOwner, allowFileDiscovery"
+)
+LIST_PERMISSIONS_FIELDS = (
+    f"nextPageToken, permissions({PERMISSION_FIELDS})"
+)
+PERMISSION_TYPES = frozenset({"user", "group", "domain", "anyone"})
+PERMISSION_ROLES = frozenset({"reader", "commenter", "writer", "owner"})
+CHUNK_SIZE = 64 * 1024
+UPLOAD_CHUNK_SIZE = 256 * 1024
+EXPIRY_SKEW = 60
+REQUEST_TIMEOUT = 30
+MAX_ATTEMPTS = 4
+RETRY_BASE_DELAY = 0.5
+RETRY_MAX_DELAY = 30.0
+RETRY_STATUSES = frozenset({429, 500, 502, 503, 504})
+GOOGLE_NATIVE_PREFIX = "application/vnd.google-apps."
+NATIVE_EXPORT_FORMATS = {
+    "application/vnd.google-apps.document": (
+        ".docx",
+        "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+    ),
+    "application/vnd.google-apps.spreadsheet": (
+        ".xlsx",
+        "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+    ),
+    "application/vnd.google-apps.presentation": (
+        ".pptx",
+        "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+    ),
+    "application/vnd.google-apps.drawing": (
+        ".png",
+        "image/png",
+    ),
+}
+NATIVE_SUFFIXES = {
+    extension: mime_type
+    for mime_type, (extension, _export_mime) in NATIVE_EXPORT_FORMATS.items()
+}
+
+
+def _escape_query(value):
+    """Escapes a value embedded in a single-quoted Drive query literal."""
+    return str(value).replace("\\", "\\\\").replace("'", "\\'")
+
+
+def _parse_time(value):
+    if not isinstance(value, str) or not value.strip():
+        return "", 0.0
+    try:
+        text = value.strip()
+        if text.endswith("Z"):
+            text = text[:-1] + "+00:00"
+        parsed = datetime.datetime.fromisoformat(text)
+        if parsed.tzinfo is None:
+            parsed = parsed.replace(tzinfo=datetime.timezone.utc)
+        epoch = parsed.timestamp()
+        display = datetime.datetime.fromtimestamp(epoch).strftime(
+            "%Y-%m-%d %H:%M:%S"
+        )
+        return display, epoch
+    except (ValueError, OSError, OverflowError):
+        return "", 0.0
+
+
+def _safe_size(value):
+    if value is None or isinstance(value, bool):
+        return 0
+    try:
+        return max(0, int(value))
+    except (TypeError, ValueError):
+        return 0
+
+
+def _response_status(response):
+    status = getattr(response, "status", None)
+    if status is None:
+        status = getattr(response, "code", None)
+    try:
+        return int(status) if status is not None else 200
+    except (TypeError, ValueError):
+        return 200
+
+
+def _response_header(response, name):
+    headers = getattr(response, "headers", None)
+    if headers is None:
+        return None
+    getter = getattr(headers, "get", None)
+    if callable(getter):
+        value = getter(name)
+        if value is not None:
+            return value
+    getter = getattr(response, "getheader", None)
+    if callable(getter):
+        return getter(name)
+    return None
+
+
+def _response_close(response):
+    close = getattr(response, "close", None)
+    if callable(close):
+        close()
+        return
+    try:
+        with response:
+            pass
+    except Exception:  # noqa: BLE001 - closing a response must not fail
+        pass
+
+
+def _error_detail(error):
+    try:
+        raw = error.read().decode("utf-8", "replace")
+    except Exception:  # noqa: BLE001 - best-effort error detail
+        return ""
+    try:
+        payload = json.loads(raw)
+    except ValueError:
+        return raw.strip()[:300]
+    if isinstance(payload, dict):
+        inner = payload.get("error")
+        if isinstance(inner, dict):
+            message = inner.get("message")
+            if isinstance(message, str) and message:
+                return message
+        if isinstance(inner, str) and inner:
+            description = payload.get("error_description")
+            if isinstance(description, str) and description:
+                return f"{inner}: {description}"
+            return inner
+    return ""
+
+
+def _read_chunk(reader, size):
+    """Reads up to ``size`` bytes, tolerating short file-like reads."""
+    parts = []
+    remaining = size
+    while remaining > 0:
+        chunk = reader.read(remaining)
+        if not chunk:
+            break
+        parts.append(bytes(chunk))
+        remaining -= len(chunk)
+    return b"".join(parts)
+
+
+class _DriveDownloadReader:
+    """Streams one Drive file as a readable object for copy/upload resume."""
+
+    def __init__(
+        self,
+        provider,
+        remote_path,
+        *,
+        file_id=None,
+        mime_type="",
+        offset=0,
+        limit=None,
+    ):
+        self._provider = provider
+        self._remote_path = remote_path
+        self._file_id = file_id
+        self._mime_type = str(mime_type or "")
+        self._offset = max(0, int(offset or 0))
+        self._limit = None if limit is None else max(0, int(limit))
+        self._remaining = self._limit
+        self._skip = self._offset
+        self._response = None
+        self._status = 200
+        self._closed = False
+
+    def _open(self):
+        file_id = self._file_id
+        if not file_id:
+            _path, file_id, mime_type = (
+                self._provider._resolve_download_target(self._remote_path)
+            )
+            self._file_id = file_id
+            self._mime_type = mime_type
+        self._response = self._provider._open_media_response(
+            self._remote_path,
+            file_id,
+            self._mime_type,
+            self._offset,
+        )
+        self._status = _response_status(self._response)
+
+    def _read_raw(self, size):
+        try:
+            return self._response.read(size)
+        except OSError as error:
+            raise RemoteFileSystemError(
+                f"Could not download '{self._remote_path}': {error}"
+            ) from error
+
+    def read(self, size=-1):
+        if self._closed:
+            return b""
+        if self._limit is not None and self._remaining <= 0:
+            self.close()
+            return b""
+        if size is None or size < 0:
+            chunks = []
+            while True:
+                chunk = self.read(CHUNK_SIZE)
+                if not chunk:
+                    break
+                chunks.append(chunk)
+            return b"".join(chunks)
+        if size == 0:
+            return b""
+        if self._response is None:
+            self._open()
+        wanted = size
+        if self._limit is not None:
+            wanted = min(wanted, self._remaining)
+        while True:
+            chunk = self._read_raw(wanted)
+            if not chunk:
+                self.close()
+                return b""
+            if self._skip and self._status != 206:
+                if len(chunk) <= self._skip:
+                    self._skip -= len(chunk)
+                    continue
+                chunk = chunk[self._skip:]
+                self._skip = 0
+            if self._limit is not None:
+                if len(chunk) > self._remaining:
+                    chunk = chunk[: self._remaining]
+                self._remaining -= len(chunk)
+                if self._remaining <= 0:
+                    self.close()
+            return chunk
+
+    def close(self):
+        if self._closed:
+            return
+        self._closed = True
+        response = self._response
+        self._response = None
+        if response is not None:
+            _response_close(response)
+
+
+class _PrefixReader:
+    """Yields the existing remote prefix first, then the new content."""
+
+    def __init__(self, prefix, limit, tail):
+        self._prefix = prefix
+        self._remaining = max(0, int(limit))
+        self._tail = tail
+        self._prefix_closed = False
+
+    def read(self, size=-1):
+        if size is None or size < 0:
+            chunks = []
+            while True:
+                chunk = self.read(CHUNK_SIZE)
+                if not chunk:
+                    break
+                chunks.append(chunk)
+            return b"".join(chunks)
+        if size == 0:
+            return b""
+        if self._remaining > 0:
+            chunk = self._prefix.read(min(size, self._remaining))
+            if not chunk:
+                raise RemoteFileSystemError(
+                    "Google Drive could not resume the upload: the existing "
+                    "file is shorter than the recorded offset."
+                )
+            self._remaining -= len(chunk)
+            if self._remaining == 0:
+                self._close_prefix()
+            return chunk
+        return self._tail.read(size)
+
+    def _close_prefix(self):
+        if not self._prefix_closed:
+            self._prefix_closed = True
+            self._prefix.close()
+
+    def close(self):
+        self._close_prefix()
+
+
+class GoogleDriveFileSystem(RemoteFileSystem):
+    """A Google Drive connection backed by the REST API."""
+
+    def __init__(
+        self,
+        profile,
+        password="",
+        *,
+        client_id="",
+        client_secret="",
+        urlopen=None,
+        sleep=None,
+    ):
+        super().__init__(profile, password)
+        self._client_id = str(client_id or "").strip()
+        self._client_secret = str(client_secret or "").strip()
+        self._urlopen = urlopen or urllib.request.urlopen
+        self._sleep = sleep if sleep is not None else time.sleep
+        self._credential = self._load_credential(password)
+        self._shared_drive_id = str(
+            self.profile.get("shared_drive_id") or ""
+        ).strip()
+        self._root_folder_id_cache = None
+        self._file_cache = {}
+        root_id = self._shared_drive_id or "root"
+        self._folder_cache = {"/": root_id}
+
+    @staticmethod
+    def _load_credential(password):
+        if not password:
+            raise RemoteAuthenticationError(
+                "Google Drive authorization is missing. Connect the profile "
+                "to sign in."
+            )
+        try:
+            data = json.loads(password)
+        except (TypeError, ValueError) as error:
+            raise RemoteAuthenticationError(
+                "The stored Google Drive authorization is invalid. Connect "
+                "the profile again."
+            ) from error
+        if not isinstance(data, dict):
+            raise RemoteAuthenticationError(
+                "The stored Google Drive authorization is invalid. Connect "
+                "the profile again."
+            )
+        access_token = str(data.get("access_token") or "")
+        refresh_token = str(data.get("refresh_token") or "")
+        if not access_token and not refresh_token:
+            raise RemoteAuthenticationError(
+                "The stored Google Drive authorization is invalid. Connect "
+                "the profile again."
+            )
+        credential = dict(data)
+        credential["access_token"] = access_token
+        credential["refresh_token"] = refresh_token
+        try:
+            credential["expires_at"] = float(data.get("expires_at") or 0)
+        except (TypeError, ValueError):
+            credential["expires_at"] = 0.0
+        return credential
+
+    def _access_token(self, force_refresh=False):
+        token = str(self._credential.get("access_token") or "")
+        try:
+            expires_at = float(self._credential.get("expires_at") or 0)
+        except (TypeError, ValueError):
+            expires_at = 0.0
+        expired = not token or (
+            expires_at > 0 and time.time() >= expires_at - EXPIRY_SKEW
+        )
+        if not force_refresh and not expired:
+            return token
+
+        refresh_token = str(self._credential.get("refresh_token") or "")
+        if not refresh_token:
+            raise RemoteAuthenticationError(
+                "Google Drive authorization has expired. Connect the profile "
+                "again."
+            )
+        if not self._client_id:
+            raise RemoteAuthenticationError(
+                "The Google OAuth client ID is not configured. Open Plugin "
+                "settings for the Google Drive plugin."
+            )
+        endpoints = OAuthEndpoints(
+            authorization_url=AUTHORIZATION_URL,
+            token_url=TOKEN_URL,
+            client_id=self._client_id,
+            client_secret=self._client_secret,
+        )
+        try:
+            payload = refresh_access_token(
+                endpoints, refresh_token, urlopen=self._urlopen
+            )
+        except OAuthError as error:
+            raise RemoteAuthenticationError(
+                f"Google Drive authorization could not be refreshed: {error}"
+            ) from error
+        new_access = payload.get("access_token")
+        if not isinstance(new_access, str) or not new_access:
+            raise RemoteAuthenticationError(
+                "Google Drive did not return a new access token. Connect the "
+                "profile again."
+            )
+        self._credential["access_token"] = new_access
+        if isinstance(payload.get("refresh_token"), str) and payload.get(
+            "refresh_token"
+        ):
+            self._credential["refresh_token"] = payload["refresh_token"]
+        expires_in = payload.get("expires_in")
+        if expires_in is not None:
+            try:
+                self._credential["expires_at"] = time.time() + max(
+                    0, int(expires_in)
+                )
+            except (TypeError, ValueError):
+                self._credential["expires_at"] = 0.0
+        return new_access
+
+    def _retry_delay(self, error, attempt):
+        headers = getattr(error, "headers", None)
+        value = None
+        if headers is not None:
+            getter = getattr(headers, "get", None)
+            if callable(getter):
+                value = getter("Retry-After")
+        if value:
+            text = str(value).strip()
+            delay = None
+            try:
+                delay = float(text)
+            except ValueError:
+                try:
+                    parsed = email.utils.parsedate_to_datetime(text)
+                    if parsed.tzinfo is None:
+                        parsed = parsed.replace(tzinfo=datetime.timezone.utc)
+                    delay = (
+                        parsed - datetime.datetime.now(datetime.timezone.utc)
+                    ).total_seconds()
+                except (TypeError, ValueError, OverflowError):
+                    delay = None
+            if delay is not None and math.isfinite(delay):
+                return max(0.0, min(delay, RETRY_MAX_DELAY))
+        return min(
+            RETRY_MAX_DELAY, RETRY_BASE_DELAY * (2 ** max(0, attempt))
+        )
+
+    def _authorized_status(self, callback, token, retry=True):
+        attempts = MAX_ATTEMPTS if retry else 1
+        for attempt in range(attempts):
+            request = callback(token)
+            try:
+                return self._urlopen(request, timeout=REQUEST_TIMEOUT)
+            except urllib.error.HTTPError as error:
+                if (
+                    error.code not in RETRY_STATUSES
+                    or attempt + 1 >= attempts
+                ):
+                    raise
+                delay = self._retry_delay(error, attempt)
+                error.close()
+                self._sleep(delay)
+
+    @staticmethod
+    def _http_error(error):
+        detail = _error_detail(error)
+        if error.code == 401:
+            return RemoteAuthenticationError(
+                "Google Drive rejected the authorization. Connect the "
+                "profile again."
+            )
+        if error.code == 403 and "scope" in detail.casefold():
+            return RemoteAuthenticationError(
+                "Google Drive authorization does not allow this operation. "
+                "Connect the profile again to grant the required permissions."
+            )
+        message = (
+            f"Google Drive request failed (HTTP {error.code})"
+            + (f": {detail}" if detail else ".")
+        )
+        return RemoteFileSystemError(message)
+
+    def _open_api(
+        self,
+        url,
+        *,
+        method="GET",
+        params=None,
+        headers=None,
+        data=None,
+        json_response=True,
+        accept_statuses=(),
+        authorized=True,
+        retry=True,
+    ):
+        if params:
+            separator = "&" if "?" in url else "?"
+            url = f"{url}{separator}{urllib.parse.urlencode(params)}"
+
+        def send(token=None):
+            request_headers = {
+                "Accept": "application/json" if json_response else "*/*",
+            }
+            if token:
+                request_headers["Authorization"] = f"Bearer {token}"
+            if headers:
+                request_headers.update(headers)
+            return urllib.request.Request(
+                url, data=data, headers=request_headers, method=method
+            )
+
+        try:
+            if not authorized:
+                try:
+                    response = self._authorized_status(
+                        send, None, retry=retry
+                    )
+                except urllib.error.HTTPError as error:
+                    if error.code in accept_statuses:
+                        return error
+                    raise
+            else:
+                token = self._access_token()
+                try:
+                    response = self._authorized_status(
+                        send, token, retry=retry
+                    )
+                except urllib.error.HTTPError as error:
+                    if error.code != 401:
+                        raise
+                    error.close()
+                    token = self._access_token(force_refresh=True)
+                    response = self._authorized_status(
+                        send, token, retry=retry
+                    )
+        except urllib.error.HTTPError as error:
+            if error.code in accept_statuses:
+                return error
+            raise self._http_error(error) from error
+        except urllib.error.URLError as error:
+            raise RemoteFileSystemError(
+                f"Could not reach Google Drive: {error.reason}"
+            ) from error
+        except OSError as error:
+            raise RemoteFileSystemError(
+                f"Could not reach Google Drive: {error}"
+            ) from error
+        return response
+
+    def _read_json_response(self, response):
+        try:
+            with response:
+                raw = response.read()
+        except OSError as error:
+            raise RemoteFileSystemError(
+                f"Could not read the Google Drive response: {error}"
+            ) from error
+        try:
+            payload = json.loads(raw.decode("utf-8"))
+        except (UnicodeDecodeError, ValueError) as error:
+            raise RemoteFileSystemError(
+                "Google Drive returned an invalid response."
+            ) from error
+        if not isinstance(payload, dict):
+            raise RemoteFileSystemError(
+                "Google Drive returned an invalid response."
+            )
+        return payload
+
+    @staticmethod
+    def _consume_response(response):
+        try:
+            with response:
+                response.read()
+        except OSError as error:
+            raise RemoteFileSystemError(
+                f"Could not read the Google Drive response: {error}"
+            ) from error
+
+    def _get_json(self, url, params=None):
+        response = self._open_api(url, params=params, json_response=True)
+        return self._read_json_response(response)
+
+    @staticmethod
+    def _normalize_path(path):
+        parts = []
+        for part in str(path or "/").replace("\\", "/").split("/"):
+            if part in ("", "."):
+                continue
+            if part == "..":
+                if parts:
+                    parts.pop()
+                continue
+            parts.append(part)
+        return "/" + "/".join(parts)
+
+    @staticmethod
+    def _write_target(path):
+        normalized = GoogleDriveFileSystem._normalize_path(path)
+        if normalized == "/":
+            raise RemoteFileSystemError(
+                "Google Drive cannot modify the root folder."
+            )
+        name = posixpath.basename(normalized)
+        if not name or name in (".", "..") or "/" in name or "\\" in name:
+            raise RemoteFileSystemError(
+                f"Invalid Google Drive name: '{name}'."
+            )
+        parent = posixpath.dirname(normalized) or "/"
+        return normalized, parent, name
+
+    @staticmethod
+    def _is_native_document(entry):
+        mime = str(entry.get("mimeType") or "")
+        return mime.startswith(GOOGLE_NATIVE_PREFIX) and mime != FOLDER_MIME
+
+    @staticmethod
+    def _display_name(name, mime_type):
+        export = NATIVE_EXPORT_FORMATS.get(str(mime_type or ""))
+        return f"{name}{export[0]}" if export else name
+
+    def _list_params(self):
+        params = {
+            "supportsAllDrives": "true",
+            "includeItemsFromAllDrives": "true",
+        }
+        if self._shared_drive_id:
+            params["corpora"] = "drive"
+            params["driveId"] = self._shared_drive_id
+        return params
+
+    def _root_folder_id(self):
+        if self._root_folder_id_cache is not None:
+            return self._root_folder_id_cache
+        if self._shared_drive_id:
+            self._root_folder_id_cache = self._shared_drive_id
+            return self._root_folder_id_cache
+        data = self._get_json(
+            f"{API_BASE}/files/root",
+            {"fields": "id", "supportsAllDrives": "true"},
+        )
+        root_id = str(data.get("id") or "")
+        if not root_id:
+            raise RemoteFileSystemError(
+                "Google Drive returned an invalid root folder."
+            )
+        self._root_folder_id_cache = root_id
+        return root_id
+
+    def _get_file_metadata(self, file_id):
+        file_id = str(file_id or "")
+        if not file_id:
+            return None
+        if file_id in self._file_cache:
+            return self._file_cache[file_id]
+        try:
+            data = self._get_json(
+                f"{API_BASE}/files/{urllib.parse.quote(file_id, safe='')}",
+                {
+                    "fields": SHORTCUT_FIELDS,
+                    "supportsAllDrives": "true",
+                },
+            )
+        except RemoteAuthenticationError:
+            raise
+        except RemoteFileSystemError:
+            self._file_cache[file_id] = None
+            return None
+        self._file_cache[file_id] = data
+        return data
+
+    @staticmethod
+    def _shortcut_target(entry):
+        details = entry.get("shortcutDetails")
+        if not isinstance(details, dict):
+            return "", ""
+        return (
+            str(details.get("targetId") or ""),
+            str(details.get("targetMimeType") or ""),
+        )
+
+    def _build_path_for_id(self, target_id):
+        root_id = self._root_folder_id()
+        parts = []
+        seen = set()
+        current_id = str(target_id or "")
+        target_meta = None
+        while current_id:
+            if current_id == root_id or (
+                not self._shared_drive_id and current_id == "root"
+            ):
+                break
+            if current_id in seen:
+                return None, None
+            seen.add(current_id)
+            meta = self._get_file_metadata(current_id)
+            if meta is None or meta.get("trashed"):
+                return None, None
+            mime_type = str(meta.get("mimeType") or "")
+            if mime_type == SHORTCUT_MIME:
+                next_id, _hint = self._shortcut_target(meta)
+                if not next_id:
+                    return None, None
+                current_id = next_id
+                continue
+            if target_meta is None:
+                target_meta = meta
+            raw_name = str(meta.get("name") or "")
+            if (
+                not raw_name
+                or raw_name in (".", "..")
+                or "/" in raw_name
+                or "\\" in raw_name
+            ):
+                return None, None
+            parts.append(self._display_name(raw_name, mime_type))
+            parents = meta.get("parents")
+            if not isinstance(parents, list) or not parents:
+                return None, None
+            parent_id = str(parents[0] or "")
+            if not parent_id:
+                return None, None
+            current_id = parent_id
+        if target_meta is None or not parts:
+            return None, None
+        return "/" + "/".join(reversed(parts)), target_meta
+
+    def _shortcut_link(self, entry):
+        target_id, _hint = self._shortcut_target(entry)
+        if not target_id:
+            return "", None, True
+        try:
+            path, target_meta = self._build_path_for_id(target_id)
+        except RemoteAuthenticationError:
+            raise
+        except RemoteFileSystemError:
+            return "", None, True
+        if (
+            not path
+            or target_meta is None
+            or target_meta.get("trashed")
+        ):
+            return "", None, True
+        return path, target_meta, False
+
+    def _find_folder_shortcut(self, parent_id, name):
+        query = (
+            f"'{_escape_query(parent_id)}' in parents "
+            f"and name = '{_escape_query(name)}' "
+            f"and mimeType = '{SHORTCUT_MIME}' and trashed = false"
+        )
+        data = self._get_json(
+            f"{API_BASE}/files",
+            {
+                "q": query,
+                "fields": (
+                    "files(id, mimeType, "
+                    "shortcutDetails(targetId, targetMimeType))"
+                ),
+                "pageSize": 10,
+                **self._list_params(),
+            },
+        )
+        files = data.get("files")
+        if not isinstance(files, list):
+            raise RemoteFileSystemError(
+                "Google Drive returned an invalid file list."
+            )
+        for item in files:
+            if not isinstance(item, dict):
+                continue
+            target_id, target_mime = self._shortcut_target(item)
+            if not target_id:
+                continue
+            if target_mime == FOLDER_MIME:
+                return target_id
+            if not target_mime:
+                meta = self._get_file_metadata(target_id)
+                if (
+                    meta is not None
+                    and not meta.get("trashed")
+                    and meta.get("mimeType") == FOLDER_MIME
+                ):
+                    return target_id
+        return None
+
+    def _resolve_folder_id(self, path):
+        normalized = self._normalize_path(path)
+        if normalized in self._folder_cache:
+            return self._folder_cache[normalized]
+        parent_id = self._shared_drive_id or "root"
+        current = ""
+        for part in [item for item in normalized.split("/") if item]:
+            current = f"{current}/{part}"
+            cached = self._folder_cache.get(current)
+            if cached is not None:
+                parent_id = cached
+                continue
+            query = (
+                f"'{_escape_query(parent_id)}' in parents "
+                f"and name = '{_escape_query(part)}' "
+                f"and mimeType = '{FOLDER_MIME}' and trashed = false"
+            )
+            data = self._get_json(
+                f"{API_BASE}/files",
+                {
+                    "q": query,
+                    "fields": "files(id)",
+                    "pageSize": 1,
+                    **self._list_params(),
+                },
+            )
+            files = data.get("files")
+            if not isinstance(files, list):
+                raise RemoteFileSystemError(
+                    "Google Drive returned an invalid file list."
+                )
+            if not files:
+                file_id = self._find_folder_shortcut(parent_id, part)
+                if file_id is None:
+                    raise RemoteFileSystemError(
+                        f"Google Drive folder not found: '{current}'"
+                    )
+                self._folder_cache[current] = file_id
+                parent_id = file_id
+                continue
+            item = files[0] if isinstance(files[0], dict) else {}
+            file_id = str(item.get("id") or "")
+            if not file_id:
+                raise RemoteFileSystemError(
+                    f"Google Drive returned an invalid folder entry for "
+                    f"'{current}'."
+                )
+            self._folder_cache[current] = file_id
+            parent_id = file_id
+        return parent_id
+
+    def _find_entry(self, parent_id, query_name, requested_name, mime_type=None):
+        query = (
+            f"'{_escape_query(parent_id)}' in parents "
+            f"and name = '{_escape_query(query_name)}'"
+        )
+        if mime_type:
+            query += f" and mimeType = '{_escape_query(mime_type)}'"
+        query += " and trashed = false"
+        data = self._get_json(
+            f"{API_BASE}/files",
+            {
+                "q": query,
+                "fields": f"files({SHORTCUT_FIELDS})",
+                "pageSize": 100,
+                **self._list_params(),
+            },
+        )
+        files = data.get("files")
+        if not isinstance(files, list):
+            raise RemoteFileSystemError(
+                "Google Drive returned an invalid file list."
+            )
+        for item in files:
+            if not isinstance(item, dict):
+                continue
+            item_name = str(item.get("name") or query_name)
+            item_mime = str(item.get("mimeType") or "")
+            if self._display_name(item_name, item_mime) != requested_name:
+                continue
+            file_id = str(item.get("id") or "")
+            if not file_id:
+                raise RemoteFileSystemError(
+                    f"Google Drive returned an invalid file entry for "
+                    f"'{requested_name}'."
+                )
+            return item
+        return None
+
+    def _lookup_entry(self, remote_path):
+        normalized = self._normalize_path(remote_path)
+        parent = posixpath.dirname(normalized) or "/"
+        name = posixpath.basename(normalized)
+        parent_id = self._resolve_folder_id(parent)
+        entry = self._find_entry(parent_id, name, name)
+        if entry is not None:
+            return entry
+        extension = posixpath.splitext(name)[1].casefold()
+        native_mime = NATIVE_SUFFIXES.get(extension)
+        if not native_mime:
+            return None
+        base_name = name[: -len(extension)]
+        if not base_name:
+            return None
+        return self._find_entry(
+            parent_id, base_name, name, mime_type=native_mime
+        )
+
+    def _require_entry(self, remote_path):
+        normalized = self._normalize_path(remote_path)
+        entry = self._lookup_entry(normalized)
+        if entry is None:
+            raise RemoteFileSystemError(
+                f"Google Drive file not found: '{normalized}'"
+            )
+        return normalized, entry
+
+    def _resolve_download_target(self, remote_path):
+        normalized = self._normalize_path(remote_path)
+        if normalized == "/":
+            raise RemoteFileSystemError(
+                "Google Drive cannot download the root folder as a file."
+            )
+        entry = self._lookup_entry(normalized)
+        if entry is None:
+            raise RemoteFileSystemError(
+                f"Google Drive file not found: '{normalized}'"
+            )
+        mime_type = str(entry.get("mimeType") or "")
+        if mime_type == FOLDER_MIME:
+            raise RemoteFileSystemError(
+                f"Google Drive item is a folder: '{normalized}'"
+            )
+        file_id = str(entry.get("id") or "")
+        if not file_id:
+            raise RemoteFileSystemError(
+                f"Google Drive returned an invalid file entry for "
+                f"'{normalized}'."
+            )
+        seen = set()
+        while mime_type == SHORTCUT_MIME:
+            if file_id in seen:
+                raise RemoteFileSystemError(
+                    f"Google Drive shortcut is broken: '{normalized}'."
+                )
+            seen.add(file_id)
+            target_id, _hint = self._shortcut_target(entry)
+            if not target_id:
+                raise RemoteFileSystemError(
+                    f"Google Drive shortcut target not found: '{normalized}'"
+                )
+            target_meta = self._get_file_metadata(target_id)
+            if target_meta is None or target_meta.get("trashed"):
+                raise RemoteFileSystemError(
+                    f"Google Drive shortcut target not found: '{normalized}'"
+                )
+            entry = target_meta
+            file_id = str(entry.get("id") or target_id)
+            mime_type = str(entry.get("mimeType") or "")
+            if mime_type == FOLDER_MIME:
+                raise RemoteFileSystemError(
+                    f"Google Drive item is a folder: '{normalized}'"
+                )
+        if (
+            self._is_native_document(entry)
+            and mime_type not in NATIVE_EXPORT_FORMATS
+        ):
+            raise RemoteFileSystemError(
+                "Google Drive cannot download the native Google document "
+                f"'{normalized}'."
+            )
+        return normalized, file_id, mime_type
+
+    def _resolve_file_id(self, remote_path):
+        _normalized, file_id, _mime_type = self._resolve_download_target(
+            remote_path
+        )
+        return file_id
+
+    def _open_media_response(self, remote_path, file_id, mime_type, offset):
+        quoted_id = urllib.parse.quote(file_id, safe="")
+        headers = {"Range": f"bytes={offset}-"} if offset else None
+        export = NATIVE_EXPORT_FORMATS.get(str(mime_type or ""))
+        if export is not None:
+            return self._open_api(
+                f"{API_BASE}/files/{quoted_id}/export",
+                params={"mimeType": export[1]},
+                headers=headers,
+                json_response=False,
+            )
+        return self._open_api(
+            f"{API_BASE}/files/{quoted_id}",
+            params={"alt": "media", "supportsAllDrives": "true"},
+            headers=headers,
+            json_response=False,
+        )
+
+    def list_shared_drives(self):
+        """Lists Shared Drives available to the authenticated account."""
+        with self._lock:
+            drives = []
+            seen_ids = set()
+            page_token = None
+            seen_tokens = set()
+            while True:
+                params = {
+                    "pageSize": 100,
+                    "fields": DRIVES_FIELDS,
+                }
+                if page_token:
+                    params["pageToken"] = page_token
+                data = self._get_json(f"{API_BASE}/drives", params)
+                items = data.get("drives", [])
+                if not isinstance(items, list):
+                    raise RemoteFileSystemError(
+                        "Google Drive returned an invalid shared drive list."
+                    )
+                for item in items:
+                    if not isinstance(item, dict):
+                        continue
+                    drive_id = str(item.get("id") or "").strip()
+                    if not drive_id or drive_id in seen_ids:
+                        continue
+                    seen_ids.add(drive_id)
+                    name = str(item.get("name") or drive_id)
+                    drives.append({"id": drive_id, "name": name})
+                next_token = data.get("nextPageToken")
+                if not next_token:
+                    break
+                next_token = str(next_token)
+                if next_token in seen_tokens:
+                    raise RemoteFileSystemError(
+                        "Google Drive returned a repeated page token."
+                    )
+                seen_tokens.add(next_token)
+                page_token = next_token
+            drives.sort(
+                key=lambda drive: (
+                    drive["name"].casefold(),
+                    drive["id"],
+                )
+            )
+            return drives
+
+    def _listdir(self, path):
+        normalized = self._normalize_path(path)
+        folder_id = self._resolve_folder_id(normalized)
+        query = f"'{_escape_query(folder_id)}' in parents and trashed = false"
+        entries = []
+        page_token = None
+        seen_tokens = set()
+        while True:
+            params = {
+                "q": query,
+                "fields": FILES_FIELDS,
+                "pageSize": 1000,
+                **self._list_params(),
+            }
+            if page_token:
+                params["pageToken"] = page_token
+            data = self._get_json(f"{API_BASE}/files", params)
+            files = data.get("files", [])
+            if not isinstance(files, list):
+                raise RemoteFileSystemError(
+                    "Google Drive returned an invalid file list."
+                )
+            for item in files:
+                if not isinstance(item, dict):
+                    continue
+                raw_name = str(item.get("name") or "")
+                if (
+                    not raw_name
+                    or raw_name in (".", "..")
+                    or "/" in raw_name
+                    or "\\" in raw_name
+                ):
+                    continue
+                mime_type = str(item.get("mimeType") or "")
+                name = self._display_name(raw_name, mime_type)
+                modified, epoch = _parse_time(item.get("modifiedTime"))
+                if mime_type == SHORTCUT_MIME:
+                    link_target, target_meta, broken = (
+                        self._shortcut_link(item)
+                    )
+                    target_mime = (
+                        str(target_meta.get("mimeType") or "")
+                        if target_meta is not None
+                        else ""
+                    )
+                    is_dir = not broken and target_mime == FOLDER_MIME
+                    size = (
+                        0
+                        if is_dir or broken or target_meta is None
+                        else _safe_size(target_meta.get("size"))
+                    )
+                    entries.append(
+                        RemoteEntry(
+                            name=name,
+                            path=posixpath.join(normalized, name),
+                            is_dir=is_dir,
+                            size=size,
+                            modified=modified,
+                            modified_epoch=epoch,
+                            is_symlink=True,
+                            link_target=link_target,
+                            is_broken_symlink=broken,
+                        )
+                    )
+                    continue
+                is_dir = mime_type == FOLDER_MIME
+                entries.append(
+                    RemoteEntry(
+                        name=name,
+                        path=posixpath.join(normalized, name),
+                        is_dir=is_dir,
+                        size=0 if is_dir else _safe_size(item.get("size")),
+                        modified=modified,
+                        modified_epoch=epoch,
+                    )
+                )
+            next_token = data.get("nextPageToken")
+            if not next_token:
+                break
+            next_token = str(next_token)
+            if next_token in seen_tokens:
+                raise RemoteFileSystemError(
+                    "Google Drive returned a repeated page token."
+                )
+            seen_tokens.add(next_token)
+            page_token = next_token
+        entries.sort(key=lambda entry: (not entry.is_dir, entry.name.casefold()))
+        return entries
+
+    def download_stream(
+        self,
+        remote_path,
+        writable,
+        progress=None,
+        checkpoint=None,
+        offset=0,
+    ):
+        offset = max(0, int(offset or 0))
+        with self._lock:
+            normalized, file_id, mime_type = self._resolve_download_target(
+                remote_path
+            )
+            response = self._open_media_response(
+                normalized, file_id, mime_type, offset
+            )
+            written = 0
+            skip = offset
+            try:
+                with response:
+                    status = _response_status(response)
+                    while True:
+                        try:
+                            chunk = response.read(CHUNK_SIZE)
+                        except OSError as error:
+                            raise RemoteFileSystemError(
+                                f"Could not download '{remote_path}': {error}"
+                            ) from error
+                        if not chunk:
+                            break
+                        if checkpoint is not None:
+                            checkpoint()
+                        if skip and status != 206:
+                            if len(chunk) <= skip:
+                                skip -= len(chunk)
+                                continue
+                            chunk = chunk[skip:]
+                            skip = 0
+                        writable.write(chunk)
+                        written += len(chunk)
+                        if progress is not None:
+                            progress(len(chunk))
+            except RemoteTransferCancelled:
+                raise
+            except RemoteFileSystemError:
+                raise
+            except Exception as error:
+                raise RemoteFileSystemError(
+                    f"Could not download '{remote_path}': {error}"
+                ) from error
+            return written
+
+    def download_file(
+        self,
+        remote_path,
+        local_path,
+        progress=None,
+        checkpoint=None,
+        offset=0,
+    ):
+        offset = max(0, int(offset or 0))
+        try:
+            with open(local_path, "ab" if offset else "wb") as handle:
+                return self.download_stream(
+                    remote_path,
+                    handle,
+                    progress=progress,
+                    checkpoint=checkpoint,
+                    offset=offset,
+                )
+        except OSError as error:
+            raise RemoteFileSystemError(
+                f"Could not write '{local_path}': {error}"
+            ) from error
+
+    def _upload_read(self, source, remote_path):
+        try:
+            return _read_chunk(source, UPLOAD_CHUNK_SIZE)
+        except (
+            RemoteTransferCancelled,
+            RemoteAuthenticationError,
+            RemoteFileSystemError,
+        ):
+            raise
+        except Exception as error:
+            raise RemoteFileSystemError(
+                f"Could not upload '{remote_path}': {error}"
+            ) from error
+
+    def _send_upload_chunk(self, session_url, position, chunk, total=None):
+        headers = {"Content-Length": str(len(chunk))}
+        if total is None:
+            last = position + len(chunk) - 1
+            headers["Content-Range"] = f"bytes {position}-{last}/*"
+        elif not chunk:
+            headers["Content-Range"] = "bytes */0"
+        else:
+            last = position + len(chunk) - 1
+            headers["Content-Range"] = (
+                f"bytes {position}-{last}/{total}"
+            )
+        response = self._open_api(
+            session_url,
+            method="PUT",
+            headers=headers,
+            data=bytes(chunk),
+            json_response=False,
+            accept_statuses=(308,),
+            authorized=False,
+        )
+        status = _response_status(response)
+        if status == 308:
+            _response_close(response)
+            if total is not None:
+                raise RemoteFileSystemError(
+                    "Google Drive did not finish the upload."
+                )
+            return
+        if total is None:
+            _response_close(response)
+            raise RemoteFileSystemError(
+                "Google Drive finished the upload unexpectedly."
+            )
+        if not (200 <= status < 300):
+            _response_close(response)
+            raise RemoteFileSystemError(
+                f"Google Drive upload failed (HTTP {status})."
+            )
+        self._consume_response(response)
+
+    def _upload_from_reader(
+        self,
+        remote_path,
+        readable,
+        progress=None,
+        checkpoint=None,
+        offset=0,
+    ):
+        normalized, parent, name = self._write_target(remote_path)
+        offset = max(0, int(offset or 0))
+        parent_id = self._resolve_folder_id(parent)
+        existing = self._lookup_entry(normalized)
+        existing_id = ""
+        if existing is not None:
+            if existing.get("mimeType") == FOLDER_MIME:
+                raise RemoteFileSystemError(
+                    f"Google Drive item is a folder: '{normalized}'"
+                )
+            if existing.get("mimeType") == SHORTCUT_MIME:
+                raise RemoteFileSystemError(
+                    "Google Drive cannot overwrite the shortcut "
+                    f"'{normalized}'."
+                )
+            if self._is_native_document(existing):
+                raise RemoteFileSystemError(
+                    "Google Drive cannot overwrite the native Google "
+                    f"document '{normalized}'."
+                )
+            existing_id = str(existing.get("id") or "")
+            if not existing_id:
+                raise RemoteFileSystemError(
+                    f"Google Drive returned an invalid file entry for "
+                    f"'{normalized}'."
+                )
+            if offset > 0:
+                size = _safe_size(existing.get("size"))
+                if size < offset:
+                    raise RemoteFileSystemError(
+                        f"Google Drive cannot resume '{normalized}' from "
+                        f"byte {offset}: the file is shorter than the offset."
+                    )
+        elif offset > 0:
+            raise RemoteFileSystemError(
+                f"Google Drive cannot resume '{normalized}' from byte "
+                f"{offset}: the file does not exist."
+            )
+
+        prefix_reader = None
+        source = readable
+        if offset > 0:
+            prefix_reader = _DriveDownloadReader(
+                self,
+                normalized,
+                file_id=existing_id,
+                mime_type=existing.get("mimeType"),
+                limit=offset,
+            )
+            source = _PrefixReader(prefix_reader, offset, readable)
+
+        try:
+            params = {
+                "uploadType": "resumable",
+                "supportsAllDrives": "true",
+            }
+            if existing_id:
+                upload_url = (
+                    f"{UPLOAD_API_BASE}/files/"
+                    f"{urllib.parse.quote(existing_id, safe='')}"
+                )
+                method = "PATCH"
+                metadata = {"name": name}
+            else:
+                upload_url = f"{UPLOAD_API_BASE}/files"
+                method = "POST"
+                metadata = {
+                    "name": name,
+                    "parents": [parent_id],
+                    "mimeType": "application/octet-stream",
+                }
+            response = self._open_api(
+                upload_url,
+                method=method,
+                params=params,
+                headers={
+                    "Content-Type": "application/json; charset=UTF-8",
+                    "X-Upload-Content-Type": "application/octet-stream",
+                },
+                data=json.dumps(metadata).encode("utf-8"),
+                json_response=True,
+            )
+            try:
+                with response:
+                    session_url = _response_header(response, "Location")
+                    response.read()
+            except OSError as error:
+                raise RemoteFileSystemError(
+                    f"Could not read the Google Drive response: {error}"
+                ) from error
+            if not session_url:
+                raise RemoteFileSystemError(
+                    "Google Drive did not return an upload session."
+                )
+            session_url = str(session_url)
+
+            current = self._upload_read(source, normalized)
+            if not current:
+                if checkpoint is not None:
+                    checkpoint()
+                self._send_upload_chunk(
+                    session_url, 0, b"", total=0
+                )
+                return 0
+
+            position = 0
+            written = 0
+            while current:
+                following = self._upload_read(source, normalized)
+                final = not following
+                if checkpoint is not None:
+                    checkpoint()
+                total = position + len(current) if final else None
+                self._send_upload_chunk(
+                    session_url, position, current, total=total
+                )
+                end = position + len(current)
+                new_bytes = max(0, end - max(position, offset))
+                if new_bytes:
+                    written += new_bytes
+                    if progress is not None:
+                        progress(new_bytes)
+                position = end
+                current = following
+            return written
+        finally:
+            if prefix_reader is not None:
+                prefix_reader.close()
+
+    def upload_stream(
+        self,
+        readable,
+        remote_path,
+        progress=None,
+        checkpoint=None,
+        offset=0,
+    ):
+        offset = max(0, int(offset or 0))
+        with self._lock:
+            result = self._upload_from_reader(
+                remote_path,
+                readable,
+                progress=progress,
+                checkpoint=checkpoint,
+                offset=offset,
+            )
+            self._file_cache.clear()
+            return result
+
+    def upload_file(
+        self,
+        local_path,
+        remote_path,
+        progress=None,
+        checkpoint=None,
+        offset=0,
+    ):
+        offset = max(0, int(offset or 0))
+        try:
+            handle = open(local_path, "rb")
+        except OSError as error:
+            raise RemoteFileSystemError(
+                f"Could not read '{local_path}': {error}"
+            ) from error
+        with handle:
+            if offset:
+                try:
+                    handle.seek(offset)
+                except OSError as error:
+                    raise RemoteFileSystemError(
+                        f"Could not read '{local_path}': {error}"
+                    ) from error
+            return self.upload_stream(
+                handle,
+                remote_path,
+                progress=progress,
+                checkpoint=checkpoint,
+                offset=offset,
+            )
+
+    def copy_file(
+        self,
+        source_path,
+        destination_path,
+        progress=None,
+        checkpoint=None,
+        offset=0,
+    ):
+        offset = max(0, int(offset or 0))
+        with self._lock:
+            source_normalized = self._normalize_path(source_path)
+            if source_normalized == "/":
+                raise RemoteFileSystemError(
+                    "Google Drive cannot copy the root folder as a file."
+                )
+            _, file_id, mime_type = self._resolve_download_target(
+                source_normalized
+            )
+            reader = _DriveDownloadReader(
+                self,
+                source_normalized,
+                file_id=file_id,
+                mime_type=mime_type,
+                offset=offset,
+            )
+            try:
+                return self._upload_from_reader(
+                    destination_path,
+                    reader,
+                    progress=progress,
+                    checkpoint=checkpoint,
+                    offset=offset,
+                )
+            except (
+                RemoteAuthenticationError,
+                RemoteFileSystemError,
+                RemoteTransferCancelled,
+            ):
+                raise
+            except Exception as error:
+                raise RemoteFileSystemError(
+                    f"Could not copy '{source_normalized}' to "
+                    f"'{self._normalize_path(destination_path)}': {error}"
+                ) from error
+            finally:
+                reader.close()
+                self._file_cache.clear()
+
+    def mkdir(self, path):
+        normalized, parent, name = self._write_target(path)
+        with self._lock:
+            parent_id = self._resolve_folder_id(parent)
+            payload = {
+                "name": name,
+                "mimeType": FOLDER_MIME,
+                "parents": [parent_id],
+            }
+            response = self._open_api(
+                f"{API_BASE}/files",
+                method="POST",
+                params={"supportsAllDrives": "true"},
+                headers={"Content-Type": "application/json; charset=UTF-8"},
+                data=json.dumps(payload).encode("utf-8"),
+                json_response=True,
+                retry=False,
+            )
+            data = self._read_json_response(response)
+            folder_id = str(data.get("id") or "")
+            if not folder_id:
+                raise RemoteFileSystemError(
+                    f"Google Drive returned an invalid folder entry for "
+                    f"'{normalized}'."
+                )
+            self._folder_cache[normalized] = folder_id
+            self._file_cache.clear()
+
+    def create_file(self, path):
+        _normalized, parent, name = self._write_target(path)
+        with self._lock:
+            parent_id = self._resolve_folder_id(parent)
+            payload = {
+                "name": name,
+                "parents": [parent_id],
+                "mimeType": "application/octet-stream",
+            }
+            response = self._open_api(
+                f"{API_BASE}/files",
+                method="POST",
+                params={"supportsAllDrives": "true"},
+                headers={"Content-Type": "application/json; charset=UTF-8"},
+                data=json.dumps(payload).encode("utf-8"),
+                json_response=True,
+                retry=False,
+            )
+            self._consume_response(response)
+            self._file_cache.clear()
+
+    def create_symlink(self, link_path, target_path):
+        link_normalized, parent, name = self._write_target(link_path)
+        raw_target = str(target_path or "").strip()
+        if not raw_target:
+            raise RemoteFileSystemError(
+                "Google Drive cannot create a symbolic link without a target."
+            )
+        if raw_target.startswith("/"):
+            target_normalized = self._normalize_path(raw_target)
+        else:
+            target_normalized = self._normalize_path(
+                posixpath.join(parent, raw_target)
+            )
+        with self._lock:
+            parent_id = self._resolve_folder_id(parent)
+            if target_normalized == "/":
+                target_id = self._root_folder_id()
+            else:
+                target_entry = self._lookup_entry(target_normalized)
+                if target_entry is None:
+                    raise RemoteFileSystemError(
+                        "Google Drive link target not found: "
+                        f"'{target_normalized}'"
+                    )
+                target_id = str(target_entry.get("id") or "")
+                if target_entry.get("mimeType") == SHORTCUT_MIME:
+                    shortcut_target_id, _hint = self._shortcut_target(
+                        target_entry
+                    )
+                    if shortcut_target_id:
+                        target_id = shortcut_target_id
+                    else:
+                        target_id = ""
+                if not target_id:
+                    raise RemoteFileSystemError(
+                        "Google Drive link target not found: "
+                        f"'{target_normalized}'"
+                    )
+            payload = {
+                "name": name,
+                "mimeType": SHORTCUT_MIME,
+                "parents": [parent_id],
+                "shortcutDetails": {"targetId": target_id},
+            }
+            response = self._open_api(
+                f"{API_BASE}/files",
+                method="POST",
+                params={"supportsAllDrives": "true"},
+                headers={"Content-Type": "application/json; charset=UTF-8"},
+                data=json.dumps(payload).encode("utf-8"),
+                json_response=True,
+                retry=False,
+            )
+            self._consume_response(response)
+            self._file_cache.clear()
+
+    def rename(self, old_path, new_path):
+        old_normalized = self._normalize_path(old_path)
+        new_normalized = self._normalize_path(new_path)
+        if old_normalized == "/" or new_normalized == "/":
+            raise RemoteFileSystemError(
+                "Google Drive cannot rename the root folder."
+            )
+        if old_normalized == new_normalized:
+            return
+        old_normalized, old_parent, _old_name = self._write_target(
+            old_normalized
+        )
+        new_normalized, new_parent, new_name = self._write_target(
+            new_normalized
+        )
+        with self._lock:
+            entry = self._lookup_entry(old_normalized)
+            if entry is None:
+                raise RemoteFileSystemError(
+                    f"Google Drive file not found: '{old_normalized}'"
+                )
+            file_id = str(entry.get("id") or "")
+            if not file_id:
+                raise RemoteFileSystemError(
+                    f"Google Drive returned an invalid file entry for "
+                    f"'{old_normalized}'."
+                )
+            mime_type = str(entry.get("mimeType") or "")
+            exported = NATIVE_EXPORT_FORMATS.get(mime_type)
+            if exported is not None:
+                extension = exported[0]
+                if (
+                    not new_name.casefold().endswith(extension.casefold())
+                    or len(new_name) <= len(extension)
+                ):
+                    raise RemoteFileSystemError(
+                        "Google Drive document names must end with "
+                        f"'{extension}'."
+                    )
+                new_name = new_name[: -len(extension)]
+            params = {"supportsAllDrives": "true"}
+            if old_parent != new_parent:
+                old_parent_id = self._resolve_folder_id(old_parent)
+                new_parent_id = self._resolve_folder_id(new_parent)
+                params["addParents"] = new_parent_id
+                params["removeParents"] = old_parent_id
+            response = self._open_api(
+                f"{API_BASE}/files/{urllib.parse.quote(file_id, safe='')}",
+                method="PATCH",
+                params=params,
+                headers={"Content-Type": "application/json; charset=UTF-8"},
+                data=json.dumps({"name": new_name}).encode("utf-8"),
+                json_response=True,
+            )
+            self._consume_response(response)
+            self._file_cache.clear()
+            if (
+                old_parent != new_parent
+                or entry.get("mimeType")
+                in (FOLDER_MIME, SHORTCUT_MIME)
+            ):
+                self._folder_cache = {
+                    "/": self._shared_drive_id or "root"
+                }
+
+    def remove(self, path, is_dir=False):
+        normalized = self._normalize_path(path)
+        if normalized == "/":
+            raise RemoteFileSystemError(
+                "Google Drive cannot remove the root folder."
+            )
+        with self._lock:
+            normalized, entry = self._require_entry(normalized)
+            file_id = str(entry.get("id") or "")
+            if not file_id:
+                raise RemoteFileSystemError(
+                    f"Google Drive returned an invalid file entry for "
+                    f"'{normalized}'."
+                )
+            response = self._open_api(
+                f"{API_BASE}/files/{urllib.parse.quote(file_id, safe='')}",
+                method="DELETE",
+                params={"supportsAllDrives": "true"},
+                json_response=True,
+            )
+            self._consume_response(response)
+            self._file_cache.clear()
+            if is_dir or entry.get("mimeType") == FOLDER_MIME:
+                self._folder_cache = {
+                    "/": self._shared_drive_id or "root"
+                }
+
+    def set_modified_time(self, path, timestamp):
+        try:
+            epoch = float(timestamp)
+        except (TypeError, ValueError):
+            return
+        if epoch <= 0:
+            return
+        normalized = self._normalize_path(path)
+        if normalized == "/":
+            raise RemoteFileSystemError(
+                "Google Drive cannot modify the root folder."
+            )
+        try:
+            moment = datetime.datetime.fromtimestamp(
+                epoch, datetime.timezone.utc
+            )
+        except (OverflowError, OSError, ValueError):
+            return
+        modified = (
+            moment.strftime("%Y-%m-%dT%H:%M:%S")
+            + f".{moment.microsecond // 1000:03d}Z"
+        )
+        with self._lock:
+            normalized, entry = self._require_entry(normalized)
+            file_id = str(entry.get("id") or "")
+            if not file_id:
+                raise RemoteFileSystemError(
+                    f"Google Drive returned an invalid file entry for "
+                    f"'{normalized}'."
+                )
+            response = self._open_api(
+                f"{API_BASE}/files/{urllib.parse.quote(file_id, safe='')}",
+                method="PATCH",
+                params={"supportsAllDrives": "true"},
+                headers={"Content-Type": "application/json; charset=UTF-8"},
+                data=json.dumps({"modifiedTime": modified}).encode("utf-8"),
+                json_response=True,
+            )
+            self._consume_response(response)
+            self._file_cache.pop(file_id, None)
+
+    @staticmethod
+    def _permission_from_payload(payload, require_id=True):
+        if not isinstance(payload, dict):
+            raise RemoteFileSystemError(
+                "Google Drive returned an invalid permission entry."
+            )
+        permission_id = str(payload.get("id") or "").strip()
+        if require_id and not permission_id:
+            raise RemoteFileSystemError(
+                "Google Drive returned an invalid permission entry."
+            )
+        permission_type = str(payload.get("type") or "").strip().lower()
+        role = str(payload.get("role") or "").strip().lower()
+        if not permission_id and not permission_type:
+            return None
+        return RemotePermission(
+            id=permission_id,
+            permission_type=permission_type,
+            role=role,
+            email_address=str(payload.get("emailAddress") or "").strip(),
+            display_name=str(payload.get("displayName") or "").strip(),
+            domain=str(payload.get("domain") or "").strip().lower(),
+            deleted=bool(payload.get("deleted", False)),
+            pending_owner=bool(payload.get("pendingOwner", False)),
+            allow_file_discovery=bool(
+                payload.get("allowFileDiscovery", False)
+            ),
+        )
+
+    def _resolve_permission_target(self, remote_path):
+        normalized = self._normalize_path(remote_path)
+        if normalized == "/":
+            raise RemoteFileSystemError(
+                "Google Drive cannot share the root folder."
+            )
+        entry = self._lookup_entry(normalized)
+        if entry is None:
+            raise RemoteFileSystemError(
+                f"Google Drive file not found: '{normalized}'"
+            )
+        file_id = str(entry.get("id") or "")
+        if not file_id:
+            raise RemoteFileSystemError(
+                f"Google Drive returned an invalid file entry for "
+                f"'{normalized}'."
+            )
+        seen = set()
+        while str(entry.get("mimeType") or "") == SHORTCUT_MIME:
+            if file_id in seen:
+                raise RemoteFileSystemError(
+                    f"Google Drive shortcut is broken: '{normalized}'."
+                )
+            seen.add(file_id)
+            target_id, _hint = self._shortcut_target(entry)
+            if not target_id:
+                raise RemoteFileSystemError(
+                    "Google Drive shortcut target not found: "
+                    f"'{normalized}'"
+                )
+            target_meta = self._get_file_metadata(target_id)
+            if target_meta is None or target_meta.get("trashed"):
+                raise RemoteFileSystemError(
+                    "Google Drive shortcut target not found: "
+                    f"'{normalized}'"
+                )
+            entry = target_meta
+            file_id = str(entry.get("id") or target_id)
+            if not file_id:
+                raise RemoteFileSystemError(
+                    f"Google Drive returned an invalid file entry for "
+                    f"'{normalized}'."
+                )
+        return normalized, file_id
+
+    @staticmethod
+    def _validate_permission_role(role):
+        normalized = str(role or "").strip().lower()
+        if normalized not in PERMISSION_ROLES:
+            raise RemoteFileSystemError(
+                f"Invalid Google Drive permission role: '{role}'."
+            )
+        return normalized
+
+    @staticmethod
+    def _permission_file_url(file_id, suffix=""):
+        quoted = urllib.parse.quote(str(file_id), safe="")
+        return f"{API_BASE}/files/{quoted}/permissions{suffix}"
+
+    def list_permissions(self, path):
+        with self._lock:
+            _normalized, file_id = self._resolve_permission_target(path)
+            permissions = []
+            page_token = None
+            seen_tokens = set()
+            while True:
+                params = {
+                    "supportsAllDrives": "true",
+                    "fields": LIST_PERMISSIONS_FIELDS,
+                    "pageSize": 100,
+                }
+                if page_token:
+                    params["pageToken"] = page_token
+                data = self._get_json(
+                    self._permission_file_url(file_id), params
+                )
+                items = data.get("permissions", [])
+                if not isinstance(items, list):
+                    raise RemoteFileSystemError(
+                        "Google Drive returned an invalid permission list."
+                    )
+                for item in items:
+                    if not isinstance(item, dict):
+                        continue
+                    permission = self._permission_from_payload(
+                        item, require_id=False
+                    )
+                    if permission is not None and permission.id:
+                        permissions.append(permission)
+                next_token = data.get("nextPageToken")
+                if not next_token:
+                    break
+                next_token = str(next_token)
+                if next_token in seen_tokens:
+                    raise RemoteFileSystemError(
+                        "Google Drive returned a repeated page token."
+                    )
+                seen_tokens.add(next_token)
+                page_token = next_token
+            return permissions
+
+    def create_permission(
+        self,
+        path,
+        permission_type,
+        role,
+        email_address="",
+        domain="",
+        allow_file_discovery=False,
+        send_notification_email=True,
+    ):
+        normalized_type = str(permission_type or "").strip().lower()
+        if normalized_type not in PERMISSION_TYPES:
+            raise RemoteFileSystemError(
+                "Invalid Google Drive permission type: "
+                f"'{permission_type}'."
+            )
+        normalized_role = self._validate_permission_role(role)
+        email = str(email_address or "").strip()
+        normalized_domain = str(domain or "").strip().lower()
+        payload = {"type": normalized_type, "role": normalized_role}
+        if normalized_type in ("user", "group"):
+            if not email or "@" not in email or any(
+                character.isspace() for character in email
+            ):
+                raise RemoteFileSystemError(
+                    "A Google Drive user or group permission requires an "
+                    "email address."
+                )
+            payload["emailAddress"] = email
+        elif normalized_type == "domain":
+            if (
+                not normalized_domain
+                or any(
+                    character.isspace() for character in normalized_domain
+                )
+                or "/" in normalized_domain
+                or "@" in normalized_domain
+            ):
+                raise RemoteFileSystemError(
+                    "A Google Drive domain permission requires a domain."
+                )
+            payload["domain"] = normalized_domain
+            payload["allowFileDiscovery"] = bool(allow_file_discovery)
+        else:
+            payload["allowFileDiscovery"] = bool(allow_file_discovery)
+
+        params = {
+            "supportsAllDrives": "true",
+            "fields": PERMISSION_FIELDS,
+        }
+        if normalized_role == "owner":
+            params["transferOwnership"] = "true"
+        if normalized_type in ("user", "group"):
+            params["sendNotificationEmail"] = (
+                "true" if send_notification_email else "false"
+            )
+        with self._lock:
+            _normalized, file_id = self._resolve_permission_target(path)
+            response = self._open_api(
+                self._permission_file_url(file_id),
+                method="POST",
+                params=params,
+                headers={"Content-Type": "application/json; charset=UTF-8"},
+                data=json.dumps(payload).encode("utf-8"),
+                json_response=True,
+                retry=False,
+            )
+            data = self._read_json_response(response)
+            return self._permission_from_payload(data, require_id=True)
+
+    def update_permission(self, path, permission_id, role):
+        permission_id = str(permission_id or "").strip()
+        if not permission_id:
+            raise RemoteFileSystemError(
+                "A Google Drive permission ID is required."
+            )
+        normalized_role = self._validate_permission_role(role)
+        params = {
+            "supportsAllDrives": "true",
+            "fields": PERMISSION_FIELDS,
+        }
+        if normalized_role == "owner":
+            params["transferOwnership"] = "true"
+        suffix = "/" + urllib.parse.quote(permission_id, safe="")
+        with self._lock:
+            _normalized, file_id = self._resolve_permission_target(path)
+            response = self._open_api(
+                self._permission_file_url(file_id, suffix),
+                method="PATCH",
+                params=params,
+                headers={"Content-Type": "application/json; charset=UTF-8"},
+                data=json.dumps({"role": normalized_role}).encode("utf-8"),
+                json_response=True,
+            )
+            data = self._read_json_response(response)
+            return self._permission_from_payload(data, require_id=True)
+
+    def delete_permission(self, path, permission_id):
+        permission_id = str(permission_id or "").strip()
+        if not permission_id:
+            raise RemoteFileSystemError(
+                "A Google Drive permission ID is required."
+            )
+        suffix = "/" + urllib.parse.quote(permission_id, safe="")
+        with self._lock:
+            _normalized, file_id = self._resolve_permission_target(path)
+            response = self._open_api(
+                self._permission_file_url(file_id, suffix),
+                method="DELETE",
+                params={"supportsAllDrives": "true"},
+                json_response=True,
+            )
+            self._consume_response(response)
+
+    def close(self):
+        self._folder_cache = {"/": self._shared_drive_id or "root"}
+        self._file_cache.clear()
+        self._root_folder_id_cache = None

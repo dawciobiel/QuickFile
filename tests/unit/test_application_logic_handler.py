@@ -1033,3 +1033,52 @@ def test_remote_file_search_is_not_blocked(mock_show_info, app_logic_handler):
 
     app_logic_handler.dialog_handler.start_search.assert_called_once_with()
     mock_show_info.assert_not_called()
+
+
+@patch("app.application_logic_handler.show_info_message")
+def test_share_selected_item_on_a_remote_path_uses_the_share_dialog(
+    mock_show_info, app_logic_handler
+):
+    app_logic_handler.ui_state_provider.get_current_selected_path.return_value = (
+        "gdrive://Work/pub/script.sh"
+    )
+
+    app_logic_handler.share_selected_item()
+
+    app_logic_handler.dialog_handler.set_remote_sharing.assert_called_once_with(
+        "gdrive://Work/pub/script.sh"
+    )
+    mock_show_info.assert_not_called()
+
+
+@patch("app.application_logic_handler.show_info_message")
+def test_share_selected_item_on_a_local_path_is_rejected(
+    mock_show_info, app_logic_handler
+):
+    app_logic_handler.ui_state_provider.get_current_selected_path.return_value = (
+        "/tmp/script.sh"
+    )
+
+    app_logic_handler.share_selected_item()
+
+    app_logic_handler.dialog_handler.set_remote_sharing.assert_not_called()
+    mock_show_info.assert_called_once()
+
+
+@patch("app.application_logic_handler.show_info_message")
+def test_share_selected_item_without_a_selection_is_reported(
+    mock_show_info, app_logic_handler, mocker
+):
+    error = mocker.patch(
+        "app.application_logic_handler.show_error_message"
+    )
+    app_logic_handler.ui_state_provider.get_current_selected_path.return_value = (
+        None
+    )
+
+    app_logic_handler.share_selected_item()
+
+    app_logic_handler.dialog_handler.set_remote_sharing.assert_not_called()
+    mock_show_info.assert_not_called()
+    error.assert_called_once()
+    assert "No file or folder selected" in error.call_args.args[2]
