@@ -606,6 +606,16 @@ class RemoteFileSystem(ABC):
             "This remote file system does not support sharing."
         )
 
+    def get_share_link(self, path: str) -> str:
+        """Returns the provider's browser sharing link for one entry.
+
+        The link is intended to be copied and shared by the user. Providers
+        without sharing links raise :class:`RemoteFileSystemError`.
+        """
+        raise RemoteFileSystemError(
+            "This remote file system does not support sharing links."
+        )
+
     def home(self) -> str:
         """The directory a panel opens for this profile."""
         return self.profile.get("start_path") or "/"

@@ -9,6 +9,7 @@ from __future__ import annotations
 from PyQt6.QtCore import Qt
 from PyQt6.QtWidgets import (
     QAbstractItemView,
+    QApplication,
     QCheckBox,
     QComboBox,
     QDialog,
@@ -155,6 +156,7 @@ class RemoteShareDialog(QDialog):
         self._filesystem = filesystem
         self._permissions = []
         self.last_error = ""
+        self.last_link = ""
         self.setWindowTitle(
             translation_manager.translate("RemoteShareDialog", "Share...")
         )
@@ -172,6 +174,30 @@ class RemoteShareDialog(QDialog):
             )
         )
         layout.addWidget(path_label)
+
+        link_label = QLabel(
+            translation_manager.translate(
+                "RemoteShareDialog", "Sharing link:"
+            )
+        )
+        layout.addWidget(link_label)
+        link_row = QHBoxLayout()
+        self.link_edit = QLineEdit()
+        self.link_edit.setReadOnly(True)
+        self.link_edit.setPlaceholderText(
+            translation_manager.translate(
+                "RemoteShareDialog", "No link loaded yet"
+            )
+        )
+        link_row.addWidget(self.link_edit, 1)
+        self.copy_link_button = QPushButton(
+            translation_manager.translate(
+                "RemoteShareDialog", "Copy Link"
+            )
+        )
+        self.copy_link_button.clicked.connect(self.copy_share_link)
+        link_row.addWidget(self.copy_link_button)
+        layout.addLayout(link_row)
 
         form = QFormLayout()
         self.type_combo = QComboBox()
@@ -416,6 +442,39 @@ class RemoteShareDialog(QDialog):
             )
         self.permissions_table.clearSelection()
         self._update_action_buttons()
+        return True
+
+    def copy_share_link(self, checked=False):
+        """Fetches the provider sharing link and copies it to the clipboard."""
+        if self._filesystem is None:
+            return False
+        getter = getattr(self._filesystem, "get_share_link", None)
+        if not callable(getter):
+            self._show_error(
+                translation_manager.translate(
+                    "RemoteShareDialog",
+                    "This remote file system does not support sharing links.",
+                )
+            )
+            return False
+        try:
+            link = str(getter(self._path) or "").strip()
+        except Exception as error:  # noqa: BLE001 - shown to the user
+            self._show_error(str(error))
+            return False
+        if not link:
+            self._show_error(
+                translation_manager.translate(
+                    "RemoteShareDialog",
+                    "The provider did not return a sharing link.",
+                )
+            )
+            return False
+        self.last_link = link
+        self.link_edit.setText(link)
+        clipboard = QApplication.clipboard()
+        if clipboard is not None:
+            clipboard.setText(link)
         return True
 
     def add_permission(self, checked=False):
