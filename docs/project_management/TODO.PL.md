@@ -5,10 +5,14 @@ w [`TODO-archive.PL.md`](TODO-archive.PL.md).
 
 ## Otwarte
 
-- [ ] **Feature: Weryfikacja podpisywania i notaryzacji binariów** (zablokowane):
+_Brak otwartych zadań._
+
+## Zablokowane / odłożone
+
+- [ ] ⏸ **Feature: Weryfikacja podpisywania i notaryzacji binariów** — **ODŁOŻONE na czas nieokreślony**:
+    - Status (2026-12-31): zadanie świadomie odłożone poza najbliższy plan — brak certyfikatów i kluczy po stronie użytkownika. Nie należy go planować ani podejmować do czasu dostarczenia certyfikatów Windows/macOS i sekretów repozytorium.
     - Dodać certyfikaty Windows/macOS i sekrety repozytorium, a następnie sprawdzić pełną ścieżkę podpisywania w wydaniu.
     - Kod i workflow są gotowe: `scripts/package_builder/sign_binary.py`, `.github/workflows/plugin-release.yml`, opis i instrukcja generowania certyfikatów na Linuksie w `docs/architecture/code-signing.md`. Bez sekretów build pozostaje niepodpisany, a niekompletne sekrety kończą job błędem.
-    - Blokada: oczekiwanie na certyfikaty i sekrety dostarczone przez użytkownika.
     - Decyzja (2026-12-29): podpisywanie odłożone na później; wydania pozostają publikowane jako niepodpisane. Instrukcja generowania certyfikatów i konfiguracji sekretów znajduje się w `docs/architecture/code-signing.md`.
 
 ## Poza zakresem
