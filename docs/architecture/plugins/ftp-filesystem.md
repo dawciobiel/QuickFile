@@ -796,6 +796,19 @@ dotychczasowego kodu.
   `RemoteOperationManager` wykonuje akcję `set_ownership` z walidacją wartości
   i wywołuje `provider.set_ownership(path, owner, group)`. Adresy zdalne
   nigdy nie trafiają do lokalnych `pwd`/`grp` ani `os.chown`.
+* **Udostępnianie (Google Drive)** — akcja `operations.share` (`Share...`) w
+  menu `Operations` wywołuje `ApplicationLogicHandler.share_selected_item()`.
+  Dla ścieżki zdalnej `DialogHandler.set_remote_sharing()` sprawdza korzeń,
+  istnienie wpisu i otwartą sesję, a następnie otwiera
+  `RemoteShareDialog` (`ui/remote_share_dialog.py`) z providerem sesji.
+  Dialog wyświetla tabelę uprawnień i pozwala dodać użytkownika, grupę, domenę
+  lub udostępnienie linkiem, zmienić rolę (`reader`/`commenter`/`writer`/
+  `owner`) i usunąć uprawnienie po potwierdzeniu. Metody
+  `RemoteFileSystem.list_permissions()`/`create_permission()`/
+  `update_permission()`/`delete_permission()` domyślnie kończą się błędem
+  „This remote file system does not support sharing.”; implementuje je
+  provider Google Drive (Drive permissions API). Dla ścieżki lokalnej akcja
+  informuje, że udostępnianie jest obsługiwane tylko dla plików zdalnych.
 * **Właściwości** — `show_properties_dialog()` dla ścieżki zdalnej buduje
   dane z `RemoteEntry` (rozmiar, data modyfikacji, uprawnienia, właściciel,
   grupa i cel dowiązania), bez lokalnego `os.stat`, `pwd` ani `grp`. Dla

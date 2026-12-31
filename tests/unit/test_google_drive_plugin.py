@@ -22,6 +22,7 @@ import pytest
 from app.plugin_system.api import (
     RemoteAuthenticationError,
     RemoteFileSystemError,
+    RemotePermission,
     RemoteTransferCancelled,
 )
 from app.remote.oauth import OAuthEndpoints, OAuthError
@@ -2479,3 +2480,372 @@ def test_upload_rejects_overwriting_a_shortcut(provider_module):
     provider = _provider(provider_module, Transport(handler))
     with pytest.raises(RemoteFileSystemError, match="cannot overwrite the shortcut"):
         provider.upload_stream(io.BytesIO(b"data"), "/link")
+
+
+def _permission_file_handler(file_id="file-1", permissions_pages=None):
+    """Fake handler that resolves ``/file.txt`` and serves permissions."""
+
+    pages = list(permissions_pages or [])
+
+    def handler(request):
+        method = request.get_method()
+        path = _request_path(request)
+        query = _query(request)
+        if method == "GET" and path == "/drive/v3/files":
+            assert query["q"] == [
+                "'root' in parents and name = 'file.txt' and trashed = false"
+            ]
+            return _json_response(
+                {
+                    "files": [
+                        {
+                            "id": file_id,
+                            "name": "file.txt",
+                            "mimeType": "text/plain",
+                        }
+                    ]
+                }
+            )
+        assert method == "GET"
+        assert path == f"/drive/v3/files/{file_id}/permissions"
+        assert query["supportsAllDrives"] == ["true"]
+        assert query["pageSize"] == ["100"]
+        assert query["fields"] == [
+            "nextPageToken, permissions(id, type, role, emailAddress, "
+            "domain, displayName, deleted, pendingOwner, allowFileDiscovery)"
+        ]
+        return pages.pop(0)
+
+    return handler
+
+
+def test_list_permissions_paginates_and_maps_drive_fields(provider_module):
+    pages = [
+        _json_response(
+            {
+                "permissions": [
+                    {
+                        "id": "perm-user",
+                        "type": "user",
+                        "role": "owner",
+                        "emailAddress": "owner@example.com",
+                        "displayName": "Owner",
+                    },
+                    "not-a-dict",
+                    {"type": "user", "role": "reader"},
+                ],
+                "nextPageToken": "page-2",
+            }
+        ),
+        _json_response(
+            {
+                "permissions": [
+                    {
+                        "id": "perm-group",
+                        "type": "group",
+                        "role": "writer",
+                        "emailAddress": "team@example.com",
+                        "deleted": True,
+                    },
+                    {
+                        "id": "perm-domain",
+                        "type": "domain",
+                        "role": "commenter",
+                        "domain": "Example.COM",
+                        "pendingOwner": True,
+                        "allowFileDiscovery": True,
+                    },
+                    {
+                        "id": "perm-link",
+                        "type": "anyone",
+                        "role": "reader",
+                        "allowFileDiscovery": False,
+                    },
+                ]
+            }
+        ),
+    ]
+    transport = Transport(_permission_file_handler(permissions_pages=pages))
+    provider = _provider(provider_module, transport)
+
+    permissions = provider.list_permissions("/file.txt")
+
+    assert [permission.id for permission in permissions] == [
+        "perm-user",
+        "perm-group",
+        "perm-domain",
+        "perm-link",
+    ]
+    assert all(isinstance(item, RemotePermission) for item in permissions)
+    owner, group, domain, link = permissions
+    assert (owner.type, owner.role, owner.email_address) == (
+        "user",
+        "owner",
+        "owner@example.com",
+    )
+    assert owner.display_name == "Owner"
+    assert group.deleted is True
+    assert domain.domain == "example.com"
+    assert domain.pending_owner is True
+    assert domain.allow_file_discovery is True
+    assert link.type == "anyone"
+    assert link.allow_file_discovery is False
+    assert transport.requests[2].full_url.endswith("pageToken=page-2")
+
+
+def test_list_permissions_rejects_invalid_responses_and_page_tokens(
+    provider_module,
+):
+    def invalid_list(request):
+        return _permission_file_handler(
+            permissions_pages=[_json_response({"permissions": "nope"})]
+        )(request)
+
+    provider = _provider(provider_module, Transport(invalid_list))
+    with pytest.raises(
+        RemoteFileSystemError, match="invalid permission list"
+    ):
+        provider.list_permissions("/file.txt")
+
+    def repeated_token(request):
+        return _permission_file_handler(
+            permissions_pages=[
+                _json_response(
+                    {"permissions": [], "nextPageToken": "again"}
+                )
+            ]
+        )(request)
+
+    provider = _provider(provider_module, Transport(repeated_token))
+    with pytest.raises(
+        RemoteFileSystemError, match="repeated page token"
+    ):
+        provider.list_permissions("/file.txt")
+
+
+def test_create_permission_posts_users_groups_domains_and_links(
+    provider_module,
+):
+    requests = []
+
+    def handler(request):
+        method = request.get_method()
+        path = _request_path(request)
+        if method == "GET":
+            return _permission_file_handler()(request)
+        requests.append(request)
+        assert method == "POST"
+        assert path == "/drive/v3/files/file-1/permissions"
+        payload = _json_body(request)
+        return _json_response(
+            {
+                "id": f"perm-{payload['type']}",
+                "type": payload["type"],
+                "role": payload["role"],
+                "emailAddress": payload.get("emailAddress", ""),
+                "domain": payload.get("domain", ""),
+                "allowFileDiscovery": payload.get(
+                    "allowFileDiscovery", False
+                ),
+            }
+        )
+
+    provider = _provider(provider_module, Transport(handler))
+
+    user = provider.create_permission(
+        "/file.txt",
+        "user",
+        "writer",
+        email_address="alice@example.com",
+        send_notification_email=False,
+    )
+    group = provider.create_permission(
+        "/file.txt",
+        "group",
+        "commenter",
+        email_address="team@example.com",
+    )
+    domain = provider.create_permission(
+        "/file.txt",
+        "domain",
+        "reader",
+        domain="Example.COM",
+        allow_file_discovery=True,
+    )
+    link = provider.create_permission(
+        "/file.txt", "anyone", "reader", allow_file_discovery=True
+    )
+    owner = provider.create_permission(
+        "/file.txt", "user", "owner", email_address="new@example.com"
+    )
+
+    assert [item.id for item in (user, group, domain, link, owner)] == [
+        "perm-user",
+        "perm-group",
+        "perm-domain",
+        "perm-anyone",
+        "perm-user",
+    ]
+    assert domain.domain == "example.com"
+    assert _json_body(requests[0]) == {
+        "type": "user",
+        "role": "writer",
+        "emailAddress": "alice@example.com",
+    }
+    assert _query(requests[0])["sendNotificationEmail"] == ["false"]
+    assert "transferOwnership" not in _query(requests[0])
+    assert _query(requests[1]) == {
+        "supportsAllDrives": ["true"],
+        "fields": [
+            "id, type, role, emailAddress, domain, displayName, deleted, "
+            "pendingOwner, allowFileDiscovery"
+        ],
+        "sendNotificationEmail": ["true"],
+    }
+    assert _json_body(requests[2]) == {
+        "type": "domain",
+        "role": "reader",
+        "domain": "example.com",
+        "allowFileDiscovery": True,
+    }
+    assert "sendNotificationEmail" not in _query(requests[2])
+    assert _json_body(requests[3]) == {
+        "type": "anyone",
+        "role": "reader",
+        "allowFileDiscovery": True,
+    }
+    assert _query(requests[4])["transferOwnership"] == ["true"]
+
+
+def test_create_permission_is_not_retried(provider_module):
+    calls = []
+
+    def handler(request):
+        calls.append(request)
+        if request.get_method() == "GET":
+            return _permission_file_handler()(request)
+        return urllib.error.HTTPError(
+            request.full_url,
+            503,
+            "Service Unavailable",
+            {},
+            io.BytesIO(b"{}"),
+        )
+
+    provider = _provider(provider_module, Transport(handler))
+    with pytest.raises(RemoteFileSystemError, match="HTTP 503"):
+        provider.create_permission(
+            "/file.txt", "user", "reader", email_address="a@b.com"
+        )
+    assert len(calls) == 2
+
+
+def test_update_and_delete_permission_use_permission_endpoints(
+    provider_module,
+):
+    requests = []
+
+    def handler(request):
+        method = request.get_method()
+        path = _request_path(request)
+        if method == "GET" and path == "/drive/v3/files":
+            return _permission_file_handler()(request)
+        requests.append(request)
+        if method == "PATCH":
+            assert path == "/drive/v3/files/file-1/permissions/perm-1"
+            assert _json_body(request) == {"role": "owner"}
+            return _json_response(
+                {
+                    "id": "perm-1",
+                    "type": "user",
+                    "role": "owner",
+                    "emailAddress": "alice@example.com",
+                }
+            )
+        assert method == "DELETE"
+        assert path == "/drive/v3/files/file-1/permissions/perm-1"
+        return FakeResponse(b"", status=204)
+
+    provider = _provider(provider_module, Transport(handler))
+
+    updated = provider.update_permission("/file.txt", "perm-1", "owner")
+    assert updated.id == "perm-1"
+    assert updated.role == "owner"
+    assert _query(requests[0])["transferOwnership"] == ["true"]
+    assert _query(requests[0])["supportsAllDrives"] == ["true"]
+
+    provider.delete_permission("/file.txt", "perm-1")
+    assert requests[1].get_method() == "DELETE"
+    assert _query(requests[1])["supportsAllDrives"] == ["true"]
+
+
+def test_permission_operations_validate_input_before_network(provider_module):
+    def handler(request):
+        raise AssertionError("network must not be called")
+
+    provider = _provider(provider_module, Transport(handler))
+
+    with pytest.raises(RemoteFileSystemError, match="root folder"):
+        provider.list_permissions("/")
+    with pytest.raises(RemoteFileSystemError, match="permission type"):
+        provider.create_permission("/file.txt", "person", "reader")
+    with pytest.raises(RemoteFileSystemError, match="permission role"):
+        provider.create_permission("/file.txt", "anyone", "admin")
+    with pytest.raises(RemoteFileSystemError, match="email address"):
+        provider.create_permission("/file.txt", "user", "reader")
+    with pytest.raises(RemoteFileSystemError, match="requires a domain"):
+        provider.create_permission("/file.txt", "domain", "reader")
+    with pytest.raises(RemoteFileSystemError, match="permission ID"):
+        provider.update_permission("/file.txt", "", "reader")
+    with pytest.raises(RemoteFileSystemError, match="permission ID"):
+        provider.delete_permission("/file.txt", "")
+
+
+def test_permission_operations_follow_shortcut_targets(provider_module):
+    requests = []
+
+    def handler(request):
+        method = request.get_method()
+        path = _request_path(request)
+        query = _query(request)
+        requests.append(request)
+        if method == "GET" and path == "/drive/v3/files":
+            assert query["q"] == [
+                "'root' in parents and name = 'link' and trashed = false"
+            ]
+            return _json_response(
+                {
+                    "files": [
+                        {
+                            "id": "shortcut-1",
+                            "name": "link",
+                            "mimeType": provider_module.SHORTCUT_MIME,
+                            "shortcutDetails": {
+                                "targetId": "target-1",
+                                "targetMimeType": "text/plain",
+                            },
+                        }
+                    ]
+                }
+            )
+        if method == "GET" and path == "/drive/v3/files/target-1":
+            return _json_response(
+                {
+                    "id": "target-1",
+                    "name": "file.txt",
+                    "mimeType": "text/plain",
+                    "trashed": False,
+                }
+            )
+        assert method == "GET"
+        assert path == "/drive/v3/files/target-1/permissions"
+        return _json_response({"permissions": []})
+
+    provider = _provider(provider_module, Transport(handler))
+
+    assert provider.list_permissions("/link") == []
+    assert [ _request_path(request) for request in requests ] == [
+        "/drive/v3/files",
+        "/drive/v3/files/target-1",
+        "/drive/v3/files/target-1/permissions",
+    ]

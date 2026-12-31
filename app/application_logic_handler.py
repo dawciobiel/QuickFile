@@ -673,6 +673,27 @@ class ApplicationLogicHandler(QObject):
         self.change_permissions(checked)
 
     @handle_error
+    def share_selected_item(self, checked=False):
+        selected_path = self.ui_state_provider.get_current_selected_path()
+        if not selected_path:
+            raise ValueError(
+                translation_manager.translate(
+                    "MenuPanel", "No file or folder selected."
+                )
+            )
+        if is_remote_path(selected_path):
+            self.dialog_handler.set_remote_sharing(selected_path)
+            return
+        show_info_message(
+            self.main_window,
+            translation_manager.translate("ApplicationLogicHandler", "Share"),
+            translation_manager.translate(
+                "ApplicationLogicHandler",
+                "Sharing is only supported for remote files.",
+            ),
+        )
+
+    @handle_error
     def update_status_bar_path(self, path):
         self.main_window.statusBar().showMessage(path)
 

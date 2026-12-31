@@ -47,6 +47,7 @@ from utils.create_archive_dialog import CreateArchiveDialog
 from utils.delete_dialog import DeleteDialog
 from utils.favorites_dialog import FavoritesDialog
 from utils.move_dialog import MoveDialog
+from ui.remote_share_dialog import RemoteShareDialog
 from utils.remote_ownership_dialog import RemoteOwnershipDialog
 from utils.remote_permissions_dialog import RemotePermissionsDialog
 from utils.remote_transfer_dialog import RemoteTransferDialog
@@ -452,6 +453,32 @@ class DialogHandler:
 
     def change_remote_ownership(self, remote_url):
         return self.set_remote_ownership(remote_url)
+
+    def set_remote_sharing(self, remote_url):
+        """Opens the sharing dialog for one remote entry."""
+        resolved = self._resolve_remote_entry_for_dialog(remote_url)
+        if resolved is None:
+            return False
+        parsed, browser, _entry = resolved
+        filesystem = browser.remote_sessions.get(
+            parsed.scheme, parsed.profile
+        )
+        if filesystem is None:
+            self._show_remote_warning(
+                translation_manager.translate(
+                    "DialogHandler",
+                    "Connection '{profile}' is not open.",
+                ).format(profile=parsed.profile)
+            )
+            return False
+        action_logger.log_action("share", path=remote_url)
+        dialog = RemoteShareDialog(
+            self.main_window,
+            path=remote_url,
+            filesystem=filesystem,
+        )
+        dialog.exec()
+        return True
 
     def open_remote_connection_dialog(self, checked=False):
         """Creates a remote profile and opens it in the active panel."""
