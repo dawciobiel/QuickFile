@@ -73,6 +73,8 @@ class RemoteOperationManager(
                 result = self._search(task, progress_callback, task_context)
             elif action == "compare":
                 result = self._compare(task, progress_callback, task_context)
+            elif action == "trash":
+                result = self._trash(task, progress_callback, task_context)
             elif action == "delete":
                 result = self._delete(task, progress_callback, task_context)
             else:
@@ -335,6 +337,41 @@ class RemoteOperationManager(
             "path": str(parsed),
             "size": total_size,
         }
+
+    def _trash(self, task, progress_callback, task_context):
+        plan = []
+        seen = set()
+        for remote_url in task.source_paths:
+            parsed = self._parsed(remote_url)
+            if parsed.path == "/":
+                raise self._root_error()
+            provider = self._provider_for(parsed)
+            supports_trash = getattr(provider, "supports_trash", None)
+            if not callable(supports_trash) or supports_trash() is not True:
+                raise RemoteOperationError(
+                    translation_manager.translate(
+                        "RemoteOperation",
+                        "This remote file system does not support a trash.",
+                    )
+                )
+            parent, name = posixpath.split(parsed.path)
+            entry = self._entry(provider, parent, name)
+            if entry is None:
+                raise self._missing_error(str(parsed))
+            key = (parsed.scheme, parsed.profile.casefold(), parsed.path)
+            if key in seen:
+                continue
+            seen.add(key)
+            plan.append((provider, parsed.path, entry.is_dir))
+
+        total = len(plan)
+        for index, (provider, path, is_dir) in enumerate(plan, start=1):
+            self._checkpoint(task_context)
+            task.set_details(f"{index}/{total} {posixpath.basename(path)}")
+            provider.trash(path, is_dir=is_dir)
+            if progress_callback is not None:
+                progress_callback(int(index * 100 / total))
+        return {"action": "trash", "entries": total}
 
     def _delete(self, task, progress_callback, task_context):
         plan = []

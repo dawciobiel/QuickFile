@@ -326,6 +326,60 @@ class RemotePermission:
         )
 
 
+class RemoteTrashEntry:
+    """One entry returned by a remote file system trash listing.
+
+    The fields mirror :class:`RemoteEntry` where it makes sense so the host
+    can display a provider-neutral trash table. ``id`` is the provider-native
+    identifier accepted by ``restore_from_trash()`` and
+    ``delete_from_trash()``; ``name`` is already formatted for display.
+    """
+
+    __slots__ = (
+        "id",
+        "name",
+        "is_dir",
+        "size",
+        "modified",
+        "modified_epoch",
+    )
+
+    def __init__(
+        self,
+        id: str = "",
+        name: str = "",
+        is_dir: bool = False,
+        size: int = 0,
+        modified: str = "",
+        modified_epoch: float = 0.0,
+    ):
+        self.id = str(id or "")
+        self.name = str(name or "")
+        self.is_dir = bool(is_dir)
+        self.size = int(size or 0)
+        self.modified = modified or ""
+        try:
+            self.modified_epoch = max(0.0, float(modified_epoch or 0.0))
+        except (TypeError, ValueError):
+            self.modified_epoch = 0.0
+
+    def to_dict(self) -> Dict[str, Any]:
+        return {
+            "id": self.id,
+            "name": self.name,
+            "is_dir": self.is_dir,
+            "size": self.size,
+            "modified": self.modified,
+            "modified_epoch": self.modified_epoch,
+        }
+
+    def __repr__(self) -> str:
+        return (
+            f"RemoteTrashEntry(id={self.id!r}, name={self.name!r}, "
+            f"is_dir={self.is_dir!r}, size={self.size!r})"
+        )
+
+
 class RemoteFileSystem(ABC):
     """A connection to one remote server.
 
@@ -501,6 +555,40 @@ class RemoteFileSystem(ABC):
         """Removes one remote file or empty directory."""
         raise RemoteFileSystemError(
             "This remote file system does not support deletion."
+        )
+
+    def supports_trash(self) -> bool:
+        """Returns whether the provider exposes a recoverable trash.
+
+        Providers with a trash override this to return ``True`` and implement
+        :meth:`trash`, :meth:`list_trash`, :meth:`restore_from_trash` and
+        :meth:`delete_from_trash`. Older providers keep the default ``False``
+        and continue to use permanent :meth:`remove`.
+        """
+        return False
+
+    def trash(self, path: str, is_dir: bool = False) -> None:
+        """Moves one remote file or folder into the provider trash."""
+        raise RemoteFileSystemError(
+            "This remote file system does not support a trash."
+        )
+
+    def list_trash(self) -> list[RemoteTrashEntry]:
+        """Lists entries currently held in the provider trash."""
+        raise RemoteFileSystemError(
+            "This remote file system does not support a trash."
+        )
+
+    def restore_from_trash(self, entry_id: str) -> None:
+        """Restores one trash entry selected by its provider identifier."""
+        raise RemoteFileSystemError(
+            "This remote file system does not support a trash."
+        )
+
+    def delete_from_trash(self, entry_id: str) -> None:
+        """Permanently deletes one trash entry selected by its identifier."""
+        raise RemoteFileSystemError(
+            "This remote file system does not support a trash."
         )
 
     def rename(self, old_path: str, new_path: str) -> None:

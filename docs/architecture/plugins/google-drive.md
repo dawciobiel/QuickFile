@@ -2,7 +2,7 @@
 
 ## Cel
 
-Wbudowana wtyczka `org.quickfile.google_drive` 1.9.0 integruje QuickFile z
+Wbudowana wtyczka `org.quickfile.google_drive` 1.10.0 integruje QuickFile z
 Google Drive jako **zdalny system plików** widoczny w istniejących panelach.
 Etap 1 (0.21.140) obejmował autoryzację OAuth 2.0, listowanie katalogów i
 pobieranie plików. Etap 2 (0.21.141) dodał wysyłanie plików (również wznawianie
@@ -40,7 +40,9 @@ zwraca link `webViewLink` z Drive, a okno `Share...` pokazuje go w polu
 `presentation_export_format`, `drawing_export_format`): wybrany format określa
 wirtualne rozszerzenie w panelach, typ MIME żądania `files.export`, wymagane
 rozszerzenie przy zmianie nazwy i walidację nadpisywania przez upload, a
-domyślnie pozostają `.docx`, `.xlsx`, `.pptx` i `.png`.
+domyślnie pozostają `.docx`, `.xlsx`, `.pptx` i `.png`. Etap 11 (0.21.150)
+dodaje kosz Google Drive: miękkie przenoszenie wpisów przez `trashed=true`,
+przeglądanie zawartości kosza, przywracanie oraz trwałe usuwanie z kosza.
 
 Wtyczka używa zakresu `https://www.googleapis.com/auth/drive` i Google Drive
 REST API v3. Profil uwierzytelniony jeszcze w wersji 1.0.0 ma zapisany token
@@ -151,7 +153,7 @@ odczytywać zapis z magazynu.
 
 ## Provider
 
-`plugins/org.quickfile.google_drive/1.9.0/gdrive_provider.py`:
+`plugins/org.quickfile.google_drive/1.10.0/gdrive_provider.py`:
 
 * `listdir()` — `files.list` z `q='<folder id>' in parents and trashed = false`,
   `pageSize=1000`, obsługa `nextPageToken` z ochroną przed powtórzonym
@@ -257,6 +259,25 @@ odczytywać zapis z magazynu.
   `RemoteFileSystemError`; `POST` tworzący skrót nie jest ponawiany.
 * `set_modified_time()` — best-effort `PATCH` pola `modifiedTime` w formacie
   RFC 3339 (UTC); nieprawidłowe lub niedodatnie wartości są ignorowane.
+* Kosz — `supports_trash()` zwraca `True`, a kontrakt `RemoteFileSystem`
+  udostępnia `trash(path, is_dir=False)`, `list_trash()`,
+  `restore_from_trash(id)` i `delete_from_trash(id)` oraz typ
+  `RemoteTrashEntry` (`id`, `name`, `is_dir`, `size`, `modified`,
+  `modified_epoch`). `trash()` odrzuca korzeń i wykonuje `PATCH
+  /drive/v3/files/{id}?supportsAllDrives=true` z `{"trashed": true}` bez
+  rekurencji (Drive przenosi całe drzewo katalogu), a po sukcesie czyści cache
+  plików i katalogów. `list_trash()` pobiera wszystkie strony `files.list` z
+  `q=trashed = true`, polami `id, name, mimeType, size, modifiedTime, parents,
+  shortcutDetails(targetMimeType)` i wymusza `supportsAllDrives=true`/
+  `includeItemsFromAllDrives=true` (dla Shared Drive również
+  `corpora=drive`/`driveId`). Ukrywa wpisy niejawnie usunięte wraz z
+  usuniętym rodzicem (rodzic obecny na liście kosza), pomija niebezpieczne
+  nazwy, oznacza katalogi i skróty katalogowe, nadaje natywnym dokumentom
+  rozszerzenie eksportu i sortuje katalogi przed plikami, a następnie
+  alfabetycznie z remisem po identyfikatorze. `restore_from_trash()` wykonuje
+  `PATCH` z `{"trashed": false}`, a `delete_from_trash()` `DELETE
+  /drive/v3/files/{id}` (oba z `supportsAllDrives=true`), odrzucają puste
+  identyfikatory i czyszczą cache.
 * Import i nadpisywanie natywnych dokumentów — gdy włączono
   `convert_uploads`, nowy upload pliku `.docx`/`.xlsx`/`.pptx`/`.png` tworzy
   sesję resumable `POST /upload/drive/v3/files` z metadanymi docelowego typu
@@ -296,6 +317,21 @@ odczytywać zapis z magazynu.
   `get_share_link()`, wyświetlają go i kopiują do schowka systemowego; błąd
   providera lub brak wsparcia kończy się komunikatem w oknie błędu. Wszystkie
   teksty przechodzą przez `translation_manager.translate`.
+* Okno `Trash...` (`ui/remote_trash_dialog.py`) jest otwierane z
+  `Operations → Trash...` przez `DialogHandler.set_remote_trash()` i
+  `ApplicationLogicHandler.open_remote_trash()`. Działa dla aktywnego lub
+  zaznaczonego adresu zdalnego, wymaga otwartej sesji i jawnego
+  `supports_trash() is True`; pokazuje tabelę wpisów kosza (`Name`, `Type`,
+  `Size`, `Modified`), przyciski `Restore`, `Delete Permanently` (z
+  potwierdzeniem), `Refresh` i `Close`, a po zmianie odświeża listę oraz panele
+  po zamknięciu okna. Błędy providera są wyświetlane w oknie ostrzeżenia.
+  Usuwanie zaznaczonych elementów zdalnych w panelu (`Delete`) pyta o
+  potwierdzenie przeniesienia do kosza i kolejkuje akcję `trash` tylko wtedy,
+  gdy wszystkie zaznaczone ścieżki należą do tej samej sesji z koszem; w
+  przeciwnym razie (np. FTP/SFTP) pozostaje dotychczasowe trwałe `delete`.
+  Akcja `trash` w `RemoteOperationManager` waliduje istnienie każdego wpisu
+  przed pierwszą mutacją, nie przechodzi drzew katalogów, raportuje postęp i
+  obsługuje anulowanie/pauzę.
 * Tokeny — przed żądaniem odświeża token, gdy brakuje go lub wygasł (z
   marginesem 60 s), a po odpowiedzi HTTP 401 wymusza odświeżenie i ponawia
   żądanie raz. Brak tokenu odświeżania lub błąd odświeżenia kończy się
@@ -400,7 +436,16 @@ rozdziela opcje przez `split_secret_options()` i nie zapisuje sekretów do
   `listdir()`, eksport przez `files.export`, rozwiązywanie wspólnego
   rozszerzenia kilku typów natywnych po kanonicznym wpisie, zmiana nazwy,
   odrzucenie nadpisywania formatem tylko do odczytu i powrót do domyślnych
-  wartości przy nieprawidłowej opcji).
+  wartości przy nieprawidłowej opcji), a także kosz: paginowane listowanie
+  `trashed = true` z ukrywaniem wpisów niejawnie usuniętych, sortowaniem i
+  polami skrótów/natywnych dokumentów, `trash()`/`restore_from_trash()`/
+  `delete_from_trash()` z czyszczeniem cache i walidacją identyfikatorów.
+* `tests/unit/test_remote_trash_dialog.py` — tabela wpisów kosza, przyciski
+  akcji, przywracanie, trwałe usuwanie z potwierdzeniem, odświeżanie i
+  raportowanie błędów providera.
+* `tests/unit/test_remote_operations.py` — akcja `trash` (walidacja wsparcia,
+  korzenia i istnienia wpisów przed mutacją, brak rekurencji, postęp i
+  anulowanie).
 * `tests/unit/test_remote_share_dialog.py` — walidacja odbiorcy i typu,
   normalizacja żądania, etykiety, tabela uprawnień, dodawanie/zmiana
   roli/usuwanie/odświeżanie, kopiowanie linku do schowka i raportowanie
@@ -416,8 +461,9 @@ rozdziela opcje przez `split_secret_options()` i nie zapisuje sekretów do
   zgodność starych sejfów.
 * `tests/unit/test_dialog_handler.py`, `tests/unit/test_remote_view.py` —
   użycie zapisanego credentialu, credentialu zwróconego z dialogu,
-  autoryzacja w przeglądarce, anulowanie oraz otwieranie okna udostępniania
-  `Share...` (`set_remote_sharing()`).
+  autoryzacja w przeglądarce, anulowanie, otwieranie okna udostępniania
+  `Share...` (`set_remote_sharing()`) oraz kosza (`set_remote_trash()`) i
+  routing usuwania do akcji `trash`/`delete`.
 * `tests/unit/test_plugin_settings.py`,
   `tests/unit/test_plugin_settings_dialog.py`,
   `tests/unit/test_create_archive_dialog_settings.py` — walidacja

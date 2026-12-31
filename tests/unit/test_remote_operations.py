@@ -2063,3 +2063,116 @@ def test_compare_streams_from_the_real_ftp_provider(provider_module, ftp_server)
     assert report["same_files"] == ["nested.txt"]
     assert report["common_dirs"] == ["deep"]
     assert report["subdirs"]["deep"]["same_files"] == ["inner.txt"]
+
+
+class _TrashProvider:
+    def __init__(self, supports=True):
+        self.supports = supports
+        self.listings = []
+        self.trashed = []
+        self.entries = {
+            "/": [
+                RemoteEntry("file.txt", "/file.txt", False, 5),
+                RemoteEntry("folder", "/folder", True),
+            ],
+            "/folder": [
+                RemoteEntry("nested.txt", "/folder/nested.txt", False, 5)
+            ],
+        }
+
+    def supports_trash(self):
+        return self.supports
+
+    def listdir(self, path):
+        self.listings.append(path)
+        return list(self.entries.get(path, []))
+
+    def trash(self, path, is_dir=False):
+        self.trashed.append((path, is_dir))
+
+    def close(self):
+        pass
+
+
+def test_trash_moves_entries_without_walking_folders():
+    provider = _TrashProvider()
+    manager = RemoteOperationManager(_SessionManager(provider))
+    task = _Task(
+        [
+            "ftp://Test/file.txt",
+            "ftp://Test/folder",
+            "ftp://Test/file.txt",
+        ],
+        None,
+        {"action": "trash"},
+    )
+    progress = []
+
+    result = manager.execute(task, progress_callback=progress.append)
+
+    assert result == {"action": "trash", "entries": 2}
+    assert provider.trashed == [
+        ("/file.txt", False),
+        ("/folder", True),
+    ]
+    assert "/folder" not in provider.listings
+    assert "/folder/nested.txt" not in provider.listings
+    assert provider.listings == ["/", "/", "/"]
+    assert progress == [50, 100]
+    assert task.details == ["1/2 file.txt", "2/2 folder"]
+
+
+def test_trash_rejects_unsupported_providers_and_roots_without_mutation():
+    provider = _TrashProvider(supports=False)
+    manager = RemoteOperationManager(_SessionManager(provider))
+
+    with pytest.raises(RemoteOperationError, match="does not support a trash"):
+        manager.execute(
+            _Task(
+                ["ftp://Test/file.txt"],
+                None,
+                {"action": "trash"},
+            )
+        )
+    assert provider.trashed == []
+
+    provider = _TrashProvider()
+    manager = RemoteOperationManager(_SessionManager(provider))
+    with pytest.raises(RemoteOperationError, match="root"):
+        manager.execute(
+            _Task(["ftp://Test/"], None, {"action": "trash"})
+        )
+    assert provider.trashed == []
+
+
+def test_trash_validates_every_path_before_mutating():
+    provider = _TrashProvider()
+    manager = RemoteOperationManager(_SessionManager(provider))
+
+    with pytest.raises(RemoteOperationError, match="not found"):
+        manager.execute(
+            _Task(
+                ["ftp://Test/file.txt", "ftp://Test/missing.txt"],
+                None,
+                {"action": "trash"},
+            )
+        )
+
+    assert provider.trashed == []
+
+
+def test_trash_can_be_cancelled_before_the_first_entry():
+    provider = _TrashProvider()
+    manager = RemoteOperationManager(_SessionManager(provider))
+
+    with pytest.raises(RemoteOperationCancelled):
+        manager.execute(
+            _Task(
+                ["ftp://Test/file.txt"],
+                None,
+                {"action": "trash"},
+            ),
+            task_context=_CancelledContext(),
+        )
+
+    assert provider.trashed == []

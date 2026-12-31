@@ -19,6 +19,7 @@
   "operations.change_owner": "",
   "operations.change_permissions": "",
   "operations.share": "",
+  "operations.trash": "",
   "operations.paste": "",
   "view.refresh": "F5",
   "view.search": "Ctrl+F",

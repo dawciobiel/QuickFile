@@ -1082,3 +1082,57 @@ def test_share_selected_item_without_a_selection_is_reported(
     mock_show_info.assert_not_called()
     error.assert_called_once()
     assert "No file or folder selected" in error.call_args.args[2]
+
+
+@patch("app.application_logic_handler.show_info_message")
+def test_open_remote_trash_uses_selected_remote_path(
+    mock_show_info, app_logic_handler
+):
+    app_logic_handler.ui_state_provider.get_current_selected_path.return_value = (
+        "gdrive://Work/docs/report.txt"
+    )
+
+    app_logic_handler.open_remote_trash()
+
+    app_logic_handler.dialog_handler.set_remote_trash.assert_called_once_with(
+        "gdrive://Work/docs/report.txt"
+    )
+    mock_show_info.assert_not_called()
+
+
+@patch("app.application_logic_handler.show_info_message")
+def test_open_remote_trash_falls_back_to_the_active_remote_path(
+    mock_show_info, app_logic_handler
+):
+    app_logic_handler.ui_state_provider.get_current_selected_path.return_value = (
+        None
+    )
+    app_logic_handler.ui_state_provider.get_active_panel_path.return_value = (
+        "gdrive://Work/"
+    )
+
+    app_logic_handler.open_remote_trash()
+
+    app_logic_handler.dialog_handler.set_remote_trash.assert_called_once_with(
+        "gdrive://Work/"
+    )
+    mock_show_info.assert_not_called()
+
+
+@patch("app.application_logic_handler.show_info_message")
+def test_open_remote_trash_rejects_local_paths(
+    mock_show_info, app_logic_handler
+):
+    app_logic_handler.ui_state_provider.get_current_selected_path.return_value = (
+        "/tmp/report.txt"
+    )
+    app_logic_handler.ui_state_provider.get_active_panel_path.return_value = (
+        "/tmp"
+    )
+
+    app_logic_handler.open_remote_trash()
+
+    app_logic_handler.dialog_handler.set_remote_trash.assert_not_called()
+    mock_show_info.assert_called_once()
+    assert "Trash" == mock_show_info.call_args.args[1]
+    assert "remote" in mock_show_info.call_args.args[2].casefold()
