@@ -2,7 +2,7 @@
 
 ## Cel
 
-Wbudowana wtyczka `org.quickfile.google_drive` 1.5.0 integruje QuickFile z
+Wbudowana wtyczka `org.quickfile.google_drive` 1.6.0 integruje QuickFile z
 Google Drive jako **zdalny system plików** widoczny w istniejących panelach.
 Etap 1 (0.21.140) obejmował autoryzację OAuth 2.0, listowanie katalogów i
 pobieranie plików. Etap 2 (0.21.141) dodał wysyłanie plików (również wznawianie
@@ -23,7 +23,10 @@ oraz metody `list_permissions()`/`create_permission()`/`update_permission()`/
 `delete_permission()` na `RemoteFileSystem` i w providerze Google Drive
 (Drive permissions API: użytkownicy, grupy, domena i link, role
 `reader`/`commenter`/`writer`/`owner`, powiadomienia e-mail i
-`allowFileDiscovery`).
+`allowFileDiscovery`). Etap 7 (0.21.146) dodaje import wysyłanych plików do
+natywnych Dokumentów, Arkuszy, Prezentacji i Rysunków Google (opcja
+`convert_uploads` w ustawieniach wtyczki) oraz nadpisywanie istniejących
+natywnych dokumentów Google przez import tego samego formatu eksportu.
 
 Wtyczka używa zakresu `https://www.googleapis.com/auth/drive` i Google Drive
 REST API v3. Profil uwierzytelniony jeszcze w wersji 1.0.0 ma zapisany token
@@ -58,7 +61,11 @@ zapisuje wyłącznie w `RemotePasswordVault` (przestrzeń `plugin_secrets`, kluc
 `org.quickfile.google_drive/client_secret`). **Sekret nigdy nie trafia do
 `settings.json`** — nawet jeśli starsza wersja lub ręczna edycja zostawi tam
 wartość, `RemoteSessionManager._configure_plugin()` ją odrzuci i użyje tylko
-wartości z odblokowanego magazynu.
+wartości z odblokowanego magazynu. Opcjonalne ustawienie `convert_uploads`
+(boolean, domyślnie wyłączone) włącza import nowych wysyłanych plików
+`.docx`/`.xlsx`/`.pptx`/`.png` do odpowiednio Dokumentów, Arkuszy, Prezentacji i
+Rysunków Google; jest to zwykłe ustawienie publiczne zapisywane w
+`settings.json`.
 
 ## Adres i profile
 
@@ -117,7 +124,7 @@ odczytywać zapis z magazynu.
 
 ## Provider
 
-`plugins/org.quickfile.google_drive/1.5.0/gdrive_provider.py`:
+`plugins/org.quickfile.google_drive/1.6.0/gdrive_provider.py`:
 
 * `listdir()` — `files.list` z `q='<folder id>' in parents and trashed = false`,
   `pageSize=1000`, obsługa `nextPageToken` z ochroną przed powtórzonym
@@ -209,6 +216,18 @@ odczytywać zapis z magazynu.
   `RemoteFileSystemError`; `POST` tworzący skrót nie jest ponawiany.
 * `set_modified_time()` — best-effort `PATCH` pola `modifiedTime` w formacie
   RFC 3339 (UTC); nieprawidłowe lub niedodatnie wartości są ignorowane.
+* Import i nadpisywanie natywnych dokumentów — gdy włączono
+  `convert_uploads`, nowy upload pliku `.docx`/`.xlsx`/`.pptx`/`.png` tworzy
+  sesję resumable `POST /upload/drive/v3/files` z metadanymi docelowego typu
+  MIME Google (`document`/`spreadsheet`/`presentation`/`drawing`), nazwą bez
+  rozszerzenia i `X-Upload-Content-Type` źródłowego formatu. Wysyłanie na
+  ścieżkę istniejącego natywnego dokumentu (np. `/Report.docx` dla Dokumentu
+  `Report`) jest zawsze dozwolone i aktualizuje ten dokument przez `PATCH
+  /upload/drive/v3/files/{id}` z `mimeType` natywnego dokumentu, o ile
+  rozszerzenie ścieżki odpowiada jego formatowi eksportu. Wznowienie
+  `offset > 0` do natywnego dokumentu jest odrzucane; natywne typy bez eksportu
+  (np. formularze) nadal nie mogą być nadpisywane. Gdy opcja jest wyłączona,
+  upload `.docx`/`.xlsx`/`.pptx`/`.png` pozostaje zwykłym plikiem binarnym.
 * Udostępnianie — `list_permissions()` (paginacja `GET
   /drive/v3/files/{id}/permissions`, `supportsAllDrives=true`, `fields` z
   `id, type, role, emailAddress, domain, displayName, deleted, pendingOwner,
@@ -267,11 +286,13 @@ rozdziela opcje przez `split_secret_options()` i nie zapisuje sekretów do
   `create_symlink()` tworzy skrót Drive, a nie zwykły link POSIX; jego cel musi
   istnieć w aktywnym providerze (korzeń profilu lub Shared Drive), a skróty
   wskazujące poza ten korzeń są oznaczone jako uszkodzone.
-* Natywne dokumenty Google są tylko do odczytu w panelach: pobieranie i
-  kopiowanie eksportuje je odpowiednio do `.docx`/`.xlsx`/`.pptx`/`.png`, ale
-  nadpisanie takiego dokumentu uploadem jest odrzucane (podobnie jak
-  nadpisanie skrótu Drive). Formularze, skrypty i inne nieobsługiwane typy
-  natywne nie mają eksportu i kończą pobieranie czytelnym błędem.
+* Natywne dokumenty Google są pobierane i kopiowane przez eksport do
+  `.docx`/`.xlsx`/`.pptx`/`.png`; upload może nadpisać istniejący natywny
+  dokument tylko tym samym formatem eksportu (import z `convert_uploads`
+  tworzy nowe natywne dokumenty). Wznowienie uploadu od `offset > 0` do
+  natywnego dokumentu nie jest obsługiwane, a formularze, skrypty i inne
+  nieobsługiwane typy natywne nadal nie mają eksportu ani importu i kończą
+  operację czytelnym błędem.
 * Wybór dysku współdzielonego z listy pokazuje tylko dyski zwrócone przez
   `drives.list` dla uwierzytelnionego konta; nadal można ręcznie wpisać
   identyfikator `shared_drive_id` w profilu, a przy braku dostępu do listy
@@ -307,9 +328,12 @@ rozdziela opcje przez `split_secret_options()` i nie zapisuje sekretów do
   tworzenie skrótu przez `create_symlink()` z walidacją celu, zamykanie
   tymczasowego providera przez wtyczkę, ponawianie 429/5xx z
   `Retry-After`, backoffem, limitem prób i wyłączeniem ponowień dla `POST`
-  tworzących oraz Drive permissions API (`list`/`create`/`update`/`delete`,
+  tworzących, Drive permissions API (`list`/`create`/`update`/`delete`,
   paginacja, mapowanie pól, walidacja wejścia, skróty, błąd 503 bez ponowień
-  dla `POST`).
+  dla `POST`) oraz import wysyłanych plików `.docx`/`.xlsx`/`.pptx`/`.png` do
+  natywnych dokumentów Google (opcja `convert_uploads`), nadpisywanie
+  istniejącego natywnego dokumentu przez import i odrzucanie wznowienia
+  `offset > 0` do natywnego dokumentu.
 * `tests/unit/test_remote_share_dialog.py` — walidacja odbiorcy i typu,
   normalizacja żądania, etykiety, tabela uprawnień, dodawanie/zmiana
   roli/usuwanie/odświeżanie i raportowanie błędów.
