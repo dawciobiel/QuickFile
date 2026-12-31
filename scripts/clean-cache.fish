@@ -10,13 +10,13 @@
 #   ./scripts/clean-cache.fish
 #
 # Project: QuickFile
-# Author:  Dawid 'Dawciobiel' Biel
+# Author:  Dawid Bielecki "dawciobiel"
 # Date:    2026-12-31
 # Version: 1.0.0
 # License: GNU General Public License v3.0
 # CLA:     Contributers License Agreement (CLA.md)
 #
-# Copyright (c) 2026 Dawid Biel. All rights reserved.
+# Copyright (c) 2026 Dawid Bielecki. All rights reserved.
 # ==============================================================================
 
 # Go to the main project directory
