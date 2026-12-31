@@ -3418,3 +3418,103 @@ def test_remove_processes_duplicate_names_one_canonical_entry_at_a_time(
 
     assert deleted == ["new-copy", "old-copy"]
     assert files == []
+
+
+def test_get_share_link_follows_shortcuts_and_returns_web_view_link(
+    provider_module,
+):
+    link = "https://drive.google.com/file/d/target-id/view"
+    requests = []
+
+    def handler(request):
+        requests.append(request)
+        path = _request_path(request)
+        query = _query(request)
+        if path == "/drive/v3/files":
+            assert query["q"] == [
+                "'root' in parents and name = 'link.txt' and trashed = false"
+            ]
+            return _json_response(
+                {
+                    "files": [
+                        {
+                            "id": "shortcut-id",
+                            "name": "link.txt",
+                            "mimeType": provider_module.SHORTCUT_MIME,
+                            "shortcutDetails": {
+                                "targetId": "target-id",
+                                "targetMimeType": "text/plain",
+                            },
+                        }
+                    ]
+                }
+            )
+        assert path == "/drive/v3/files/target-id"
+        if query.get("fields") == [provider_module.SHORTCUT_FIELDS]:
+            return _json_response(
+                {
+                    "id": "target-id",
+                    "name": "file.txt",
+                    "mimeType": "text/plain",
+                    "trashed": False,
+                }
+            )
+        assert query["fields"] == ["id, webViewLink"]
+        assert query["supportsAllDrives"] == ["true"]
+        return _json_response({"id": "target-id", "webViewLink": link})
+
+    provider = _provider(provider_module, Transport(handler))
+
+    assert provider.get_share_link("/link.txt") == link
+    assert len(requests) == 3
+
+
+@pytest.mark.parametrize(
+    "payload",
+    [
+        {},
+        {"webViewLink": ""},
+        {"webViewLink": "   "},
+        {"webViewLink": "javascript:alert(1)"},
+        {"webViewLink": "relative/path"},
+        {"webViewLink": 42},
+    ],
+)
+def test_get_share_link_rejects_invalid_provider_responses(
+    provider_module, payload
+):
+    def handler(request):
+        path = _request_path(request)
+        query = _query(request)
+        if path == "/drive/v3/files":
+            return _json_response(
+                {
+                    "files": [
+                        {
+                            "id": "file-id",
+                            "name": "file.txt",
+                            "mimeType": "text/plain",
+                        }
+                    ]
+                }
+            )
+        assert path == "/drive/v3/files/file-id"
+        assert query["fields"] == ["id, webViewLink"]
+        return _json_response(payload)
+
+    provider = _provider(provider_module, Transport(handler))
+
+    with pytest.raises(RemoteFileSystemError, match="sharing link"):
+        provider.get_share_link("/file.txt")
+
+
+def test_get_share_link_rejects_the_profile_root_without_network(
+    provider_module,
+):
+    def handler(request):
+        raise AssertionError("network must not be called")
+
+    provider = _provider(provider_module, Transport(handler))
+
+    with pytest.raises(RemoteFileSystemError, match="share the root folder"):
+        provider.get_share_link("/")

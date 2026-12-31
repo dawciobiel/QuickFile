@@ -1471,5 +1471,10 @@
     "RemoteShareDialog.Remove Permission": "Usuń uprawnienie",
     "RemoteShareDialog.Remove access for '{recipient}'?": "Usunąć dostęp dla '{recipient}'?",
     "PluginSettings.Convert uploads to Google Docs": "Konwertuj wysyłane pliki do Dokumentów Google",
-    "PluginSettings.Convert uploaded .docx, .xlsx, .pptx and .png files into native Google Docs, Sheets, Slides and Drawings.": "Konwertuj wysyłane pliki .docx, .xlsx, .pptx i .png do natywnych Dokumentów, Arkuszy, Prezentacji i Rysunków Google."
+    "PluginSettings.Convert uploaded .docx, .xlsx, .pptx and .png files into native Google Docs, Sheets, Slides and Drawings.": "Konwertuj wysyłane pliki .docx, .xlsx, .pptx i .png do natywnych Dokumentów, Arkuszy, Prezentacji i Rysunków Google.",
+    "RemoteShareDialog.Sharing link:": "Link udostępniania:",
+    "RemoteShareDialog.No link loaded yet": "Link nie został jeszcze pobrany",
+    "RemoteShareDialog.Copy Link": "Kopiuj link",
+    "RemoteShareDialog.This remote file system does not support sharing links.": "Ten zdalny system plików nie obsługuje linków udostępniania.",
+    "RemoteShareDialog.The provider did not return a sharing link.": "Dostawca nie zwrócił linku udostępniania."
 }

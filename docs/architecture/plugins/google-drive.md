@@ -2,7 +2,7 @@
 
 ## Cel
 
-Wbudowana wtyczka `org.quickfile.google_drive` 1.7.0 integruje QuickFile z
+Wbudowana wtyczka `org.quickfile.google_drive` 1.8.0 integruje QuickFile z
 Google Drive jako **zdalny system plików** widoczny w istniejących panelach.
 Etap 1 (0.21.140) obejmował autoryzację OAuth 2.0, listowanie katalogów i
 pobieranie plików. Etap 2 (0.21.141) dodał wysyłanie plików (również wznawianie
@@ -31,7 +31,10 @@ natywnych dokumentów Google przez import tego samego formatu eksportu. Etap 8
 listing zwija duplikaty do jednego kanonicznego wpisu, a odczyt, mutacje,
 foldery i skróty wybierają ten sam wpis w deterministycznej kolejności
 (najpierw surowa nazwa Drive zgodna z nazwą wyświetlaną, potem najnowszy
-`modifiedTime`, na końcu identyfikator pliku).
+`modifiedTime`, na końcu identyfikator pliku). Etap 9 (0.21.148) dodaje
+kopiowanie linku udostępniania: metoda `RemoteFileSystem.get_share_link()`
+zwraca link `webViewLink` z Drive, a okno `Share...` pokazuje go w polu
+„Sharing link:” i kopiuje do schowka przyciskiem `Copy Link`.
 
 Wtyczka używa zakresu `https://www.googleapis.com/auth/drive` i Google Drive
 REST API v3. Profil uwierzytelniony jeszcze w wersji 1.0.0 ma zapisany token
@@ -129,7 +132,7 @@ odczytywać zapis z magazynu.
 
 ## Provider
 
-`plugins/org.quickfile.google_drive/1.7.0/gdrive_provider.py`:
+`plugins/org.quickfile.google_drive/1.8.0/gdrive_provider.py`:
 
 * `listdir()` — `files.list` z `q='<folder id>' in parents and trashed = false`,
   `pageSize=1000`, obsługa `nextPageToken` z ochroną przed powtórzonym
@@ -255,13 +258,20 @@ odczytywać zapis z magazynu.
   a udostępnienie korzenia profilu jest odrzucane. Walidacja typu
   (`user`/`group`/`domain`/`anyone`), roli
   (`reader`/`commenter`/`writer`/`owner`), adresu e-mail i domeny odbywa się
-  przed żądaniem sieciowym.
+  przed żądaniem sieciowym. `get_share_link()` rozwiązuje ścieżkę przez
+  `_resolve_permission_target()` (skróty podążają do celu, korzeń jest
+  odrzucany) i pobiera `GET /drive/v3/files/{id}?fields=id, webViewLink&supportsAllDrives=true`;
+  pusty lub niebezpieczny link (schemat inny niż `http`/`https` albo brak
+  hosta) kończy się `RemoteFileSystemError`.
 * Okno `Share...` (`ui/remote_share_dialog.py`) jest otwierane z
   `Operations → Share...` dla zaznaczonego wpisu zdalnego przez
   `DialogHandler.set_remote_sharing()` i
   `ApplicationLogicHandler.share_selected_item()`. Pokazuje tabelę uprawnień,
-  pozwala dodać odbiorcę, zmienić rolę i usunąć uprawnienie po potwierdzeniu;
-  wszystkie teksty przechodzą przez `translation_manager.translate`.
+  pozwala dodać odbiorcę, zmienić rolę i usunąć uprawnienie po potwierdzeniu.
+  Pole `Sharing link:` i przycisk `Copy Link` pobierają link przez
+  `get_share_link()`, wyświetlają go i kopiują do schowka systemowego; błąd
+  providera lub brak wsparcia kończy się komunikatem w oknie błędu. Wszystkie
+  teksty przechodzą przez `translation_manager.translate`.
 * Tokeny — przed żądaniem odświeża token, gdy brakuje go lub wygasł (z
   marginesem 60 s), a po odpowiedzi HTTP 401 wymusza odświeżenie i ponawia
   żądanie raz. Brak tokenu odświeżania lub błąd odświeżenia kończy się
@@ -357,10 +367,12 @@ rozdziela opcje przez `split_secret_options()` i nie zapisuje sekretów do
   preferencja zwykłego pliku nad natywnym dokumentem o tej samej nazwie
   wyświetlanej, zwijanie duplikatów w `listdir()`, paginacja zapytań wyszukania,
   spójny wybór folderu/skrótu folderowego i sekwencyjne usuwanie kanonicznych
-  kopii.
+  kopii, a także `get_share_link()` (ścieżka zwykła i przez skrót, walidacja
+  pustych i niebezpiecznych linków, odrzucenie korzenia bez sieci).
 * `tests/unit/test_remote_share_dialog.py` — walidacja odbiorcy i typu,
   normalizacja żądania, etykiety, tabela uprawnień, dodawanie/zmiana
-  roli/usuwanie/odświeżanie i raportowanie błędów.
+  roli/usuwanie/odświeżanie, kopiowanie linku do schowka i raportowanie
+  błędów.
 * `tests/unit/test_remote_oauth_dialog.py` — dialog postępu autoryzacji,
   anulowanie, raportowanie błędów i odblokowanie magazynu.
 * `tests/unit/test_remote_connection_dialog.py` — ukrywanie pól OAuth, przycisk

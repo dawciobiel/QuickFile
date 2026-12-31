@@ -803,12 +803,16 @@ dotychczasowego kodu.
   `RemoteShareDialog` (`ui/remote_share_dialog.py`) z providerem sesji.
   Dialog wyświetla tabelę uprawnień i pozwala dodać użytkownika, grupę, domenę
   lub udostępnienie linkiem, zmienić rolę (`reader`/`commenter`/`writer`/
-  `owner`) i usunąć uprawnienie po potwierdzeniu. Metody
+  `owner`) i usunąć uprawnienie po potwierdzeniu. Pole `Sharing link:` i
+  przycisk `Copy Link` pobierają link przez `get_share_link()`, wyświetlają
+  go i kopiują do schowka. Metody
   `RemoteFileSystem.list_permissions()`/`create_permission()`/
   `update_permission()`/`delete_permission()` domyślnie kończą się błędem
-  „This remote file system does not support sharing.”; implementuje je
-  provider Google Drive (Drive permissions API). Dla ścieżki lokalnej akcja
-  informuje, że udostępnianie jest obsługiwane tylko dla plików zdalnych.
+  „This remote file system does not support sharing.”, a
+  `get_share_link()` błędem „This remote file system does not support sharing
+  links.”; implementuje je provider Google Drive (Drive permissions API i
+  `webViewLink`). Dla ścieżki lokalnej akcja informuje, że udostępnianie jest
+  obsługiwane tylko dla plików zdalnych.
 * **Właściwości** — `show_properties_dialog()` dla ścieżki zdalnej buduje
   dane z `RemoteEntry` (rozmiar, data modyfikacji, uprawnienia, właściciel,
   grupa i cel dowiązania), bez lokalnego `os.stat`, `pwd` ani `grp`. Dla

@@ -7,7 +7,7 @@
 from types import SimpleNamespace
 
 import pytest
-from PyQt6.QtWidgets import QMessageBox
+from PyQt6.QtWidgets import QApplication, QMessageBox
 
 from app.plugin_system.api import RemotePermission
 from ui.remote_share_dialog import (
@@ -29,6 +29,9 @@ class FakeFilesystem:
         self.deleted = []
         self.list_error = None
         self.write_error = None
+        self.link = "https://drive.google.com/file/d/file-id/view"
+        self.link_calls = []
+        self.link_error = None
 
     def list_permissions(self, path):
         self.list_calls.append(path)
@@ -61,6 +64,12 @@ class FakeFilesystem:
         if self.write_error is not None:
             raise self.write_error
         self.deleted.append((path, permission_id))
+
+    def get_share_link(self, path):
+        self.link_calls.append(path)
+        if self.link_error is not None:
+            raise self.link_error
+        return self.link
 
 
 @pytest.mark.parametrize(
@@ -389,3 +398,60 @@ def test_dialog_refresh_reports_list_errors(qapp, mocker):
     assert dialog.refresh() is False
     assert dialog.last_error == "listing failed"
     warning.assert_called_once()
+
+
+def test_dialog_copy_link_fetches_shows_and_copies_to_clipboard(qapp):
+    link = "https://drive.google.com/file/d/file-id/view"
+    filesystem = FakeFilesystem()
+    filesystem.link = link
+    dialog = RemoteShareDialog(
+        path="gdrive://Work/file.txt", filesystem=filesystem
+    )
+    assert dialog.link_edit.text() == ""
+
+    assert dialog.copy_share_link() is True
+
+    assert filesystem.link_calls == ["gdrive://Work/file.txt"]
+    assert dialog.last_link == link
+    assert dialog.link_edit.text() == link
+    assert QApplication.clipboard().text() == link
+
+
+def test_dialog_copy_link_reports_provider_error(qapp, mocker):
+    filesystem = FakeFilesystem()
+    filesystem.link_error = RuntimeError("link failed")
+    warning = mocker.patch(
+        "ui.remote_share_dialog.QMessageBox.warning"
+    )
+    dialog = RemoteShareDialog(
+        path="gdrive://Work/file.txt", filesystem=filesystem
+    )
+
+    assert dialog.copy_share_link() is False
+    warning.assert_called_once()
+    assert warning.call_args.args[2] == "link failed"
+
+
+def test_dialog_copy_link_rejects_empty_or_unsupported_links(qapp, mocker):
+    warning = mocker.patch(
+        "ui.remote_share_dialog.QMessageBox.warning"
+    )
+    filesystem = FakeFilesystem()
+    filesystem.link = ""
+    dialog = RemoteShareDialog(
+        path="gdrive://Work/file.txt", filesystem=filesystem
+    )
+    assert dialog.copy_share_link() is False
+    assert warning.call_args.args[2] == (
+        "The provider did not return a sharing link."
+    )
+
+    warning.reset_mock()
+    unsupported = SimpleNamespace(list_permissions=lambda path: [])
+    dialog = RemoteShareDialog(
+        path="gdrive://Work/file.txt", filesystem=unsupported
+    )
+    assert dialog.copy_share_link() is False
+    assert warning.call_args.args[2] == (
+        "This remote file system does not support sharing links."
+    )
