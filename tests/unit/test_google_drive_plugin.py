@@ -3065,3 +3065,356 @@ def test_upload_rejects_resuming_into_native_document(provider_module):
         provider.upload_stream(
             io.BytesIO(b"data"), "/Report.docx", offset=2
         )
+
+
+def test_lookup_chooses_most_recent_duplicate_across_pages(provider_module):
+    seen_queries = []
+
+    def handler(request):
+        path = _request_path(request)
+        query = _query(request)
+        if path == "/drive/v3/files/newest":
+            assert query["alt"] == ["media"]
+            return FakeResponse(b"latest")
+        assert path == "/drive/v3/files"
+        seen_queries.append(query)
+        assert query["q"] == [
+            "'root' in parents and name = 'report.txt' and trashed = false"
+        ]
+        assert query["pageSize"] == ["1000"]
+        if query.get("pageToken") == ["page-2"]:
+            return _json_response(
+                {
+                    "files": [
+                        {
+                            "id": "newest",
+                            "name": "report.txt",
+                            "mimeType": "text/plain",
+                            "modifiedTime": "2026-02-02T00:00:00Z",
+                        },
+                        {
+                            "id": "middle",
+                            "name": "report.txt",
+                            "mimeType": "text/plain",
+                            "modifiedTime": "2026-01-15T00:00:00Z",
+                        },
+                    ]
+                }
+            )
+        return _json_response(
+            {
+                "files": [
+                    {
+                        "id": "oldest",
+                        "name": "report.txt",
+                        "mimeType": "text/plain",
+                        "modifiedTime": "2026-01-01T00:00:00Z",
+                    }
+                ],
+                "nextPageToken": "page-2",
+            }
+        )
+
+    provider = _provider(provider_module, Transport(handler))
+    output = io.BytesIO()
+
+    written = provider.download_stream("/report.txt", output)
+
+    assert written == 6
+    assert output.getvalue() == b"latest"
+    assert [query.get("pageToken") for query in seen_queries] == [
+        None,
+        ["page-2"],
+    ]
+
+
+def test_lookup_tie_breaks_duplicate_names_by_file_id(provider_module):
+    def handler(request):
+        path = _request_path(request)
+        query = _query(request)
+        if path == "/drive/v3/files/a-id":
+            assert query["alt"] == ["media"]
+            return FakeResponse(b"chosen")
+        return _json_response(
+            {
+                "files": [
+                    {
+                        "id": "z-id",
+                        "name": "same.txt",
+                        "mimeType": "text/plain",
+                        "modifiedTime": "2026-01-01T00:00:00Z",
+                    },
+                    {
+                        "id": "a-id",
+                        "name": "same.txt",
+                        "mimeType": "text/plain",
+                        "modifiedTime": "2026-01-01T00:00:00Z",
+                    },
+                ]
+            }
+        )
+
+    provider = _provider(provider_module, Transport(handler))
+    output = io.BytesIO()
+
+    provider.download_stream("/same.txt", output)
+
+    assert output.getvalue() == b"chosen"
+
+
+def test_listdir_collapses_duplicate_display_names_to_canonical(
+    provider_module,
+):
+    def handler(request):
+        return _json_response(
+            {
+                "files": [
+                    {
+                        "id": "old-copy",
+                        "name": "report.txt",
+                        "mimeType": "text/plain",
+                        "size": "1",
+                        "modifiedTime": "2026-01-01T00:00:00Z",
+                    },
+                    {
+                        "id": "new-copy",
+                        "name": "report.txt",
+                        "mimeType": "text/plain",
+                        "size": "9",
+                        "modifiedTime": "2026-01-05T00:00:00Z",
+                    },
+                    {
+                        "id": "plain-docx",
+                        "name": "Notes.docx",
+                        "mimeType": (
+                            "application/vnd.openxmlformats-officedocument."
+                            "wordprocessingml.document"
+                        ),
+                        "size": "4",
+                        "modifiedTime": "2026-01-01T00:00:00Z",
+                    },
+                    {
+                        "id": "native-doc",
+                        "name": "Notes",
+                        "mimeType": "application/vnd.google-apps.document",
+                        "modifiedTime": "2026-02-01T00:00:00Z",
+                    },
+                ]
+            }
+        )
+
+    provider = _provider(provider_module, Transport(handler))
+    entries = provider.listdir("/")
+
+    assert [(entry.name, entry.path) for entry in entries] == [
+        ("Notes.docx", "/Notes.docx"),
+        ("report.txt", "/report.txt"),
+    ]
+    by_name = {entry.name: entry for entry in entries}
+    assert by_name["report.txt"].size == 9
+    assert by_name["report.txt"].modified.startswith("2026-01-05")
+    assert by_name["Notes.docx"].modified.startswith("2026-01-01")
+
+
+def test_duplicate_folder_names_choose_most_recent_for_navigation(
+    provider_module,
+):
+    folder_mime = provider_module.FOLDER_MIME
+
+    def handler(request):
+        query = _query(request)
+        q = query["q"][0]
+        if q == (
+            "'root' in parents and name = 'Docs' "
+            f"and mimeType = '{folder_mime}' and trashed = false"
+        ):
+            return _json_response(
+                {
+                    "files": [
+                        {
+                            "id": "old-docs",
+                            "name": "Docs",
+                            "mimeType": folder_mime,
+                            "modifiedTime": "2026-01-01T00:00:00Z",
+                        },
+                        {
+                            "id": "new-docs",
+                            "name": "Docs",
+                            "mimeType": folder_mime,
+                            "modifiedTime": "2026-03-01T00:00:00Z",
+                        },
+                    ]
+                }
+            )
+        assert q == "'new-docs' in parents and trashed = false"
+        return _json_response(
+            {
+                "files": [
+                    {
+                        "id": "inside",
+                        "name": "inside.txt",
+                        "mimeType": "text/plain",
+                    }
+                ]
+            }
+        )
+
+    provider = _provider(provider_module, Transport(handler))
+    entries = provider.listdir("/Docs")
+
+    assert [entry.path for entry in entries] == ["/Docs/inside.txt"]
+
+
+def test_duplicate_native_documents_export_the_most_recent_entry(
+    provider_module,
+):
+    document_mime = "application/vnd.google-apps.document"
+
+    def handler(request):
+        path = _request_path(request)
+        query = _query(request)
+        if path == "/drive/v3/files/native-new/export":
+            assert query["mimeType"] == [
+                "application/vnd.openxmlformats-officedocument."
+                "wordprocessingml.document"
+            ]
+            return FakeResponse(b"docx-bytes")
+        q = query["q"][0]
+        if q == "'root' in parents and name = 'Report.docx' and trashed = false":
+            return _json_response({"files": []})
+        assert q == (
+            "'root' in parents and name = 'Report' "
+            f"and mimeType = '{document_mime}' and trashed = false"
+        )
+        return _json_response(
+            {
+                "files": [
+                    {
+                        "id": "native-old",
+                        "name": "Report",
+                        "mimeType": document_mime,
+                        "modifiedTime": "2026-01-01T00:00:00Z",
+                    },
+                    {
+                        "id": "native-new",
+                        "name": "Report",
+                        "mimeType": document_mime,
+                        "modifiedTime": "2026-04-01T00:00:00Z",
+                    },
+                ]
+            }
+        )
+
+    provider = _provider(provider_module, Transport(handler))
+    output = io.BytesIO()
+
+    written = provider.download_stream("/Report.docx", output)
+
+    assert written == 10
+    assert output.getvalue() == b"docx-bytes"
+
+
+def test_duplicate_shortcuts_choose_most_recent_folder_target(
+    provider_module,
+):
+    folder_mime = provider_module.FOLDER_MIME
+    shortcut_mime = provider_module.SHORTCUT_MIME
+
+    def handler(request):
+        query = _query(request)
+        q = query["q"][0]
+        if q == (
+            "'root' in parents and name = 'Docs Link' "
+            f"and mimeType = '{folder_mime}' and trashed = false"
+        ):
+            return _json_response({"files": []})
+        if q == (
+            "'root' in parents and name = 'Docs Link' "
+            f"and mimeType = '{shortcut_mime}' and trashed = false"
+        ):
+            return _json_response(
+                {
+                    "files": [
+                        {
+                            "id": "link-old",
+                            "name": "Docs Link",
+                            "mimeType": shortcut_mime,
+                            "modifiedTime": "2026-01-01T00:00:00Z",
+                            "shortcutDetails": {
+                                "targetId": "target-old",
+                                "targetMimeType": folder_mime,
+                            },
+                        },
+                        {
+                            "id": "link-new",
+                            "name": "Docs Link",
+                            "mimeType": shortcut_mime,
+                            "modifiedTime": "2026-05-01T00:00:00Z",
+                            "shortcutDetails": {
+                                "targetId": "target-new",
+                                "targetMimeType": folder_mime,
+                            },
+                        },
+                    ]
+                }
+            )
+        assert q == "'target-new' in parents and trashed = false"
+        return _json_response(
+            {
+                "files": [
+                    {
+                        "id": "inside",
+                        "name": "inside.txt",
+                        "mimeType": "text/plain",
+                    }
+                ]
+            }
+        )
+
+    provider = _provider(provider_module, Transport(handler))
+    entries = provider.listdir("/Docs Link")
+
+    assert [entry.path for entry in entries] == [
+        "/Docs Link/inside.txt"
+    ]
+
+
+def test_remove_processes_duplicate_names_one_canonical_entry_at_a_time(
+    provider_module,
+):
+    files = [
+        {
+            "id": "old-copy",
+            "name": "report.txt",
+            "mimeType": "text/plain",
+            "modifiedTime": "2026-01-01T00:00:00Z",
+        },
+        {
+            "id": "new-copy",
+            "name": "report.txt",
+            "mimeType": "text/plain",
+            "modifiedTime": "2026-01-05T00:00:00Z",
+        },
+    ]
+    deleted = []
+
+    def handler(request):
+        method = request.get_method()
+        query = _query(request)
+        if method == "DELETE":
+            file_id = _request_path(request).rsplit("/", 1)[1]
+            deleted.append(file_id)
+            files[:] = [item for item in files if item["id"] != file_id]
+            return FakeResponse(b"", status=204)
+        assert query["q"] == [
+            "'root' in parents and name = 'report.txt' and trashed = false"
+        ]
+        return _json_response({"files": list(files)})
+
+    provider = _provider(provider_module, Transport(handler))
+
+    provider.remove("/report.txt")
+    provider.remove("/report.txt")
+
+    assert deleted == ["new-copy", "old-copy"]
+    assert files == []
