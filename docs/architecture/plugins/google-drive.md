@@ -2,7 +2,7 @@
 
 ## Cel
 
-Wbudowana wtyczka `org.quickfile.google_drive` 1.6.0 integruje QuickFile z
+Wbudowana wtyczka `org.quickfile.google_drive` 1.7.0 integruje QuickFile z
 Google Drive jako **zdalny system plików** widoczny w istniejących panelach.
 Etap 1 (0.21.140) obejmował autoryzację OAuth 2.0, listowanie katalogów i
 pobieranie plików. Etap 2 (0.21.141) dodał wysyłanie plików (również wznawianie
@@ -26,7 +26,12 @@ oraz metody `list_permissions()`/`create_permission()`/`update_permission()`/
 `allowFileDiscovery`). Etap 7 (0.21.146) dodaje import wysyłanych plików do
 natywnych Dokumentów, Arkuszy, Prezentacji i Rysunków Google (opcja
 `convert_uploads` w ustawieniach wtyczki) oraz nadpisywanie istniejących
-natywnych dokumentów Google przez import tego samego formatu eksportu.
+natywnych dokumentów Google przez import tego samego formatu eksportu. Etap 8
+(0.21.147) ujednolica rozwiązywanie duplikatów nazw w jednym katalogu Drive:
+listing zwija duplikaty do jednego kanonicznego wpisu, a odczyt, mutacje,
+foldery i skróty wybierają ten sam wpis w deterministycznej kolejności
+(najpierw surowa nazwa Drive zgodna z nazwą wyświetlaną, potem najnowszy
+`modifiedTime`, na końcu identyfikator pliku).
 
 Wtyczka używa zakresu `https://www.googleapis.com/auth/drive` i Google Drive
 REST API v3. Profil uwierzytelniony jeszcze w wersji 1.0.0 ma zapisany token
@@ -124,7 +129,7 @@ odczytywać zapis z magazynu.
 
 ## Provider
 
-`plugins/org.quickfile.google_drive/1.6.0/gdrive_provider.py`:
+`plugins/org.quickfile.google_drive/1.7.0/gdrive_provider.py`:
 
 * `listdir()` — `files.list` z `q='<folder id>' in parents and trashed = false`,
   `pageSize=1000`, obsługa `nextPageToken` z ochroną przed powtórzonym
@@ -171,7 +176,18 @@ odczytywać zapis z magazynu.
   rozszerzeniem eksportu, pyta także o natywny dokument o nazwie bez tego
   rozszerzenia i zgodnym typie MIME. Zapytania `files.list` i
   `files.create`/`files.update`/`files.delete` przekazują
-  `supportsAllDrives=true`.
+  `supportsAllDrives=true`. Przy duplikatach nazw w tym samym katalogu
+  (dopuszczalnych w Drive) listing zwija wpisy o tej samej nazwie
+  wyświetlanej do jednego kanonicznego wpisu, a zapytania folderów i plików
+  pobierają wszystkie strony `files.list` i wybierają ten sam wpis według
+  kolejności: surowa nazwa Drive równa nazwie wyświetlanej (zwykły plik przed
+  natywnym dokumentem z doklejonym rozszerzeniem), najnowszy `modifiedTime`
+  (brak daty traktowany jest jak najstarszy), a przy remisie mniejszy
+  identyfikator pliku. Dzięki temu `listdir()`, `_lookup_entry()`,
+  `_resolve_folder_id()` i wybór celu skrótu folderowego są spójne, a operacje
+  `remove()`/`rename()` działają na wpisie widocznym w panelu; po usunięciu lub
+  zmianie nazwy kanonicznego wpisu odsłania się kolejny duplikat o tej samej
+  nazwie.
 * `download_stream()`/`download_file()` — strumieniowe pobieranie plików
   binarnych przez `files.get?alt=media` fragmentami po 64 KiB, z postępem,
   checkpointami anulowania i wznawianiem od `offset` przez nagłówek HTTP
@@ -296,15 +312,18 @@ rozdziela opcje przez `split_secret_options()` i nie zapisuje sekretów do
 * Wybór dysku współdzielonego z listy pokazuje tylko dyski zwrócone przez
   `drives.list` dla uwierzytelnionego konta; nadal można ręcznie wpisać
   identyfikator `shared_drive_id` w profilu, a przy braku dostępu do listy
-  użytkownik może wybrać `My Drive`. Wyszukiwanie po nazwach w obrębie
-  wybranego dysku nadal wybiera pierwszy pasujący wpis przy duplikatach nazw.
-* Ścieżki są rozwiązywane po nazwach, więc przy zdublowanych nazwach w tym
-  samym katalogu używany jest pierwszy wynik.
+  użytkownik może wybrać `My Drive`.
 * Przerwana sesja resumable nie jest zapisywana między uruchomieniami; plik
   docelowy powstaje dopiero po finalizacji. Wznowienie `offset > 0` działa,
   gdy istniejący plik (np. częściowy `.qfpart`) jest już widoczny w Drive.
 * Google Drive pozwala na duplikaty nazw w jednym katalogu; QuickFile wykrywa
-  kolizje przed operacjami i wybiera pierwszy pasujący wpis przy odczycie.
+  kolizje przed operacjami, a przy odczycie, liście i mutacjach wybiera
+  deterministyczny wpis kanoniczny. Pozostałe duplikaty nie są widoczne w
+  panelu, dopóki kanoniczny wpis o tej nazwie nie zostanie usunięty lub
+  przemianowany; ścieżka QuickFile nie pozwala zaadresować ukrytego duplikatu
+  bezpośrednio. Skrót Drive wskazujący ukryty duplikat jest rozwiązywany do
+  ścieżki kanonicznego wpisu (albo oznaczonego jako uszkodzony, jeśli nie da się
+  zbudować ścieżki).
 
 ## Testy
 
@@ -330,10 +349,15 @@ rozdziela opcje przez `split_secret_options()` i nie zapisuje sekretów do
   `Retry-After`, backoffem, limitem prób i wyłączeniem ponowień dla `POST`
   tworzących, Drive permissions API (`list`/`create`/`update`/`delete`,
   paginacja, mapowanie pól, walidacja wejścia, skróty, błąd 503 bez ponowień
-  dla `POST`) oraz import wysyłanych plików `.docx`/`.xlsx`/`.pptx`/`.png` do
+  dla `POST`), import wysyłanych plików `.docx`/`.xlsx`/`.pptx`/`.png` do
   natywnych dokumentów Google (opcja `convert_uploads`), nadpisywanie
   istniejącego natywnego dokumentu przez import i odrzucanie wznowienia
-  `offset > 0` do natywnego dokumentu.
+  `offset > 0` do natywnego dokumentu oraz deterministyczne rozwiązywanie
+  duplikatów nazw: wybór najnowszego wpisu z remisem po identyfikatorze,
+  preferencja zwykłego pliku nad natywnym dokumentem o tej samej nazwie
+  wyświetlanej, zwijanie duplikatów w `listdir()`, paginacja zapytań wyszukania,
+  spójny wybór folderu/skrótu folderowego i sekwencyjne usuwanie kanonicznych
+  kopii.
 * `tests/unit/test_remote_share_dialog.py` — walidacja odbiorcy i typu,
   normalizacja żądania, etykiety, tabela uprawnień, dodawanie/zmiana
   roli/usuwanie/odświeżanie i raportowanie błędów.
