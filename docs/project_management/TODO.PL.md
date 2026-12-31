@@ -5,7 +5,29 @@ w [`TODO-archive.PL.md`](TODO-archive.PL.md).
 
 ## Otwarte
 
-_Brak otwartych zadań._
+### Google Drive i host
+
+- [ ] **Feature: Opróżnianie kosza** — metoda `empty_trash()` w kontrakcie `RemoteFileSystem` i providerze Google Drive (przez `files.emptyTrash`) oraz przycisk `Empty Trash` w dialogu kosza z potwierdzeniem.
+- [ ] **Feature: Kontrakt capabilities i wyszukiwanie/sumy kontrolne po stronie providera** — model capabilities zgłaszający wsparcie akcji zamiast pojedynczych `supports_*`, opcjonalne `search()` z fallbackiem do skanowania drzewa oraz pobieranie sum kontrolnych z metadanych providera bez pobierania całego pliku.
+- [ ] **Feature: Informacje o koncie i limicie oraz odwołanie tokenu OAuth** — `about.get` (e-mail, quota, zużycie) w ustawieniach profilu lub pasku statusu oraz odwołanie tokenu przy usuwaniu zapisanego połączenia.
+- [ ] **Feature: Trwałe wznawianie uploadów i historia wersji Drive** — zapis URI sesji resumable, offsetu i metadanych w stanie zadania między restartami aplikacji oraz `revisions.list`/`revisions.get` do przeglądania, pobierania i przywracania wersji.
+- [ ] **Feature: Wirtualne widoki Drive i wykrywanie zmian** — widoki `Starred`, `Recent`, `Shared with me` jako specjalne ścieżki oraz odświeżanie paneli przez Drive Changes API.
+- [ ] **Feature: Rozszerzone udostępnianie i zarządzanie Shared Drives** — przenoszenie własności, wygasające linki, dziedziczenie uprawnień, zarządzanie członkami i rolami oraz tworzenie, zmiana nazwy i usuwanie Shared Drives.
+- [ ] **Feature: Synchronizacja folderów** — synchronizacja jednokierunkowa i dwukierunkowa lokalnie ↔ zdalnie, z filtrami, wykrywaniem usunięć i rozwiązywaniem konfliktów.
+
+### Kolejne funkcje hosta
+
+- [ ] **Feature: Ulubione i recenty ścieżek zdalnych oraz szybkie przełączanie profili** — rozszerzenie ulubionych o ostatnio używane ścieżki oraz szybkie przełączanie aktywnych profili połączeń.
+- [ ] **Feature: Spójny limit prędkości, ponawianie i raportowanie throttlingu** — jednolite zachowanie dla wszystkich providerów (limity prędkości, ponawianie i informowanie o throttlingu).
+
+### Kolejne providery chmurowe
+
+- [ ] **Provider: OneDrive / Microsoft Graph**
+- [ ] **Provider: Dropbox**
+- [ ] **Provider: WebDAV**
+- [ ] **Provider: Nextcloud/ownCloud**
+- [ ] **Provider: Box**
+- [ ] **Provider: Proton Drive**
 
 ## Zablokowane / odłożone
 
