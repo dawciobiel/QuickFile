@@ -82,6 +82,7 @@ class MenuPanel:
             "operations.move": get_resource_path(os.path.join(base_path, "move.svg")),
             "operations.new_folder": get_resource_path(os.path.join(base_path, "new_folder.svg")),
             "operations.delete": get_resource_path(os.path.join(base_path, "delete.svg")),
+            "operations.trash": get_resource_path(os.path.join(base_path, "delete.svg")),
             "view.search": get_resource_path(os.path.join(base_path, "search.svg")),
             "view.synchronize": get_resource_path(os.path.join(base_path, "synchronize.svg")),
             "options.general_settings": get_resource_path(os.path.join(base_path, "settings.svg")),
@@ -139,6 +140,7 @@ class MenuPanel:
             "operations.change_owner": (translation_manager.translate("MenuPanel", "Change Owner"), self.app_logic_handler.change_owner),
             "operations.change_permissions": (translation_manager.translate("MenuPanel", "Change Permissions"), self.app_logic_handler.change_permissions),
             "operations.share": (translation_manager.translate("MenuPanel", "Share..."), self.app_logic_handler.share_selected_item),
+            "operations.trash": (translation_manager.translate("MenuPanel", "Trash..."), self.app_logic_handler.open_remote_trash),
             "operations.open_terminal": (translation_manager.translate("MenuPanel", "Open Terminal Here"), self.app_logic_handler.open_terminal_here),
             "operations.open_admin_terminal": (translation_manager.translate("MenuPanel", "Open Admin Terminal Here"), self.app_logic_handler.open_admin_terminal_here),
             # Selection Menu
@@ -274,6 +276,8 @@ class MenuPanel:
             )
         if "operations.share" in self.actions:
             self._add_action_to_menu(self.operations_menu, "operations.share")
+        if "operations.trash" in self.actions:
+            self._add_action_to_menu(self.operations_menu, "operations.trash")
 
         self.operations_menu.addSeparator()
         self._add_action_to_menu(self.operations_menu, "operations.open_terminal")

@@ -694,6 +694,26 @@ class ApplicationLogicHandler(QObject):
         )
 
     @handle_error
+    def open_remote_trash(self, checked=False):
+        selected_path = self.ui_state_provider.get_current_selected_path()
+        path = selected_path if is_remote_path(selected_path) else None
+        if path is None:
+            active_path = self.ui_state_provider.get_active_panel_path()
+            if is_remote_path(active_path):
+                path = active_path
+        if path:
+            self.dialog_handler.set_remote_trash(path)
+            return
+        show_info_message(
+            self.main_window,
+            translation_manager.translate("ApplicationLogicHandler", "Trash"),
+            translation_manager.translate(
+                "ApplicationLogicHandler",
+                "Trash is only supported for remote files.",
+            ),
+        )
+
+    @handle_error
     def update_status_bar_path(self, path):
         self.main_window.statusBar().showMessage(path)
 

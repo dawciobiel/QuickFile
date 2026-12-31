@@ -24,6 +24,7 @@ from app.plugin_system.api import (
     RemoteFileSystemError,
     RemotePermission,
     RemoteTransferCancelled,
+    RemoteTrashEntry,
 )
 from app.remote.oauth import OAuthEndpoints, OAuthError
 from tests.plugin_helpers import get_latest_plugin_path
@@ -3807,3 +3808,269 @@ def test_upload_rejects_overwriting_native_document_with_export_only_format(
         match="cannot overwrite the native Google document",
     ):
         provider.upload_stream(io.BytesIO(b"%PDF"), "/Report.pdf")
+
+
+def test_drive_supports_trash_and_lists_top_level_entries(provider_module):
+    pages = [
+        _json_response(
+            {
+                "files": [
+                    {
+                        "id": "folder-1",
+                        "name": "Docs",
+                        "mimeType": "application/vnd.google-apps.folder",
+                        "modifiedTime": "2026-01-02T03:04:05Z",
+                        "parents": ["root"],
+                    },
+                    {
+                        "id": "child-1",
+                        "name": "inside.txt",
+                        "mimeType": "text/plain",
+                        "size": "12",
+                        "parents": ["folder-1"],
+                    },
+                    {
+                        "id": "file-z",
+                        "name": "zeta.txt",
+                        "mimeType": "text/plain",
+                        "size": "2048",
+                        "modifiedTime": "2026-01-04T05:06:07Z",
+                        "parents": ["root"],
+                    },
+                    {
+                        "id": "bad-name",
+                        "name": "../escape",
+                        "mimeType": "text/plain",
+                        "parents": ["root"],
+                    },
+                    "not-a-dict",
+                    {"name": "missing-id", "mimeType": "text/plain"},
+                ],
+                "nextPageToken": "page-2",
+            }
+        ),
+        _json_response(
+            {
+                "files": [
+                    {
+                        "id": "file-a",
+                        "name": "alpha.txt",
+                        "mimeType": "text/plain",
+                        "size": "10",
+                        "parents": ["root"],
+                    },
+                    {
+                        "id": "doc-1",
+                        "name": "Report",
+                        "mimeType": (
+                            "application/vnd.google-apps.document"
+                        ),
+                        "parents": ["root"],
+                    },
+                    {
+                        "id": "shortcut-folder",
+                        "name": "Shortcut",
+                        "mimeType": (
+                            "application/vnd.google-apps.shortcut"
+                        ),
+                        "parents": ["root"],
+                        "shortcutDetails": {
+                            "targetMimeType": (
+                                "application/vnd.google-apps.folder"
+                            )
+                        },
+                    },
+                    {
+                        "id": "nested-child",
+                        "name": "nested.txt",
+                        "mimeType": "text/plain",
+                        "parents": ["folder-1"],
+                    },
+                ]
+            }
+        ),
+    ]
+
+    def handler(request):
+        assert request.get_method() == "GET"
+        assert _request_path(request) == "/drive/v3/files"
+        query = _query(request)
+        assert query["q"] == ["trashed = true"]
+        assert query["supportsAllDrives"] == ["true"]
+        assert query["includeItemsFromAllDrives"] == ["true"]
+        assert "parents" in query["fields"][0]
+        assert "shortcutDetails(targetMimeType)" in query["fields"][0]
+        if query.get("pageToken") == ["page-2"]:
+            return pages[1]
+        return pages[0]
+
+    transport = Transport(handler)
+    provider = _provider(provider_module, transport)
+
+    assert provider.supports_trash() is True
+    entries = provider.list_trash()
+
+    assert [(entry.id, entry.name, entry.is_dir) for entry in entries] == [
+        ("folder-1", "Docs", True),
+        ("shortcut-folder", "Shortcut", True),
+        ("file-a", "alpha.txt", False),
+        ("doc-1", "Report.docx", False),
+        ("file-z", "zeta.txt", False),
+    ]
+    assert all(isinstance(entry, RemoteTrashEntry) for entry in entries)
+    assert entries[0].size == 0
+    assert entries[1].size == 0
+    assert entries[3].size == 0
+    assert entries[4].size == 2048
+    assert entries[4].modified != ""
+    assert entries[4].modified_epoch > 0
+    assert entries[0].modified_epoch > 0
+    assert len(transport.requests) == 2
+
+
+def test_list_trash_uses_the_shared_drive_scope_and_rejects_bad_pages(
+    provider_module,
+):
+    def handler(request):
+        query = _query(request)
+        assert query["q"] == ["trashed = true"]
+        assert query["corpora"] == ["drive"]
+        assert query["driveId"] == ["drive-123"]
+        return _json_response({"files": []})
+
+    provider = _provider(
+        provider_module,
+        Transport(handler),
+        profile={
+            "name": "Shared",
+            "protocol": "gdrive",
+            "shared_drive_id": "drive-123",
+        },
+    )
+    assert provider.list_trash() == []
+
+    repeated = iter(
+        [
+            _json_response(
+                {"files": [], "nextPageToken": "same"}
+            ),
+            _json_response(
+                {"files": [], "nextPageToken": "same"}
+            ),
+        ]
+    )
+    provider = _provider(
+        provider_module, Transport(lambda request: next(repeated))
+    )
+    with pytest.raises(RemoteFileSystemError, match="repeated page token"):
+        provider.list_trash()
+
+    provider = _provider(
+        provider_module,
+        Transport(
+            lambda request: _json_response({"files": "invalid"})
+        ),
+    )
+    with pytest.raises(RemoteFileSystemError, match="invalid file list"):
+        provider.list_trash()
+
+
+def test_trash_patches_entries_without_recursing_and_clears_caches(
+    provider_module,
+):
+    requests = []
+
+    def handler(request):
+        requests.append(request)
+        method = request.get_method()
+        query = _query(request)
+        if method == "GET":
+            if "name = 'file.txt'" in query["q"][0]:
+                return _json_response(
+                    {
+                        "files": [
+                            {
+                                "id": "file-1",
+                                "mimeType": "text/plain",
+                            }
+                        ]
+                    }
+                )
+            if "name = 'Docs'" in query["q"][0]:
+                return _json_response(
+                    {
+                        "files": [
+                            {
+                                "id": "folder-1",
+                                "mimeType": (
+                                    "application/vnd.google-apps.folder"
+                                ),
+                            }
+                        ]
+                    }
+                )
+            return _json_response({"files": []})
+        assert method == "PATCH"
+        assert query == {"supportsAllDrives": ["true"]}
+        assert _json_body(request) == {"trashed": True}
+        headers = {key.lower(): value for key, value in _headers(request).items()}
+        assert headers.get("content-type") == "application/json; charset=UTF-8"
+        return _json_response({})
+
+    provider = _provider(provider_module, Transport(handler))
+    provider._file_cache["stale"] = {"id": "stale"}
+    provider.trash("/file.txt")
+
+    assert "stale" not in provider._file_cache
+    assert _request_path(requests[-1]) == "/drive/v3/files/file-1"
+    # A file trash does not invalidate folder names.
+    provider._folder_cache["/Docs"] = "folder-1"
+    provider.trash("/Docs", is_dir=True)
+
+    assert _request_path(requests[-1]) == "/drive/v3/files/folder-1"
+    assert provider._folder_cache == {"/": "root"}
+    assert len(requests) == 4
+
+    with pytest.raises(RemoteFileSystemError, match="root folder"):
+        provider.trash("/")
+    with pytest.raises(RemoteFileSystemError, match="file not found"):
+        provider.trash("/missing.txt")
+
+
+def test_restore_and_delete_from_trash_use_file_ids_and_clear_caches(
+    provider_module,
+):
+    requests = []
+
+    def handler(request):
+        requests.append(request)
+        method = request.get_method()
+        query = _query(request)
+        assert query == {"supportsAllDrives": ["true"]}
+        if method == "PATCH":
+            assert _json_body(request) == {"trashed": False}
+            return _json_response({})
+        assert method == "DELETE"
+        return FakeResponse(b"", status=204)
+
+    provider = _provider(provider_module, Transport(handler))
+    provider._folder_cache["/Old"] = "old-id"
+    provider._file_cache["stale"] = {"id": "stale"}
+    provider.restore_from_trash("trash id")
+
+    assert _request_path(requests[0]) == "/drive/v3/files/trash%20id"
+    assert provider._folder_cache == {"/": "root"}
+    assert provider._file_cache == {}
+
+    provider._folder_cache["/Old"] = "old-id"
+    provider.delete_from_trash("trash/id")
+
+    assert _request_path(requests[1]) == "/drive/v3/files/trash%2Fid"
+    assert provider._folder_cache == {"/": "root"}
+    assert provider._file_cache == {}
+
+    with pytest.raises(RemoteFileSystemError, match="entry ID"):
+        provider.restore_from_trash("")
+    with pytest.raises(RemoteFileSystemError, match="entry ID"):
+        provider.delete_from_trash("   ")
+    assert len(requests) == 2

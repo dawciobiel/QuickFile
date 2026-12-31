@@ -15,9 +15,12 @@ zdalne strumieniowe bez użycia dysku lokalnego). F6/przenoszenie korzysta
 z tej samej ścieżki i usuwa źródło dopiero po skopiowaniu wszystkich plików.
 Na zdalnym panelu działają też tworzenie katalogu, zmiana nazwy, zmiana
 uprawnień, zmiana właściciela i grupy, podgląd właściwości, obliczanie sum
-kontrolnych i trwałe usuwanie z potwierdzeniem. Zdalny
-panel nie ma kosza: usuwanie elementów zdalnych jest zawsze trwałe, a katalogi
-są usuwane razem z zawartością. Kolumny `Permissions`, `Owner` i `Group`
+kontrolnych i trwałe usuwanie z potwierdzeniem. Protokół FTP/FTPS/SFTP nie ma
+kosza: dla tych providerów usuwanie elementów zdalnych jest zawsze trwałe, a
+katalogi są usuwane razem z zawartością. Provider z koszem (Google Drive)
+deklaruje `supports_trash()` i obsługuje akcję `trash` oraz okno `Trash...`;
+host wybiera miękkie usuwanie tylko dla takiej sesji. Kolumny `Permissions`,
+`Owner` i `Group`
 pokazują metadane zwrócone przez serwer (FTP/FTPS lub SFTP); brak danych
 zostawia komórkę pustą. SFTP obsługuje
 logowanie hasłem albo jawnie wskazanym kluczem prywatnym (opcjonalnie
@@ -928,15 +931,31 @@ dotychczasowego kodu.
   budują ścieżki wyświetlane przez `posixpath` dla adresów zdalnych. Operacja
   jest tylko do odczytu i nie odświeża paneli.
 * **Usuń** — okno potwierdzenia informuje, że operacja jest trwała, a katalogi
-  są usuwane wraz z zawartością. **Zdalny panel nie ma kosza** — usunięcie
-  jest zawsze nieodwracalne i nie tworzy kopii lokalnej ani zdalnej; nie ma
-  osobnej ścieżki „przenieś do kosza”. `RemoteOperationManager` najpierw
-  przechodzi drzewo, potem usuwa pliki i na końcu katalogi (`DELE`/`RMD` dla
-  FTP, SFTP `remove`/`rmdir`). Dowiązanie symboliczne jest usuwane jako liść
-  (`remove` bez wchodzenia w cel), także wtedy, gdy wskazuje katalog; jego cel
-  pozostaje nietknięty.
+  są usuwane wraz z zawartością. **FTP/FTPS/SFTP nie mają kosza** — dla tych
+  providerów usunięcie jest zawsze nieodwracalne i nie tworzy kopii lokalnej
+  ani zdalnej. `DialogHandler._delete_remote_items()` sprawdza otwartą sesję
+  i wybiera akcję `trash` tylko wtedy, gdy wszystkie zaznaczone ścieżki należą
+  do tej samej sesji, a provider zwraca jawnie `supports_trash() is True`;
+  w przeciwnym razie pozostaje trwała akcja `delete`. `RemoteOperationManager`
+  najpierw przechodzi drzewo, potem usuwa pliki i na końcu katalogi
+  (`DELE`/`RMD` dla FTP, SFTP `remove`/`rmdir`). Dowiązanie symboliczne jest
+  usuwane jako liść (`remove` bez wchodzenia w cel), także wtedy, gdy wskazuje
+  katalog; jego cel pozostaje nietknięty.
   Anulowanie jest sprawdzane przed każdym elementem; częściowo wykonane
   usuwanie zostaje na serwerze i widać je po odświeżeniu.
+* **Kosz (Google Drive)** — kontrakt `RemoteFileSystem` definiuje
+  `RemoteTrashEntry`, `supports_trash()` (domyślnie `False`), `trash()`,
+  `list_trash()`, `restore_from_trash()` i `delete_from_trash()` (domyślnie
+  błąd „This remote file system does not support a trash.”). Akcja
+  `operations.trash` (`Trash...`) wywołuje
+  `ApplicationLogicHandler.open_remote_trash()` i
+  `DialogHandler.set_remote_trash()`, które wymagają otwartej sesji z koszem i
+  otwierają `RemoteTrashDialog` (`ui/remote_trash_dialog.py`) z listą wpisów,
+  przywracaniem, trwałym usuwaniem po potwierdzeniu, odświeżaniem i
+  zamykaniem. Akcja `trash` w `RemoteOperationManager` przenosi wpisy do
+  kosza bez schodzenia w głąb katalogów, walidując je przed pierwszą mutacją,
+  z postępem, pauzą i anulowaniem. Provider Google Drive implementuje ten
+  kontrakt przez Drive API (`trashed=true`/`false` i `DELETE`).
 
 Wszystkie akcje wywołują `ensure_session()`, więc brak hasła jest uzupełniany
 przed rozpoczęciem zadania. Operacje działają w wątku puli zadań, raportują
@@ -1083,8 +1102,10 @@ okien w `DialogHandler` przechodzą przez `_resolve_remote_entry_for_dialog()`,
   katalogu linku; nie tworzy celowo uszkodzonych dowiązań. Host nadal odmawia
   zapisu przez zdalne dowiązanie katalogowe i wznawiania do dowiązania
   `.qfpart`, a usuwanie traktuje link jak liść.
-* Brak kosza zdalnego: usuwanie jest zawsze trwałe i nieodwracalne, bez kopii
-  bezpieczeństwa. Uprawnienia, właściciel, grupa i tryb (`owner`, `group`,
+* FTP/FTPS/SFTP nie mają kosza zdalnego: ich usuwanie jest zawsze trwałe i
+  nieodwracalne, bez kopii bezpieczeństwa. Kosz jest obsługiwany tylko przez
+  providerów deklarujących `supports_trash()` (Google Drive). Uprawnienia,
+  właściciel, grupa i tryb (`owner`, `group`,
   `mode`) pochodzą wyłącznie z serwera; FTP/FTPS zależy od faktów
   `MLSD`/`LIST`. Zmiana uprawnień wymaga `SITE CHMOD`, a zmiana
   właściciela/grupy `SITE CHOWN`/`SITE CHGRP` (serwer bez wsparcia zwraca

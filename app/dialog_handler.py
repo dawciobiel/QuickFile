@@ -48,6 +48,7 @@ from utils.delete_dialog import DeleteDialog
 from utils.favorites_dialog import FavoritesDialog
 from utils.move_dialog import MoveDialog
 from ui.remote_share_dialog import RemoteShareDialog
+from ui.remote_trash_dialog import RemoteTrashDialog
 from utils.remote_ownership_dialog import RemoteOwnershipDialog
 from utils.remote_permissions_dialog import RemotePermissionsDialog
 from utils.remote_transfer_dialog import RemoteTransferDialog
@@ -479,6 +480,61 @@ class DialogHandler:
         )
         dialog.exec()
         return True
+
+    def set_remote_trash(self, remote_url):
+        """Opens the trash browser for the connection of a remote path."""
+        parsed = parse_remote_path(remote_url)
+        if parsed is None:
+            return False
+        browser = getattr(self.main_window, "folder_browser", None)
+        if browser is None:
+            return False
+        sessions = getattr(browser, "remote_sessions", None)
+        if sessions is None:
+            self._show_remote_warning(
+                translation_manager.translate(
+                    "DialogHandler", "Connection '{profile}' is not open."
+                ).format(profile=getattr(parsed, "profile", ""))
+            )
+            return False
+        filesystem = sessions.get(parsed.scheme, parsed.profile)
+        if filesystem is None:
+            self._show_remote_warning(
+                translation_manager.translate(
+                    "DialogHandler", "Connection '{profile}' is not open."
+                ).format(profile=parsed.profile)
+            )
+            return False
+        supports_trash = getattr(filesystem, "supports_trash", None)
+        try:
+            supported = (
+                callable(supports_trash) and supports_trash() is True
+            )
+        except Exception as error:  # noqa: BLE001 - shown as warning
+            self._show_remote_warning(str(error))
+            return False
+        if not supported:
+            self._show_remote_warning(
+                translation_manager.translate(
+                    "DialogHandler",
+                    "This remote file system does not support a trash.",
+                )
+            )
+            return False
+        action_logger.log_action("trash", path=remote_url)
+        dialog = RemoteTrashDialog(
+            self.main_window,
+            filesystem=filesystem,
+        )
+        dialog.exec()
+        refresh = getattr(browser, "refresh_all_views", None)
+        if callable(refresh):
+            refresh()
+        return True
+
+    def open_remote_trash(self, remote_url):
+        """Alias for :meth:`set_remote_trash` used by the menu action."""
+        return self.set_remote_trash(remote_url)
 
     def open_remote_connection_dialog(self, checked=False):
         """Creates a remote profile and opens it in the active panel."""
@@ -1491,25 +1547,73 @@ class DialogHandler:
                 destination_path=str(target),
             )
 
+    def _remote_paths_support_trash(self, selected_paths):
+        if not selected_paths:
+            return False
+        first = parse_remote_path(selected_paths[0])
+        if first is None:
+            return False
+        for remote_url in selected_paths[1:]:
+            parsed = parse_remote_path(remote_url)
+            if parsed is None:
+                return False
+            if (
+                parsed.scheme != first.scheme
+                or parsed.profile.casefold() != first.profile.casefold()
+            ):
+                return False
+        browser = getattr(self.main_window, "folder_browser", None)
+        sessions = getattr(browser, "remote_sessions", None)
+        if sessions is None:
+            return False
+        filesystem = sessions.get(first.scheme, first.profile)
+        if filesystem is None:
+            return False
+        supports_trash = getattr(filesystem, "supports_trash", None)
+        if not callable(supports_trash):
+            return False
+        try:
+            return (
+                supports_trash() is True
+                and callable(getattr(filesystem, "trash", None))
+            )
+        except Exception:  # noqa: BLE001 - fall back to permanent deletion
+            return False
+
     def _delete_remote_items(self, selected_paths):
-        answer = QMessageBox.question(
-            self.main_window,
-            translation_manager.translate("DialogHandler", "Delete Remote Items"),
-            translation_manager.translate(
+        use_trash = self._remote_paths_support_trash(selected_paths)
+        if use_trash:
+            title = translation_manager.translate(
+                "DialogHandler", "Move to Trash"
+            )
+            message = translation_manager.translate(
+                "DialogHandler",
+                "Move {count} remote item(s) to the trash?",
+            ).format(count=len(selected_paths))
+        else:
+            title = translation_manager.translate(
+                "DialogHandler", "Delete Remote Items"
+            )
+            message = translation_manager.translate(
                 "DialogHandler",
                 "Permanently delete {count} remote item(s)? Folders are deleted with their contents.",
-            ).format(count=len(selected_paths)),
+            ).format(count=len(selected_paths))
+        answer = QMessageBox.question(
+            self.main_window,
+            title,
+            message,
             QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
             QMessageBox.StandardButton.No,
         )
         if answer != QMessageBox.StandardButton.Yes:
             return
-        action_logger.log_action("delete", paths=selected_paths)
+        action = "trash" if use_trash else "delete"
+        action_logger.log_action(action, paths=selected_paths)
         browser = getattr(self.main_window, "folder_browser", None)
         if browser is not None:
             self._queue_remote_operation(
                 browser,
-                "delete",
+                action,
                 selected_paths,
                 clear_selection=True,
             )

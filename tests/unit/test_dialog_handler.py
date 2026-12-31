@@ -2202,3 +2202,111 @@ def test_set_remote_sharing_reports_a_missing_entry(dialog_handler, mocker):
     assert result is False
     warning.assert_called_once()
     dialog_class.assert_not_called()
+
+
+def test_delete_remote_items_uses_trash_for_supported_provider(
+    dialog_handler, mocker
+):
+    paths = ["gdrive://Work/docs/a.txt", "gdrive://Work/docs/sub"]
+    browser = _remote_browser()
+    filesystem = MagicMock()
+    filesystem.supports_trash.return_value = True
+    filesystem.trash = MagicMock()
+    browser.remote_sessions.get.return_value = filesystem
+    dialog_handler.main_window.folder_browser = browser
+    dialog_handler.ui_state_provider.get_selected_paths.return_value = paths
+    browser.active_panel_widget.file_view.ensure_session.return_value = True
+    question = mocker.patch(
+        "app.dialog_handler.QMessageBox.question",
+        return_value=QMessageBox.StandardButton.Yes,
+    )
+    log_action = mocker.patch("app.dialog_handler.action_logger.log_action")
+
+    dialog_handler.delete_selected_item()
+
+    browser.remote_sessions.get.assert_called_once_with("gdrive", "Work")
+    assert "trash" in question.call_args.args[2].casefold()
+    task = dialog_handler.task_queue_manager.add_task.call_args.args[0]
+    assert task.type == TaskType.REMOTE_OPERATION
+    assert task.source_paths == paths
+    assert task.options == {"action": "trash"}
+    log_action.assert_called_once_with("trash", paths=paths)
+    browser.clear_selection.assert_called_once()
+
+
+def test_delete_remote_items_uses_permanent_delete_for_ftp_provider(
+    dialog_handler, mocker
+):
+    paths = ["ftp://Work/docs/a.txt"]
+    browser = _remote_browser()
+    filesystem = MagicMock()
+    filesystem.supports_trash.return_value = False
+    browser.remote_sessions.get.return_value = filesystem
+    dialog_handler.main_window.folder_browser = browser
+    dialog_handler.ui_state_provider.get_selected_paths.return_value = paths
+    browser.active_panel_widget.file_view.ensure_session.return_value = True
+    question = mocker.patch(
+        "app.dialog_handler.QMessageBox.question",
+        return_value=QMessageBox.StandardButton.Yes,
+    )
+
+    dialog_handler.delete_selected_item()
+
+    assert "permanently" in question.call_args.args[2].casefold()
+    task = dialog_handler.task_queue_manager.add_task.call_args.args[0]
+    assert task.options == {"action": "delete"}
+
+
+def test_set_remote_trash_opens_dialog_for_supported_session(
+    dialog_handler, mocker
+):
+    browser = _remote_browser()
+    filesystem = MagicMock()
+    filesystem.supports_trash.return_value = True
+    browser.remote_sessions.get.return_value = filesystem
+    dialog_handler.main_window.folder_browser = browser
+    dialog_class = mocker.patch("app.dialog_handler.RemoteTrashDialog")
+    log_action = mocker.patch("app.dialog_handler.action_logger.log_action")
+
+    result = dialog_handler.set_remote_trash("gdrive://Work/")
+
+    assert result is True
+    browser.remote_sessions.get.assert_called_once_with("gdrive", "Work")
+    dialog_class.assert_called_once_with(
+        dialog_handler.main_window,
+        filesystem=filesystem,
+    )
+    dialog_class.return_value.exec.assert_called_once()
+    browser.refresh_all_views.assert_called_once()
+    log_action.assert_called_once_with("trash", path="gdrive://Work/")
+
+
+def test_set_remote_trash_reports_closed_and_unsupported_sessions(
+    dialog_handler, mocker
+):
+    browser = _remote_browser()
+    browser.remote_sessions.get.return_value = None
+    dialog_handler.main_window.folder_browser = browser
+    warning = mocker.patch("app.dialog_handler.QMessageBox.warning")
+    dialog_class = mocker.patch("app.dialog_handler.RemoteTrashDialog")
+
+    assert dialog_handler.set_remote_trash("gdrive://Work/") is False
+    warning.assert_called_once()
+    dialog_class.assert_not_called()
+
+    warning.reset_mock()
+    filesystem = MagicMock()
+    filesystem.supports_trash.return_value = False
+    browser.remote_sessions.get.return_value = filesystem
+    assert dialog_handler.set_remote_trash("ftp://Work/") is False
+    warning.assert_called_once()
+    assert "trash" in warning.call_args.args[2].casefold()
+    dialog_class.assert_not_called()
+
+
+def test_set_remote_trash_rejects_non_remote_locations(dialog_handler):
+    browser = _remote_browser()
+    dialog_handler.main_window.folder_browser = browser
+
+    assert dialog_handler.set_remote_trash("/tmp/file.txt") is False
+    browser.remote_sessions.get.assert_not_called()

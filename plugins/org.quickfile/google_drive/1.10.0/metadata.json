@@ -1,0 +1,151 @@
+{
+  "id": "org.quickfile.google_drive",
+  "group_id": "org.quickfile",
+  "artifact_id": "google_drive",
+  "version": "1.10.0",
+  "type": "remote_filesystem",
+  "name": "Google Drive",
+  "description": "Browses, downloads, exports, uploads and manages files on Google Drive in QuickFile panels, including Shared Drives, shortcuts, Shared Drive selection, sharing permissions, conversion of uploaded files into Google documents, configurable export formats for native documents and a recoverable trash with restore and permanent deletion.",
+  "entry_point": "plugin:GoogleDrivePlugin",
+  "class_name": "GoogleDrivePlugin",
+  "schemes": [
+    "gdrive"
+  ],
+  "platforms": [
+    "windows",
+    "linux",
+    "macos"
+  ],
+  "sandboxed": false,
+  "settings": {
+    "schema": {
+      "client_id": {
+        "type": "string",
+        "title": "OAuth client ID",
+        "description": "Client ID of your Google OAuth desktop app.",
+        "default": ""
+      },
+      "client_secret": {
+        "type": "string",
+        "title": "OAuth client secret",
+        "description": "Client secret of your Google OAuth desktop app. It is stored in the encrypted vault, never in settings.json.",
+        "default": "",
+        "secret": true
+      },
+      "convert_uploads": {
+        "type": "boolean",
+        "title": "Convert uploads to Google Docs",
+        "description": "Convert uploaded .docx, .xlsx, .pptx and .png files into native Google Docs, Sheets, Slides and Drawings.",
+        "default": false
+      },
+      "document_export_format": {
+        "type": "enum",
+        "title": "Google Docs export format",
+        "description": "File format used when downloading, copying or renaming native Google Docs documents.",
+        "default": "docx",
+        "choices": [
+          {
+            "value": "docx",
+            "label": "Word document (.docx)"
+          },
+          {
+            "value": "pdf",
+            "label": "PDF document (.pdf)"
+          },
+          {
+            "value": "odt",
+            "label": "OpenDocument text (.odt)"
+          },
+          {
+            "value": "rtf",
+            "label": "Rich Text Format (.rtf)"
+          },
+          {
+            "value": "txt",
+            "label": "Plain text (.txt)"
+          }
+        ]
+      },
+      "spreadsheet_export_format": {
+        "type": "enum",
+        "title": "Google Sheets export format",
+        "description": "File format used when downloading, copying or renaming native Google Sheets spreadsheets.",
+        "default": "xlsx",
+        "choices": [
+          {
+            "value": "xlsx",
+            "label": "Excel workbook (.xlsx)"
+          },
+          {
+            "value": "pdf",
+            "label": "PDF document (.pdf)"
+          },
+          {
+            "value": "ods",
+            "label": "OpenDocument spreadsheet (.ods)"
+          },
+          {
+            "value": "csv",
+            "label": "Comma-separated values (.csv)"
+          },
+          {
+            "value": "tsv",
+            "label": "Tab-separated values (.tsv)"
+          }
+        ]
+      },
+      "presentation_export_format": {
+        "type": "enum",
+        "title": "Google Slides export format",
+        "description": "File format used when downloading, copying or renaming native Google Slides presentations.",
+        "default": "pptx",
+        "choices": [
+          {
+            "value": "pptx",
+            "label": "PowerPoint presentation (.pptx)"
+          },
+          {
+            "value": "pdf",
+            "label": "PDF document (.pdf)"
+          },
+          {
+            "value": "odp",
+            "label": "OpenDocument presentation (.odp)"
+          },
+          {
+            "value": "txt",
+            "label": "Plain text (.txt)"
+          },
+          {
+            "value": "png",
+            "label": "PNG image (.png)"
+          }
+        ]
+      },
+      "drawing_export_format": {
+        "type": "enum",
+        "title": "Google Drawings export format",
+        "description": "File format used when downloading, copying or renaming native Google Drawings drawings.",
+        "default": "png",
+        "choices": [
+          {
+            "value": "png",
+            "label": "PNG image (.png)"
+          },
+          {
+            "value": "jpg",
+            "label": "JPEG image (.jpg)"
+          },
+          {
+            "value": "pdf",
+            "label": "PDF document (.pdf)"
+          },
+          {
+            "value": "svg",
+            "label": "SVG image (.svg)"
+          }
+        ]
+      }
+    }
+  }
+}
