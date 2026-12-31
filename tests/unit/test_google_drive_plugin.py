@@ -164,15 +164,31 @@ def test_metadata_and_plugin_contract(plugin_dir, plugin_module):
     assert metadata["type"] == "remote_filesystem"
     assert metadata["schemes"] == ["gdrive"]
     assert metadata["sandboxed"] is False
-    assert set(metadata["settings"]["schema"]) == {
+    schema = metadata["settings"]["schema"]
+    assert set(schema) == {
         "client_id",
         "client_secret",
         "convert_uploads",
+        "document_export_format",
+        "spreadsheet_export_format",
+        "presentation_export_format",
+        "drawing_export_format",
     }
-    assert metadata["settings"]["schema"]["client_secret"]["secret"] is True
-    convert_field = metadata["settings"]["schema"]["convert_uploads"]
+    assert schema["client_secret"]["secret"] is True
+    convert_field = schema["convert_uploads"]
     assert convert_field["type"] == "boolean"
     assert convert_field["default"] is False
+    for name, default in (
+        ("document_export_format", "docx"),
+        ("spreadsheet_export_format", "xlsx"),
+        ("presentation_export_format", "pptx"),
+        ("drawing_export_format", "png"),
+    ):
+        field = schema[name]
+        assert field["type"] == "enum"
+        assert field["default"] == default
+        values = [choice["value"] for choice in field["choices"]]
+        assert default in values
     assert plugin.get_name() == "Google Drive"
     assert plugin.get_schemes() == ["gdrive"]
     assert plugin.get_auth_mode("gdrive") == "oauth"
@@ -291,6 +307,32 @@ def test_plugin_creates_filesystem_with_configured_client_options(plugin_module)
         {"name": "Drive", "protocol": "gdrive"}, _credential()
     )
     assert filesystem._convert_uploads is True
+
+    plugin.configure(
+        {
+            "client_id": "public-id",
+            "client_secret": "top-secret",
+            "document_export_format": "pdf",
+            "spreadsheet_export_format": "csv",
+            "presentation_export_format": "odp",
+            "drawing_export_format": "svg",
+        }
+    )
+    filesystem = plugin.create_filesystem(
+        {"name": "Drive", "protocol": "gdrive"}, _credential()
+    )
+    assert filesystem._export_formats[
+        "application/vnd.google-apps.document"
+    ] == (".pdf", "application/pdf")
+    assert filesystem._export_formats[
+        "application/vnd.google-apps.spreadsheet"
+    ] == (".csv", "text/csv")
+    assert filesystem._export_formats[
+        "application/vnd.google-apps.presentation"
+    ] == (".odp", "application/vnd.oasis.opendocument.presentation")
+    assert filesystem._export_formats[
+        "application/vnd.google-apps.drawing"
+    ] == (".svg", "image/svg+xml")
 
 
 def test_plugin_lists_shared_drives_and_closes_the_filesystem(
@@ -3518,3 +3560,250 @@ def test_get_share_link_rejects_the_profile_root_without_network(
 
     with pytest.raises(RemoteFileSystemError, match="share the root folder"):
         provider.get_share_link("/")
+
+
+def test_configured_export_formats_fall_back_to_defaults(provider_module):
+    def handler(request):
+        raise AssertionError("network must not be called")
+
+    provider = _provider(
+        provider_module,
+        Transport(handler),
+        document_export_format="invalid",
+        spreadsheet_export_format="",
+        presentation_export_format=None,
+        drawing_export_format="DOCX",
+    )
+
+    assert provider._export_formats == provider_module.NATIVE_EXPORT_FORMATS
+
+
+def test_listdir_uses_configured_export_extensions(provider_module):
+    def handler(request):
+        assert _request_path(request) == "/drive/v3/files"
+        return _json_response(
+            {
+                "files": [
+                    {
+                        "id": "doc-id",
+                        "name": "Report",
+                        "mimeType": "application/vnd.google-apps.document",
+                    },
+                    {
+                        "id": "sheet-id",
+                        "name": "Budget",
+                        "mimeType": "application/vnd.google-apps.spreadsheet",
+                    },
+                    {
+                        "id": "slide-id",
+                        "name": "Deck",
+                        "mimeType": "application/vnd.google-apps.presentation",
+                    },
+                    {
+                        "id": "draw-id",
+                        "name": "Diagram",
+                        "mimeType": "application/vnd.google-apps.drawing",
+                    },
+                ]
+            }
+        )
+
+    provider = _provider(
+        provider_module,
+        Transport(handler),
+        document_export_format="pdf",
+        spreadsheet_export_format="csv",
+        presentation_export_format="odp",
+        drawing_export_format="svg",
+    )
+
+    entries = provider.listdir("/")
+
+    assert {entry.name for entry in entries} == {
+        "Report.pdf",
+        "Budget.csv",
+        "Deck.odp",
+        "Diagram.svg",
+    }
+
+
+def test_download_native_document_uses_configured_export_format(
+    provider_module,
+):
+    requests = []
+
+    def handler(request):
+        requests.append(request)
+        path = _request_path(request)
+        query = _query(request)
+        if path == "/drive/v3/files":
+            q = query["q"][0]
+            if q == "'root' in parents and name = 'Report.pdf' and trashed = false":
+                return _json_response({"files": []})
+            assert q == (
+                "'root' in parents and name = 'Report' and mimeType = "
+                "'application/vnd.google-apps.document' and trashed = false"
+            )
+            return _json_response(
+                {
+                    "files": [
+                        {
+                            "id": "doc-id",
+                            "name": "Report",
+                            "mimeType": "application/vnd.google-apps.document",
+                        }
+                    ]
+                }
+            )
+        assert path == "/drive/v3/files/doc-id/export"
+        assert query == {"mimeType": ["application/pdf"]}
+        return FakeResponse(b"%PDF-1.7")
+
+    provider = _provider(
+        provider_module,
+        Transport(handler),
+        document_export_format="pdf",
+    )
+    output = io.BytesIO()
+
+    written = provider.download_stream("/Report.pdf", output)
+
+    assert written == 8
+    assert output.getvalue() == b"%PDF-1.7"
+    assert len(requests) == 3
+
+
+def test_configured_export_extension_controls_native_document_rename(
+    provider_module,
+):
+    requests = []
+
+    def handler(request):
+        requests.append(request)
+        method = request.get_method()
+        if method == "GET":
+            query = _query(request)["q"][0]
+            if query == (
+                "'root' in parents and name = 'Doc.pdf' and trashed = false"
+            ):
+                return _json_response({"files": []})
+            assert "name = 'Doc'" in query
+            assert "mimeType = 'application/vnd.google-apps.document'" in query
+            return _json_response(
+                {
+                    "files": [
+                        {
+                            "id": "doc-id",
+                            "name": "Doc",
+                            "mimeType": "application/vnd.google-apps.document",
+                        }
+                    ]
+                }
+            )
+        assert method == "PATCH"
+        assert _request_path(request) == "/drive/v3/files/doc-id"
+        assert _json_body(request) == {"name": "New"}
+        return _json_response({"id": "doc-id"})
+
+    provider = _provider(
+        provider_module,
+        Transport(handler),
+        document_export_format="pdf",
+    )
+
+    provider.rename("/Doc.pdf", "/New.pdf")
+    assert len(requests) == 3
+
+    requests.clear()
+    with pytest.raises(
+        RemoteFileSystemError,
+        match="document names must end with '.pdf'",
+    ):
+        provider.rename("/Doc.pdf", "/New")
+    assert all(request.get_method() == "GET" for request in requests)
+
+
+def test_lookup_shared_export_extension_chooses_newest_native_document(
+    provider_module,
+):
+    def handler(request):
+        path = _request_path(request)
+        query = _query(request)
+        if path == "/drive/v3/files":
+            q = query["q"][0]
+            if q == "'root' in parents and name = 'Report.pdf' and trashed = false":
+                return _json_response({"files": []})
+            if "mimeType = 'application/vnd.google-apps.document'" in q:
+                return _json_response(
+                    {
+                        "files": [
+                            {
+                                "id": "doc-old",
+                                "name": "Report",
+                                "mimeType": "application/vnd.google-apps.document",
+                                "modifiedTime": "2026-01-01T00:00:00Z",
+                            }
+                        ]
+                    }
+                )
+            if "mimeType = 'application/vnd.google-apps.spreadsheet'" in q:
+                return _json_response(
+                    {
+                        "files": [
+                            {
+                                "id": "sheet-new",
+                                "name": "Report",
+                                "mimeType": "application/vnd.google-apps.spreadsheet",
+                                "modifiedTime": "2026-02-01T00:00:00Z",
+                            }
+                        ]
+                    }
+                )
+            raise AssertionError(q)
+        assert path == "/drive/v3/files/sheet-new/export"
+        assert query == {"mimeType": ["application/pdf"]}
+        return FakeResponse(b"%PDF")
+
+    provider = _provider(
+        provider_module,
+        Transport(handler),
+        document_export_format="pdf",
+        spreadsheet_export_format="pdf",
+    )
+    output = io.BytesIO()
+
+    assert provider.download_stream("/Report.pdf", output) == 4
+    assert output.getvalue() == b"%PDF"
+
+
+def test_upload_rejects_overwriting_native_document_with_export_only_format(
+    provider_module,
+):
+    def handler(request):
+        assert request.get_method() == "GET"
+        q = _query(request)["q"][0]
+        if q == "'root' in parents and name = 'Report.pdf' and trashed = false":
+            return _json_response({"files": []})
+        return _json_response(
+            {
+                "files": [
+                    {
+                        "id": "doc-id",
+                        "name": "Report",
+                        "mimeType": "application/vnd.google-apps.document",
+                    }
+                ]
+            }
+        )
+
+    provider = _provider(
+        provider_module,
+        Transport(handler),
+        document_export_format="pdf",
+    )
+
+    with pytest.raises(
+        RemoteFileSystemError,
+        match="cannot overwrite the native Google document",
+    ):
+        provider.upload_stream(io.BytesIO(b"%PDF"), "/Report.pdf")

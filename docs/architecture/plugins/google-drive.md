@@ -2,7 +2,7 @@
 
 ## Cel
 
-Wbudowana wtyczka `org.quickfile.google_drive` 1.8.0 integruje QuickFile z
+Wbudowana wtyczka `org.quickfile.google_drive` 1.9.0 integruje QuickFile z
 Google Drive jako **zdalny system plików** widoczny w istniejących panelach.
 Etap 1 (0.21.140) obejmował autoryzację OAuth 2.0, listowanie katalogów i
 pobieranie plików. Etap 2 (0.21.141) dodał wysyłanie plików (również wznawianie
@@ -34,7 +34,13 @@ foldery i skróty wybierają ten sam wpis w deterministycznej kolejności
 `modifiedTime`, na końcu identyfikator pliku). Etap 9 (0.21.148) dodaje
 kopiowanie linku udostępniania: metoda `RemoteFileSystem.get_share_link()`
 zwraca link `webViewLink` z Drive, a okno `Share...` pokazuje go w polu
-„Sharing link:” i kopiuje do schowka przyciskiem `Copy Link`.
+„Sharing link:” i kopiuje do schowka przyciskiem `Copy Link`. Etap 10
+(0.21.149) dodaje konfigurowalne formaty eksportu natywnych dokumentów
+(`document_export_format`, `spreadsheet_export_format`,
+`presentation_export_format`, `drawing_export_format`): wybrany format określa
+wirtualne rozszerzenie w panelach, typ MIME żądania `files.export`, wymagane
+rozszerzenie przy zmianie nazwy i walidację nadpisywania przez upload, a
+domyślnie pozostają `.docx`, `.xlsx`, `.pptx` i `.png`.
 
 Wtyczka używa zakresu `https://www.googleapis.com/auth/drive` i Google Drive
 REST API v3. Profil uwierzytelniony jeszcze w wersji 1.0.0 ma zapisany token
@@ -73,7 +79,20 @@ wartości z odblokowanego magazynu. Opcjonalne ustawienie `convert_uploads`
 (boolean, domyślnie wyłączone) włącza import nowych wysyłanych plików
 `.docx`/`.xlsx`/`.pptx`/`.png` do odpowiednio Dokumentów, Arkuszy, Prezentacji i
 Rysunków Google; jest to zwykłe ustawienie publiczne zapisywane w
-`settings.json`.
+`settings.json`. Cztery ustawienia typu `enum` wybierają format eksportu
+natywnych typów (zapisywane w `settings.json`):
+`document_export_format` (`docx`/`pdf`/`odt`/`rtf`/`txt`, domyślnie `docx`),
+`spreadsheet_export_format` (`xlsx`/`pdf`/`ods`/`csv`/`tsv`, domyślnie
+`xlsx`), `presentation_export_format` (`pptx`/`pdf`/`odp`/`txt`/`png`,
+domyślnie `pptx`) i `drawing_export_format` (`png`/`jpg`/`pdf`/`svg`,
+domyślnie `png`). Wybrany format zmienia wirtualne rozszerzenie nazwy w
+panelu, MIME eksportu, wymagane rozszerzenie przy zmianie nazwy oraz
+rozwiązywanie ścieżki; gdy kilka typów natywnych ma to samo rozszerzenie
+(np. Dokumenty i Arkusze ustawione na `.pdf`), wyszukiwanie pobiera wpisy
+wszystkich pasujących typów i wybiera kanoniczny według reguły duplikatów.
+Formaty eksportu spoza tabeli importu (`.docx`/`.xlsx`/`.pptx`/`.png`) służą
+tylko do pobierania, kopiowania i zmiany nazwy — nadpisanie nimi istniejącego
+dokumentu natywnego jest odrzucane czytelnym błędem.
 
 ## Adres i profile
 
@@ -132,7 +151,7 @@ odczytywać zapis z magazynu.
 
 ## Provider
 
-`plugins/org.quickfile.google_drive/1.8.0/gdrive_provider.py`:
+`plugins/org.quickfile.google_drive/1.9.0/gdrive_provider.py`:
 
 * `listdir()` — `files.list` z `q='<folder id>' in parents and trashed = false`,
   `pageSize=1000`, obsługa `nextPageToken` z ochroną przed powtórzonym
@@ -140,10 +159,12 @@ odczytywać zapis z magazynu.
   Zapytanie pobiera również `shortcutDetails(targetId, targetMimeType)`.
   Katalogi są sortowane przed plikami, a wpisy o pustej nazwie, `.`/`..` lub
   zawierające `/` bądź `\` są pomijane. Natywne dokumenty Google otrzymują w
-  panelu wirtualne rozszerzenie eksportu: Dokumenty `.docx`, Arkusze `.xlsx`,
-  Prezentacje `.pptx`, a Rysunki `.png` (rozszerzenie jest zawsze doklejane,
+  panelu wirtualne rozszerzenie skonfigurowanego eksportu: domyślnie Dokumenty
+  `.docx`, Arkusze `.xlsx`, Prezentacje `.pptx`, a Rysunki `.png`; inne
+  rozszerzenia wynikają z `*_export_format` w ustawieniach wtyczki
+  (`.pdf`, `.odt`, `.csv`, `.svg` itd.). Rozszerzenie jest zawsze doklejane,
   więc dokument nazwany w Drive `Raport.docx` pojawi się jako
-  `Raport.docx.docx`). Pozostałe typy natywne (np. formularze, skrypty)
+  `Raport.docx.docx`. Pozostałe typy natywne (np. formularze, skrypty)
   zachowują oryginalną nazwę.
 * Skróty Google Drive (`application/vnd.google-apps.shortcut`) są zwracane
   jako `RemoteEntry` z `is_symlink=True`. Provider pobiera metadane celu
@@ -195,9 +216,10 @@ odczytywać zapis z magazynu.
   binarnych przez `files.get?alt=media` fragmentami po 64 KiB, z postępem,
   checkpointami anulowania i wznawianiem od `offset` przez nagłówek HTTP
   `Range`. Natywne Dokumenty, Arkusze, Prezentacje i Rysunki są pobierane
-  przez `files.export` z odpowiednim typem MIME (DOCX/XLSX/PPTX/PNG), a
-  offset działa tak samo przez `Range` i pomijanie prefiksu, gdy Drive zwróci
-  cały plik. Provider trzyma blokadę na czas pobierania.
+  przez `files.export` z typem MIME wybranym w `*_export_format` (domyślnie
+  DOCX/XLSX/PPTX/PNG), a offset działa tak samo przez `Range` i pomijanie
+  prefiksu, gdy Drive zwróci cały plik. Provider trzyma blokadę na czas
+  pobierania.
 * `upload_stream()`/`upload_file()` — wysyłanie przez sesję resumable
   (`uploadType=resumable`): nowy plik zaczyna `POST /upload/drive/v3/files` z
   metadanymi `name`/`parents`/`mimeType`, istniejący jest aktualizowany przez
@@ -221,10 +243,10 @@ odczytywać zapis z magazynu.
   `PATCH /drive/v3/files/{id}` zmieniający `name`, a przy przenoszeniu między
   katalogami dodający `addParents`/`removeParents`; zmiana nazwy/przeniesienie
   katalogu lub skrótu czyści cache katalogów. Dla natywnego dokumentu nowa
-  nazwa musi kończyć się jego rozszerzeniem eksportu (np. `.docx`), które jest
-  zdejmowane przed zapisaniem `name` w Drive; brak rozszerzenia kończy się
-  czytelnym błędem. `remove()` — `DELETE /drive/v3/files/{id}` (dla katalogu
-  również czyści cache).
+  nazwa musi kończyć się skonfigurowanym rozszerzeniem eksportu (np. `.docx`
+  lub `.pdf`), które jest zdejmowane przed zapisaniem `name` w Drive; brak
+  rozszerzenia kończy się czytelnym błędem. `remove()` — `DELETE
+  /drive/v3/files/{id}` (dla katalogu również czyści cache).
 * `create_symlink()` — tworzy skrót Google Drive (`mimeType:
   application/vnd.google-apps.shortcut`) wskazujący istniejący plik lub
   katalog w tym samym providerze. Cel względny jest rozwiązywany względem
@@ -241,12 +263,14 @@ odczytywać zapis z magazynu.
   MIME Google (`document`/`spreadsheet`/`presentation`/`drawing`), nazwą bez
   rozszerzenia i `X-Upload-Content-Type` źródłowego formatu. Wysyłanie na
   ścieżkę istniejącego natywnego dokumentu (np. `/Report.docx` dla Dokumentu
-  `Report`) jest zawsze dozwolone i aktualizuje ten dokument przez `PATCH
-  /upload/drive/v3/files/{id}` z `mimeType` natywnego dokumentu, o ile
-  rozszerzenie ścieżki odpowiada jego formatowi eksportu. Wznowienie
-  `offset > 0` do natywnego dokumentu jest odrzucane; natywne typy bez eksportu
-  (np. formularze) nadal nie mogą być nadpisywane. Gdy opcja jest wyłączona,
-  upload `.docx`/`.xlsx`/`.pptx`/`.png` pozostaje zwykłym plikiem binarnym.
+  `Report`) jest dozwolone, gdy skonfigurowany format eksportu należy do
+  formatów importowalnych (`.docx`/`.xlsx`/`.pptx`/`.png`) i aktualizuje ten
+  dokument przez `PATCH /upload/drive/v3/files/{id}` z `mimeType` natywnego
+  dokumentu; formaty eksportu tylko do odczytu (np. `.pdf`, `.csv`, `.svg`)
+  kończą się błędem nadpisania. Wznowienie `offset > 0` do natywnego dokumentu
+  jest odrzucane; natywne typy bez eksportu (np. formularze) nadal nie mogą
+  być nadpisywane. Gdy opcja `convert_uploads` jest wyłączona, upload
+  `.docx`/`.xlsx`/`.pptx`/`.png` pozostaje zwykłym plikiem binarnym.
 * Udostępnianie — `list_permissions()` (paginacja `GET
   /drive/v3/files/{id}/permissions`, `supportsAllDrives=true`, `fields` z
   `id, type, role, emailAddress, domain, displayName, deleted, pendingOwner,
@@ -312,10 +336,13 @@ rozdziela opcje przez `split_secret_options()` i nie zapisuje sekretów do
   `create_symlink()` tworzy skrót Drive, a nie zwykły link POSIX; jego cel musi
   istnieć w aktywnym providerze (korzeń profilu lub Shared Drive), a skróty
   wskazujące poza ten korzeń są oznaczone jako uszkodzone.
-* Natywne dokumenty Google są pobierane i kopiowane przez eksport do
-  `.docx`/`.xlsx`/`.pptx`/`.png`; upload może nadpisać istniejący natywny
-  dokument tylko tym samym formatem eksportu (import z `convert_uploads`
-  tworzy nowe natywne dokumenty). Wznowienie uploadu od `offset > 0` do
+* Natywne dokumenty Google są pobierane i kopiowane przez eksport do formatu
+  wybranego w `*_export_format` (domyślnie `.docx`/`.xlsx`/`.pptx`/`.png`);
+  upload może nadpisać istniejący natywny dokument tylko wtedy, gdy jego
+  skonfigurowany format eksportu jest zarazem formatem importowalnym
+  (`.docx`/`.xlsx`/`.pptx`/`.png`; import z `convert_uploads` tworzy nowe
+  natywne dokumenty). Formaty eksportu `.pdf`, `.csv`, `.svg` itp. są tylko do
+  pobierania, kopiowania i zmiany nazwy. Wznowienie uploadu od `offset > 0` do
   natywnego dokumentu nie jest obsługiwane, a formularze, skrypty i inne
   nieobsługiwane typy natywne nadal nie mają eksportu ani importu i kończą
   operację czytelnym błędem.
@@ -368,7 +395,12 @@ rozdziela opcje przez `split_secret_options()` i nie zapisuje sekretów do
   wyświetlanej, zwijanie duplikatów w `listdir()`, paginacja zapytań wyszukania,
   spójny wybór folderu/skrótu folderowego i sekwencyjne usuwanie kanonicznych
   kopii, a także `get_share_link()` (ścieżka zwykła i przez skrót, walidacja
-  pustych i niebezpiecznych linków, odrzucenie korzenia bez sieci).
+  pustych i niebezpiecznych linków, odrzucenie korzenia bez sieci) oraz
+  konfigurowalne formaty eksportu natywnych dokumentów (rozszerzenia w
+  `listdir()`, eksport przez `files.export`, rozwiązywanie wspólnego
+  rozszerzenia kilku typów natywnych po kanonicznym wpisie, zmiana nazwy,
+  odrzucenie nadpisywania formatem tylko do odczytu i powrót do domyślnych
+  wartości przy nieprawidłowej opcji).
 * `tests/unit/test_remote_share_dialog.py` — walidacja odbiorcy i typu,
   normalizacja żądania, etykiety, tabela uprawnień, dodawanie/zmiana
   roli/usuwanie/odświeżanie, kopiowanie linku do schowka i raportowanie
