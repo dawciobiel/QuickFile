@@ -82,6 +82,22 @@ class RemoteSessionManager:
         if callable(listener) and listener not in self._session_listeners:
             self._session_listeners.append(listener)
 
+    def remove_session_listener(self, listener) -> None:
+        """Removes a callback registered with :meth:`add_session_listener`."""
+        try:
+            self._session_listeners.remove(listener)
+        except ValueError:
+            pass
+
+    def open_sessions(self) -> list[tuple[str, str, object]]:
+        """Returns ``(scheme, profile_name, filesystem)`` for open sessions."""
+        sessions = []
+        for (scheme, profile_name), filesystem in list(self._sessions.items()):
+            profile = self.profile_for(scheme, profile_name)
+            name = profile.name if profile is not None else profile_name
+            sessions.append((scheme, name, filesystem))
+        return sessions
+
     def _notify_session_opened(self, scheme: str, profile_name: str) -> None:
         for listener in list(self._session_listeners):
             try:

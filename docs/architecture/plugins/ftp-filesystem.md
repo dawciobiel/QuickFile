@@ -333,14 +333,30 @@ Kontrakt połączenia (`app/plugin_system/api.py`):
   `remote.checksum` (sumy kontrolne z metadanych), `remote.account_info`
   (informacje o koncie i limicie przez `account_info()`), `remote.revoke`
   (odwołanie autoryzacji OAuth przez `revoke_authorization()`),
-  `remote.resumable_upload` (trwała sesja uploadu przez parametr `session`) i
-  `remote.versions` (historia wersji plików). Host sprawdza je przez
+  `remote.resumable_upload` (trwała sesja uploadu przez parametr `session`),
+  `remote.versions` (historia wersji plików) i `remote.changes` (strumień
+  zmian do odświeżania paneli). Host sprawdza je przez
   `supports_capability(provider, capability)` zamiast pojedynczych metod
   `supports_*`; `supports_trash()` jest wyłącznie zgodnością dla starszych
   providerów (`True` nadal oznacza `remote.trash`). Provider FTP/FTPS/SFTP nie
   deklaruje żadnej z tych capabilities, więc host używa dla niego skanowania
-  drzewa, strumieniowego liczenia sum, zwykłego wznawiania z `.qfpart` i nie
-  próbuje odwoływać hasła,
+  drzewa, strumieniowego liczenia sum, zwykłego wznawiania z `.qfpart`, nie
+  próbuje odwoływać hasła ani odpytuje go o zmiany,
+* `RemoteFileSystem.changes_token()` i `list_changes(token, checkpoint)` —
+  kontrakt wykrywania zmian po stronie providera (capability `remote.changes`).
+  `changes_token()` zwraca nieprzejrzysty token oznaczający bieżący stan zmian,
+  a `list_changes()` zwraca `(nowy_token, ścieżki)`; ścieżki to znormalizowane
+  absolutne ścieżki zdalne, których dotyczyły zmiany, albo `["/"]`, gdy
+  dokładna ścieżka nie jest znana. Domyślne implementacje zgłaszają
+  `RemoteFileSystemError`. Host tworzy `RemoteChangesMonitor`
+  (`app/remote/changes.py`): przy starcie i otwarciu sesji pobiera token
+  bazowy w wątku tła, następnie cyklicznie (`remote_changes_poll_interval`,
+  domyślnie 15 s) odpytuje `list_changes()`, pomija sesje bez capability,
+  ignoruje błędy (logując je i pobierając ponownie token bazowy) oraz emituje
+  `changes_detected(scheme, profile, paths)`. `FolderBrowser` odświeża tylko
+  panele tej samej sesji, których bieżąca ścieżka pasuje do zmienionej ścieżki
+  (także gdy zmiana dotyczy rodzica lub gdy zmieniono `/`), a `MainWindow`
+  zatrzymuje monitor przy zamykaniu,
 * `RemoteAccountInfo` oraz `RemoteFileSystem.account_info()` i
   `revoke_authorization()` — kontrakt informacji o koncie (nazwa, e-mail,
   identyfikator, opcjonalny limit i zużycie w bajtach) oraz odwołania tokenu
@@ -1344,6 +1360,10 @@ okien w `DialogHandler` przechodzą przez `_resolve_remote_entry_for_dialog()`,
   zdalne dowiązanie katalogowe i zastąpienie dowiązania `.qfpart`.
 * `tests/unit/test_remote_transfer_dialog.py` — typ zadania, kierunek, limit
   prędkości, znacznik czasu oraz tryb przenoszenia okna transferu.
+* `tests/unit/test_remote_changes.py` — `RemoteChangesMonitor` (baseline,
+  emisja zmian, przesuwanie tokenu, reset po błędzie, filtrowanie po
+  capability, reakcja na otwarcie sesji, walidacja interwału) oraz odświeżanie
+  paneli przez `FolderBrowser` i domyślny kontrakt `remote.changes`.
 * `tests/unit/test_remote_upload_state.py` — trwały stan sesji uploadu
   (`remote_uploads.json`, atomowy zapis `0600`, filtrowanie sekretów), zapis i
   wznowienie sesji przez `RemoteTransferManager`, brak sesji dla providerów
