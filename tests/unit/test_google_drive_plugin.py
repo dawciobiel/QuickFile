@@ -20,6 +20,7 @@ import urllib.request
 import pytest
 
 from app.plugin_system.api import (
+    Capability,
     RemoteAuthenticationError,
     RemoteFileSystemError,
     RemotePermission,
@@ -4109,4 +4110,378 @@ def test_empty_trash_deletes_my_drive_or_shared_drive_trash_and_clears_caches(
     shared.empty_trash()
 
     assert _query(requests[1]) == {"driveId": ["drive-123"]}
+    assert len(requests) == 2
+
+
+def test_drive_declares_remote_capabilities(provider_module):
+    def handler(request):
+        raise AssertionError("capabilities must not touch the network")
+
+    provider = _provider(provider_module, Transport(handler))
+
+    assert provider.capabilities() == frozenset(
+        {
+            Capability.REMOTE_TRASH,
+            Capability.REMOTE_SEARCH,
+            Capability.REMOTE_CHECKSUM,
+        }
+    )
+    assert provider.supports(Capability.REMOTE_SEARCH) is True
+    assert provider.supports(Capability.REMOTE_CHECKSUM) is True
+    assert provider.supports(Capability.REMOTE_TRASH) is True
+    assert provider.supports_trash() is True
+
+
+def test_search_uses_drive_query_pagination_and_filters_results(
+    provider_module,
+):
+    requests = []
+
+    def handler(request):
+        requests.append(request)
+        path = _request_path(request)
+        query = _query(request)
+        if path == "/drive/v3/files/root":
+            assert query["fields"] == ["id"]
+            return _json_response({"id": "root-id"})
+        if path == "/drive/v3/files/folder-1":
+            assert query["fields"] == [provider_module.SHORTCUT_FIELDS]
+            return _json_response(
+                {
+                    "id": "folder-1",
+                    "name": "Docs",
+                    "mimeType": provider_module.FOLDER_MIME,
+                    "parents": ["root"],
+                    "trashed": False,
+                }
+            )
+        assert path == "/drive/v3/files"
+        assert query["q"] == [
+            "trashed = false and "
+            "mimeType != 'application/vnd.google-apps.folder' and "
+            "(name contains '.txt' or "
+            "mimeType contains 'application/vnd.google-apps.')"
+        ]
+        assert query["fields"] == [provider_module.SEARCH_FIELDS]
+        assert query["pageSize"] == ["1000"]
+        assert query["supportsAllDrives"] == ["true"]
+        assert query["includeItemsFromAllDrives"] == ["true"]
+        if query.get("pageToken") == ["page-2"]:
+            return _json_response(
+                {
+                    "files": [
+                        {
+                            "id": "beta",
+                            "name": "Beta.TXT",
+                            "mimeType": "text/plain",
+                            "size": "3",
+                            "parents": ["root"],
+                        }
+                    ]
+                }
+            )
+        return _json_response(
+            {
+                "files": [
+                    {
+                        "id": "alpha",
+                        "name": "alpha.txt",
+                        "mimeType": "text/plain",
+                        "size": "5",
+                        "modifiedTime": "2026-01-02T03:04:05Z",
+                        "parents": ["root"],
+                    },
+                    {
+                        "id": "hidden",
+                        "name": ".hidden.txt",
+                        "mimeType": "text/plain",
+                        "parents": ["root"],
+                    },
+                    {
+                        "id": "nested",
+                        "name": "nested.txt",
+                        "mimeType": "text/plain",
+                        "size": "4",
+                        "parents": ["folder-1"],
+                    },
+                    {
+                        "id": "secret",
+                        "name": "secret.txt",
+                        "mimeType": "text/plain",
+                        "parents": ["folder-1"],
+                    },
+                    {
+                        "id": "other",
+                        "name": "other.md",
+                        "mimeType": "text/plain",
+                        "parents": ["root"],
+                    },
+                    {
+                        "id": "folder",
+                        "name": "Docs",
+                        "mimeType": provider_module.FOLDER_MIME,
+                        "parents": ["root"],
+                    },
+                ],
+                "nextPageToken": "page-2",
+            }
+        )
+
+    provider = _provider(provider_module, Transport(handler))
+    checks = []
+
+    entries = provider.search(
+        "/",
+        {
+            "file_name": "*.txt",
+            "case_sensitive": False,
+            "extensions": ["txt"],
+            "extension_case_sensitive": False,
+            "include_hidden": False,
+            "exclude_paths": ["/Docs/secret.txt"],
+        },
+        checkpoint=lambda: checks.append(1),
+    )
+
+    assert [(entry.name, entry.path) for entry in entries] == [
+        ("alpha.txt", "/alpha.txt"),
+        ("Beta.TXT", "/Beta.TXT"),
+        ("nested.txt", "/Docs/nested.txt"),
+    ]
+    assert entries[0].size == 5
+    assert entries[0].modified_epoch > 0
+    assert entries[2].size == 4
+    assert checks
+    assert not any(
+        _query(request).get("alt") == ["media"] for request in requests
+    )
+
+
+def test_search_matches_native_documents_by_display_extension(
+    provider_module,
+):
+    def handler(request):
+        path = _request_path(request)
+        query = _query(request)
+        if path == "/drive/v3/files/root":
+            return _json_response({"id": "root-id"})
+        assert path == "/drive/v3/files"
+        assert query["q"] == [
+            "trashed = false and "
+            "mimeType != 'application/vnd.google-apps.folder' and "
+            "(name contains '.docx' or "
+            "mimeType contains 'application/vnd.google-apps.')"
+        ]
+        return _json_response(
+            {
+                "files": [
+                    {
+                        "id": "doc-1",
+                        "name": "Report",
+                        "mimeType": (
+                            "application/vnd.google-apps.document"
+                        ),
+                        "parents": ["root"],
+                    }
+                ]
+            }
+        )
+
+    provider = _provider(provider_module, Transport(handler))
+
+    entries = provider.search(
+        "/",
+        {"file_name": "*.docx", "case_sensitive": False},
+    )
+
+    assert [(entry.name, entry.path) for entry in entries] == [
+        ("Report.docx", "/Report.docx")
+    ]
+
+
+def test_search_resolves_file_shortcuts_and_skips_folder_shortcuts(
+    provider_module,
+):
+    metadata = {
+        "target-file": {
+            "id": "target-file",
+            "name": "real.txt",
+            "mimeType": "text/plain",
+            "size": "7",
+            "parents": ["root"],
+            "trashed": False,
+        },
+        "target-folder": {
+            "id": "target-folder",
+            "name": "Docs",
+            "mimeType": provider_module.FOLDER_MIME,
+            "parents": ["root"],
+            "trashed": False,
+        },
+    }
+
+    def handler(request):
+        path = _request_path(request)
+        query = _query(request)
+        if path == "/drive/v3/files/root":
+            return _json_response({"id": "root-id"})
+        if path.startswith("/drive/v3/files/"):
+            file_id = path.rsplit("/", 1)[1]
+            if file_id in metadata:
+                assert query["fields"] == [
+                    provider_module.SHORTCUT_FIELDS
+                ]
+                return _json_response(metadata[file_id])
+        assert path == "/drive/v3/files"
+        assert query["q"] == [
+            "trashed = false and "
+            "mimeType != 'application/vnd.google-apps.folder'"
+        ]
+        return _json_response(
+            {
+                "files": [
+                    {
+                        "id": "link-file",
+                        "name": "Link.txt",
+                        "mimeType": provider_module.SHORTCUT_MIME,
+                        "parents": ["root"],
+                        "shortcutDetails": {
+                            "targetId": "target-file",
+                            "targetMimeType": "text/plain",
+                        },
+                    },
+                    {
+                        "id": "link-folder",
+                        "name": "Docs Link",
+                        "mimeType": provider_module.SHORTCUT_MIME,
+                        "parents": ["root"],
+                        "shortcutDetails": {
+                            "targetId": "target-folder",
+                            "targetMimeType": (
+                                provider_module.FOLDER_MIME
+                            ),
+                        },
+                    },
+                ]
+            }
+        )
+
+    provider = _provider(provider_module, Transport(handler))
+
+    entries = provider.search("/", {"file_name": "*"})
+
+    assert len(entries) == 1
+    entry = entries[0]
+    assert entry.name == "Link.txt"
+    assert entry.path == "/Link.txt"
+    assert entry.is_symlink is True
+    assert entry.link_target == "/real.txt"
+    assert entry.is_broken_symlink is False
+    assert entry.size == 7
+
+
+def test_checksums_reads_drive_metadata_without_downloading_bytes(
+    provider_module,
+):
+    requests = []
+
+    def handler(request):
+        requests.append(request)
+        path = _request_path(request)
+        query = _query(request)
+        if path == "/drive/v3/files":
+            assert query["q"] == [
+                "'root' in parents and name = 'file.txt' and trashed = false"
+            ]
+            return _json_response(
+                {
+                    "files": [
+                        {
+                            "id": "file-1",
+                            "name": "file.txt",
+                            "mimeType": "text/plain",
+                            "size": "5",
+                            "parents": ["root"],
+                        }
+                    ]
+                }
+            )
+        assert path == "/drive/v3/files/file-1"
+        assert query == {
+            "fields": [provider_module.CHECKSUM_FIELDS],
+            "supportsAllDrives": ["true"],
+        }
+        return _json_response(
+            {
+                "id": "file-1",
+                "mimeType": "text/plain",
+                "md5Checksum": "AA" * 16,
+                "sha1Checksum": "BB" * 20,
+                "sha256Checksum": "CC" * 32,
+            }
+        )
+
+    provider = _provider(provider_module, Transport(handler))
+
+    assert provider.checksums(
+        "/file.txt", ["md5", "sha1", "sha256", "crc32"]
+    ) == {
+        "md5": ("aa" * 16),
+        "sha1": ("bb" * 20),
+        "sha256": ("cc" * 32),
+    }
+    assert provider.checksums("/file.txt") == {
+        "md5": ("aa" * 16),
+        "sha1": ("bb" * 20),
+        "sha256": ("cc" * 32),
+    }
+    assert not any(
+        _query(request).get("alt") == ["media"] for request in requests
+    )
+    assert len(requests) == 4
+
+    assert provider.checksums("/file.txt", ["crc32"]) == {}
+    assert len(requests) == 4
+
+
+def test_checksums_rejects_root_and_returns_empty_for_native_documents(
+    provider_module,
+):
+    requests = []
+
+    def handler(request):
+        requests.append(request)
+        path = _request_path(request)
+        if path == "/drive/v3/files":
+            query = _query(request)["q"][0]
+            if "name = 'Report.docx'" in query:
+                return _json_response({"files": []})
+            assert "name = 'Report'" in query
+            assert (
+                "mimeType = 'application/vnd.google-apps.document'"
+                in query
+            )
+            return _json_response(
+                {
+                    "files": [
+                        {
+                            "id": "doc-1",
+                            "name": "Report",
+                            "mimeType": (
+                                "application/vnd.google-apps.document"
+                            ),
+                            "parents": ["root"],
+                        }
+                    ]
+                }
+            )
+        raise AssertionError(f"unexpected request: {path}")
+
+    provider = _provider(provider_module, Transport(handler))
+
+    with pytest.raises(RemoteFileSystemError, match="root folder"):
+        provider.checksums("/", ["md5"])
+    assert requests == []
+
+    assert provider.checksums("/Report.docx", ["md5", "sha256"]) == {}
     assert len(requests) == 2

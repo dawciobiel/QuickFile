@@ -12,6 +12,7 @@ from __future__ import annotations
 import fnmatch
 import posixpath
 
+from app.plugin_system.api import Capability, supports_capability
 from app.remote.operation_support import RemoteOperationError
 from app.remote.paths import (
     RemotePathError,
@@ -50,15 +51,14 @@ class SearchOperationsMixin:
                     ).format(path=parsed.path)
                 )
 
-        pattern = self._search_pattern(task.options.get("file_name"))
+        raw_pattern = self._search_pattern(task.options.get("file_name"))
         case_sensitive = bool(
             task.options.get(
                 "file_name_case_sensitive",
                 task.options.get("case_sensitive", False),
             )
         )
-        if not case_sensitive:
-            pattern = pattern.casefold()
+        pattern = raw_pattern if case_sensitive else raw_pattern.casefold()
         extensions = self._search_extensions(
             task.options.get("extension")
         )
@@ -70,6 +70,131 @@ class SearchOperationsMixin:
             parsed, task.options.get("exclude_paths")
         )
 
+        found = None
+        search_method = getattr(provider, "search", None)
+        if (
+            supports_capability(provider, Capability.REMOTE_SEARCH)
+            and callable(search_method)
+        ):
+            found = self._provider_search(
+                task,
+                task_context,
+                parsed,
+                provider,
+                search_method,
+                raw_pattern,
+                pattern,
+                case_sensitive,
+                extensions,
+                extension_case_sensitive,
+                include_hidden,
+                excluded,
+            )
+        if found is None:
+            found = self._scan_search(
+                task,
+                task_context,
+                parsed,
+                provider,
+                pattern,
+                case_sensitive,
+                extensions,
+                extension_case_sensitive,
+                include_hidden,
+                excluded,
+            )
+
+        if progress_callback is not None:
+            progress_callback(100)
+        return {
+            "action": "search",
+            "path": str(parsed),
+            "count": found,
+        }
+
+    def _provider_search(
+        self,
+        task,
+        task_context,
+        parsed,
+        provider,
+        search_method,
+        raw_pattern,
+        pattern,
+        case_sensitive,
+        extensions,
+        extension_case_sensitive,
+        include_hidden,
+        excluded,
+    ):
+        options = {
+            "file_name": raw_pattern,
+            "case_sensitive": case_sensitive,
+            "extensions": list(extensions),
+            "extension_case_sensitive": extension_case_sensitive,
+            "include_hidden": include_hidden,
+            "exclude_paths": sorted(excluded),
+        }
+        results = search_method(
+            parsed.path,
+            options,
+            checkpoint=lambda: self._checkpoint(task_context),
+        )
+        entries = list(results or ())
+        found = 0
+        seen = set()
+        task.set_details(str(parsed))
+        for entry in entries:
+            self._checkpoint(task_context)
+            name = getattr(entry, "name", "")
+            if not isinstance(name, str) or not name:
+                continue
+            if not include_hidden and name.startswith("."):
+                continue
+            if getattr(entry, "is_dir", False):
+                continue
+            path = normalize_remote_path(getattr(entry, "path", ""))
+            if not self._search_path_under(parsed.path, path):
+                continue
+            if not self._search_entry_matches(
+                name,
+                path,
+                pattern,
+                case_sensitive,
+                extensions,
+                extension_case_sensitive,
+                excluded,
+            ):
+                continue
+            if path in seen:
+                continue
+            seen.add(path)
+            found += 1
+            emit = getattr(task, "emit_data_event", None)
+            if callable(emit):
+                emit(
+                    "item_found",
+                    {
+                        "path": build_remote_path(
+                            parsed.scheme, parsed.profile, path
+                        )
+                    },
+                )
+        return found
+
+    def _scan_search(
+        self,
+        task,
+        task_context,
+        parsed,
+        provider,
+        pattern,
+        case_sensitive,
+        extensions,
+        extension_case_sensitive,
+        include_hidden,
+        excluded,
+    ):
         pending = [parsed.path]
         visited = {parsed.path}
         found = 0
@@ -88,19 +213,21 @@ class SearchOperationsMixin:
                 if not include_hidden and name.startswith("."):
                     continue
                 path = normalize_remote_path(entry.path)
-                if self._search_path_excluded(path, excluded):
-                    continue
                 if entry.is_dir:
+                    if self._search_path_excluded(path, excluded):
+                        continue
                     if not entry.is_symlink and path not in visited:
                         visited.add(path)
                         pending.append(path)
                     continue
-                if not self._search_name_matches(
-                    name, pattern, case_sensitive
-                ):
-                    continue
-                if not self._search_extension_matches(
-                    name, extensions, extension_case_sensitive
+                if not self._search_entry_matches(
+                    name,
+                    path,
+                    pattern,
+                    case_sensitive,
+                    extensions,
+                    extension_case_sensitive,
+                    excluded,
                 ):
                     continue
                 url = build_remote_path(
@@ -110,14 +237,33 @@ class SearchOperationsMixin:
                 emit = getattr(task, "emit_data_event", None)
                 if callable(emit):
                     emit("item_found", {"path": url})
+        return found
 
-        if progress_callback is not None:
-            progress_callback(100)
-        return {
-            "action": "search",
-            "path": str(parsed),
-            "count": found,
-        }
+    def _search_entry_matches(
+        self,
+        name,
+        path,
+        pattern,
+        case_sensitive,
+        extensions,
+        extension_case_sensitive,
+        excluded,
+    ):
+        if self._search_path_excluded(path, excluded):
+            return False
+        if not self._search_name_matches(name, pattern, case_sensitive):
+            return False
+        return self._search_extension_matches(
+            name, extensions, extension_case_sensitive
+        )
+
+    @staticmethod
+    def _search_path_under(start, path):
+        if not path or path == "/":
+            return False
+        if start == "/":
+            return True
+        return path.startswith(start.rstrip("/") + "/")
 
     @staticmethod
     def _search_pattern(value):

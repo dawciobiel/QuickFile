@@ -25,8 +25,56 @@ class Capability:
     ARCHIVE_CREATE = "archive.create"
     #: Plugin can unpack an archive. Handles ``extract_archive``.
     ARCHIVE_EXTRACT = "archive.extract"
+    #: Remote provider can move entries to a recoverable trash.
+    REMOTE_TRASH = "remote.trash"
+    #: Remote provider can search server-side through ``search()``.
+    REMOTE_SEARCH = "remote.search"
+    #: Remote provider can return checksums from metadata in ``checksums()``.
+    REMOTE_CHECKSUM = "remote.checksum"
 
-    ALL = frozenset({ARCHIVE_CREATE, ARCHIVE_EXTRACT})
+    ALL = frozenset(
+        {
+            ARCHIVE_CREATE,
+            ARCHIVE_EXTRACT,
+            REMOTE_TRASH,
+            REMOTE_SEARCH,
+            REMOTE_CHECKSUM,
+        }
+    )
+
+
+def supports_capability(provider, capability: str) -> bool:
+    """Returns whether a remote provider declares ``capability``.
+
+    Providers normally expose ``RemoteFileSystem.capabilities()``. The helper
+    accepts legacy providers and test doubles that only implement
+    ``supports_trash()`` and ignores mock attributes that are not real
+    capability collections.
+    """
+    checker = getattr(provider, "supports", None)
+    if callable(checker):
+        try:
+            result = checker(capability)
+        except Exception:  # noqa: BLE001 - treat a broken provider as legacy
+            result = None
+        if isinstance(result, bool):
+            return result
+    capabilities = getattr(provider, "capabilities", None)
+    if callable(capabilities):
+        try:
+            declared = capabilities()
+        except Exception:  # noqa: BLE001 - treat a broken provider as legacy
+            declared = None
+        if isinstance(declared, (set, frozenset, list, tuple)):
+            return capability in declared
+    if capability == Capability.REMOTE_TRASH:
+        supports_trash = getattr(provider, "supports_trash", None)
+        if callable(supports_trash):
+            try:
+                return supports_trash() is True
+            except Exception:  # noqa: BLE001 - unsupported capability
+                return False
+    return False
 
 
 class TaskCancelled(Exception):
@@ -557,14 +605,78 @@ class RemoteFileSystem(ABC):
             "This remote file system does not support deletion."
         )
 
+    def capabilities(self) -> frozenset[str]:
+        """Returns the remote capabilities this provider declares.
+
+        Providers advertise optional server-side behaviour with constants from
+        :class:`Capability` instead of adding one ``supports_*`` method per
+        feature. A legacy provider that only overrides :meth:`supports_trash`
+        still reports :attr:`Capability.REMOTE_TRASH` here, so older plugins
+        keep working without changes.
+        """
+        capabilities = set()
+        if type(self).supports_trash is not RemoteFileSystem.supports_trash:
+            try:
+                if self.supports_trash() is True:
+                    capabilities.add(Capability.REMOTE_TRASH)
+            except Exception:  # noqa: BLE001 - legacy check must not crash
+                pass
+        return frozenset(capabilities)
+
+    def supports(self, capability: str) -> bool:
+        """Returns whether this provider declares one capability."""
+        return capability in self.capabilities()
+
+    def search(self, path: str, options: Optional[Dict[str, Any]] = None,
+               checkpoint: Optional[Callable[[], None]] = None
+               ) -> list[RemoteEntry]:
+        """Searches below ``path`` using provider-side indexes when possible.
+
+        ``options`` carries the normalized search filters: ``file_name`` (an
+        fnmatch pattern), ``case_sensitive``, ``extensions``,
+        ``extension_case_sensitive``, ``include_hidden`` and ``exclude_paths``
+        (normalized absolute remote paths). Providers declaring
+        :attr:`Capability.REMOTE_SEARCH` return matching file entries; the
+        host still rechecks every filter. Providers without the capability
+        keep the default error and the host falls back to scanning the tree
+        with :meth:`listdir`.
+        """
+        raise RemoteFileSystemError(
+            "This remote file system does not support search."
+        )
+
+    def checksums(self, path: str,
+                  algorithms: Optional[list[str]] = None
+                  ) -> Dict[str, str]:
+        """Returns checksum hex digests available in provider metadata.
+
+        ``algorithms`` is the list requested by the host (``crc32``, ``md5``,
+        ``sha1`` and ``sha256``); ``None`` asks for every algorithm the
+        provider can expose. Providers declaring
+        :attr:`Capability.REMOTE_CHECKSUM` return a mapping that may contain
+        only the available algorithms, for example when a native document has
+        no provider checksum. The host streams the file for missing
+        algorithms.
+        """
+        raise RemoteFileSystemError(
+            "This remote file system does not provide checksum metadata."
+        )
+
     def supports_trash(self) -> bool:
         """Returns whether the provider exposes a recoverable trash.
 
-        Providers with a trash override this to return ``True`` and implement
-        :meth:`trash`, :meth:`list_trash`, :meth:`restore_from_trash`,
-        :meth:`delete_from_trash` and :meth:`empty_trash`. Older providers keep
-        the default ``False`` and continue to use permanent :meth:`remove`.
+        Deprecated: new code checks :attr:`Capability.REMOTE_TRASH` through
+        :meth:`capabilities` or :func:`supports_capability`. Providers with a
+        trash implement :meth:`trash`, :meth:`list_trash`,
+        :meth:`restore_from_trash`, :meth:`delete_from_trash` and
+        :meth:`empty_trash`; older providers keep the default ``False`` and
+        continue to use permanent :meth:`remove`.
         """
+        if type(self).capabilities is not RemoteFileSystem.capabilities:
+            try:
+                return Capability.REMOTE_TRASH in self.capabilities()
+            except Exception:  # noqa: BLE001 - keep older callers safe
+                return False
         return False
 
     def trash(self, path: str, is_dir: bool = False) -> None:

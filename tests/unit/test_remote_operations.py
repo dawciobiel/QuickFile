@@ -24,11 +24,13 @@ from pyftpdlib.handlers import FTPHandler
 from pyftpdlib.servers import FTPServer
 
 from app.plugin_system.api import (
+    Capability,
     RemoteAuthenticationError,
     RemoteEntry,
     RemoteFileSystem,
     RemoteFileSystemError,
     RemoteOperationCancelled,
+    supports_capability,
 )
 from app.remote.operations import RemoteOperationError, RemoteOperationManager
 from tests.plugin_helpers import get_latest_plugin_path
@@ -1055,6 +1057,151 @@ def test_calculate_checksum_streams_remote_files_without_local_io(mocker):
     assert sessions.closed == []
 
 
+class _MetadataChecksumProvider(_ChecksumProvider):
+    def __init__(self, files, entries, metadata, capabilities=None):
+        super().__init__(files, entries)
+        self.metadata = metadata
+        self.capabilities_value = capabilities
+        self.checksum_calls = []
+
+    def capabilities(self):
+        if self.capabilities_value is not None:
+            return self.capabilities_value
+        return frozenset({Capability.REMOTE_CHECKSUM})
+
+    def checksums(self, path, algorithms=None):
+        self.checksum_calls.append((path, list(algorithms or [])))
+        return dict(self.metadata.get(path, {}))
+
+
+def test_calculate_checksum_uses_metadata_and_streams_only_missing_files():
+    files = {
+        "/alpha.txt": b"hello",
+        "/dir/beta.bin": b"\x00\x01\x02\x03\x04",
+    }
+    alpha = files["/alpha.txt"]
+    provider = _MetadataChecksumProvider(
+        files,
+        {
+            "/": [RemoteEntry("alpha.txt", "/alpha.txt", False, 5)],
+            "/dir": [RemoteEntry("beta.bin", "/dir/beta.bin", False, 5)],
+        },
+        {
+            "/alpha.txt": {
+                "MD5": hashlib.md5(alpha).hexdigest().upper(),
+                "sha-1": hashlib.sha1(alpha).hexdigest(),
+            }
+        },
+    )
+    manager = RemoteOperationManager(_SessionManager(provider))
+    task = _Task(
+        ["ftp://Test/alpha.txt", "ftp://Test/dir/beta.bin"],
+        None,
+        {"action": "calculate_checksum", "algorithms": ["md5", "sha1"]},
+    )
+    progress = []
+
+    result = manager.execute(task, progress_callback=progress.append)
+
+    assert result["results"]["ftp://Test/alpha.txt"] == {
+        "md5": hashlib.md5(alpha).hexdigest(),
+        "sha1": hashlib.sha1(alpha).hexdigest(),
+    }
+    assert result["results"]["ftp://Test/dir/beta.bin"] == _expected_digests(
+        files["/dir/beta.bin"], ["md5", "sha1"]
+    )
+    assert provider.streamed == ["/dir/beta.bin"]
+    assert provider.checksum_calls == [
+        ("/alpha.txt", ["md5", "sha1"]),
+        ("/dir/beta.bin", ["md5", "sha1"]),
+    ]
+    assert progress == [50, 90, 99, 100]
+
+
+def test_calculate_checksum_merges_partial_metadata_with_streamed_digest():
+    data = b"hello world"
+    provider = _MetadataChecksumProvider(
+        {"/file.txt": data},
+        {"/": [RemoteEntry("file.txt", "/file.txt", False, len(data))]},
+        {"/file.txt": {"md5": "0" * 32}},
+    )
+    manager = RemoteOperationManager(_SessionManager(provider))
+
+    result = manager.execute(
+        _Task(
+            ["ftp://Test/file.txt"],
+            None,
+            {
+                "action": "calculate_checksum",
+                "algorithms": ["md5", "sha256"],
+            },
+        )
+    )
+
+    assert result["results"]["ftp://Test/file.txt"] == {
+        "md5": "0" * 32,
+        "sha256": hashlib.sha256(data).hexdigest(),
+    }
+    assert provider.streamed == ["/file.txt"]
+
+
+def test_calculate_checksum_metadata_only_still_saves_remote_file():
+    data = b"hello"
+    md5 = hashlib.md5(data).hexdigest()
+    provider = _MetadataChecksumProvider(
+        {"/alpha.txt": data},
+        {"/": [RemoteEntry("alpha.txt", "/alpha.txt", False, 5)]},
+        {"/alpha.txt": {"md5": md5}},
+    )
+    manager = RemoteOperationManager(_SessionManager(provider))
+
+    result = manager.execute(
+        _Task(
+            ["ftp://Test/alpha.txt"],
+            None,
+            {
+                "action": "calculate_checksum",
+                "algorithm": "md5",
+                "save_to_file": True,
+            },
+        )
+    )
+
+    assert result["results"]["ftp://Test/alpha.txt"] == {"md5": md5}
+    assert provider.streamed == []
+    assert provider.uploaded == [
+        (
+            "/alpha.txt.checksum",
+            f"{md5}  alpha.txt\n".encode("utf-8"),
+        )
+    ]
+
+
+def test_calculate_checksum_falls_back_when_metadata_returns_nothing():
+    data = b"hello"
+    provider = _MetadataChecksumProvider(
+        {"/alpha.txt": data},
+        {"/": [RemoteEntry("alpha.txt", "/alpha.txt", False, 5)]},
+        {"/alpha.txt": {"sha1": hashlib.sha1(data).hexdigest()}},
+        capabilities=frozenset(),
+    )
+    manager = RemoteOperationManager(_SessionManager(provider))
+
+    result = manager.execute(
+        _Task(
+            ["ftp://Test/alpha.txt"],
+            None,
+            {"action": "calculate_checksum", "algorithm": "sha1"},
+        )
+    )
+
+    assert result["results"]["ftp://Test/alpha.txt"] == {
+        "sha1": hashlib.sha1(data).hexdigest()
+    }
+    assert provider.streamed == ["/alpha.txt"]
+    assert provider.checksum_calls == []
+
+
 def test_calculate_checksum_saves_remote_checksum_files_without_local_io(
     mocker,
 ):
@@ -1440,6 +1587,27 @@ class _SearchProvider:
         self.closed += 1
 
 
+class _SearchCapabilityProvider(_SearchProvider):
+    def __init__(self, entries, results=None, capabilities=None):
+        super().__init__(entries)
+        self.results = list(results or [])
+        self.capabilities_value = capabilities
+        self.search_calls = []
+        self.search_checkpoints = 0
+
+    def capabilities(self):
+        if self.capabilities_value is not None:
+            return self.capabilities_value
+        return frozenset({Capability.REMOTE_SEARCH})
+
+    def search(self, path, options=None, checkpoint=None):
+        self.search_calls.append((path, dict(options or {})))
+        if callable(checkpoint):
+            self.search_checkpoints += 1
+            checkpoint()
+        return list(self.results)
+
+
 def _search_tree():
     return {
         "/": [
@@ -1702,6 +1870,150 @@ def test_search_streams_from_the_real_ftp_provider(
         "ftp://Test/subdir/deep/inner.txt",
     }
     assert result["count"] == 3
+
+
+def test_search_uses_provider_side_search_and_rechecks_filters():
+    entries = {
+        "/": [RemoteEntry("pub", "/pub", True)],
+    }
+    results = [
+        RemoteEntry("ok.txt", "/pub/ok.txt", False, 2),
+        RemoteEntry(".hidden.txt", "/pub/.hidden.txt", False, 2),
+        RemoteEntry("secret.txt", "/pub/secret/secret.txt", False, 2),
+        RemoteEntry("outside.txt", "/public/outside.txt", False, 2),
+        RemoteEntry("nested.txt", "/pub/sub/nested.txt", False, 2),
+        RemoteEntry("folder.txt", "/pub/folder.txt", True),
+        RemoteEntry("ok.txt", "/pub/ok.txt", False, 2),
+        RemoteEntry("Beta.TXT", "/pub/Beta.TXT", False, 2),
+        RemoteEntry("notes.md", "/pub/notes.md", False, 2),
+    ]
+    provider = _SearchCapabilityProvider(entries, results=results)
+    manager = RemoteOperationManager(_SessionManager(provider))
+    task = _Task(
+        ["ftp://Test/pub"],
+        None,
+        {
+            "action": "search",
+            "file_name": "*.txt",
+            "include_hidden": False,
+            "exclude_paths": ["ftp://Test/pub/secret", "other.md"],
+            "extension": ".txt, md",
+        },
+    )
+    progress = []
+
+    result = manager.execute(task, progress_callback=progress.append)
+
+    assert result == {
+        "action": "search",
+        "path": "ftp://Test/pub",
+        "count": 3,
+    }
+    assert _search_urls(task) == [
+        "ftp://Test/pub/ok.txt",
+        "ftp://Test/pub/sub/nested.txt",
+        "ftp://Test/pub/Beta.TXT",
+    ]
+    assert provider.listings == ["/"]
+    assert provider.search_calls == [
+        (
+            "/pub",
+            {
+                "file_name": "*.txt",
+                "case_sensitive": False,
+                "extensions": ["txt", "md"],
+                "extension_case_sensitive": False,
+                "include_hidden": False,
+                "exclude_paths": ["/pub/other.md", "/pub/secret"],
+            },
+        )
+    ]
+    assert provider.search_checkpoints == 1
+    assert progress == [100]
+    assert provider.closed == 0
+
+
+def test_search_keeps_empty_provider_result_without_tree_fallback():
+    provider = _SearchCapabilityProvider({}, results=[])
+    manager = RemoteOperationManager(_SessionManager(provider))
+    task = _Task(
+        ["ftp://Test/"],
+        None,
+        {"action": "search", "file_name": "*"},
+    )
+
+    result = manager.execute(task)
+
+    assert result == {
+        "action": "search",
+        "path": "ftp://Test/",
+        "count": 0,
+    }
+    assert provider.search_calls == [
+        (
+            "/",
+            {
+                "file_name": "*",
+                "case_sensitive": False,
+                "extensions": [],
+                "extension_case_sensitive": False,
+                "include_hidden": True,
+                "exclude_paths": [],
+            },
+        )
+    ]
+    assert provider.listings == []
+    assert task.events == []
+
+
+def test_search_falls_back_to_tree_when_provider_lacks_capability():
+    provider = _SearchCapabilityProvider(
+        {
+            "/": [
+                RemoteEntry("root.txt", "/root.txt", False, 1),
+                RemoteEntry("sub", "/sub", True),
+            ],
+            "/sub": [
+                RemoteEntry("child.txt", "/sub/child.txt", False, 2),
+            ],
+        },
+        results=[RemoteEntry("ignored.txt", "/ignored.txt", False, 2)],
+        capabilities=frozenset(),
+    )
+    manager = RemoteOperationManager(_SessionManager(provider))
+    task = _Task(
+        ["ftp://Test/"],
+        None,
+        {"action": "search", "file_name": "*.txt"},
+    )
+
+    result = manager.execute(task)
+
+    assert result["count"] == 2
+    assert _search_urls(task) == [
+        "ftp://Test/root.txt",
+        "ftp://Test/sub/child.txt",
+    ]
+    assert provider.search_calls == []
+    assert provider.listings == ["/", "/sub"]
+
+
+def test_search_provider_failure_propagates_as_remote_operation_error():
+    class _FailingSearchProvider(_SearchCapabilityProvider):
+        def search(self, path, options=None, checkpoint=None):
+            raise RemoteFileSystemError("Drive search failed")
+
+    provider = _FailingSearchProvider({})
+    manager = RemoteOperationManager(_SessionManager(provider))
+
+    with pytest.raises(RemoteOperationError, match="Drive search failed"):
+        manager.execute(
+            _Task(
+                ["ftp://Test/"],
+                None,
+                {"action": "search", "file_name": "*"},
+            )
+        )
 
 
 class _CompareProvider:
@@ -2080,8 +2392,10 @@ class _TrashProvider:
             ],
         }
 
-    def supports_trash(self):
-        return self.supports
+    def capabilities(self):
+        if self.supports:
+            return frozenset({Capability.REMOTE_TRASH})
+        return frozenset()
 
     def listdir(self, path):
         self.listings.append(path)
@@ -2176,3 +2490,39 @@ def test_trash_can_be_cancelled_before_the_first_entry():
         )
 
     assert provider.trashed == []
+
+
+class _LegacyTrashFileSystem(RemoteFileSystem):
+    def supports_trash(self):
+        return True
+
+    def _listdir(self, path):
+        return []
+
+
+class _CapabilityOnlyFileSystem(RemoteFileSystem):
+    def capabilities(self):
+        return frozenset({Capability.REMOTE_TRASH})
+
+    def _listdir(self, path):
+        return []
+
+
+def test_remote_capabilities_replace_legacy_supports_trash_reads():
+    legacy = _LegacyTrashFileSystem({})
+    modern = _CapabilityOnlyFileSystem({})
+
+    assert legacy.capabilities() == frozenset({Capability.REMOTE_TRASH})
+    assert legacy.supports(Capability.REMOTE_TRASH) is True
+    assert modern.supports(Capability.REMOTE_TRASH) is True
+    assert modern.supports_trash() is True
+    assert supports_capability(modern, Capability.REMOTE_TRASH) is True
+    assert supports_capability(modern, Capability.REMOTE_SEARCH) is False
+    assert supports_capability(legacy, Capability.REMOTE_TRASH) is True
+    assert supports_capability(object(), Capability.REMOTE_TRASH) is False
+
+    class LegacyDouble:
+        def supports_trash(self):
+            return True
+
+    assert supports_capability(LegacyDouble(), Capability.REMOTE_TRASH) is True

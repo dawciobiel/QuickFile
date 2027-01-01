@@ -17,9 +17,11 @@ from __future__ import annotations
 import posixpath
 
 from app.plugin_system.api import (
+    Capability,
     RemoteAuthenticationError,
     RemoteFileSystemError,
     RemoteOperationCancelled,
+    supports_capability,
 )
 from app.remote.checksum_operations import ChecksumOperationsMixin
 from app.remote.compare_operations import CompareOperationsMixin
@@ -346,8 +348,7 @@ class RemoteOperationManager(
             if parsed.path == "/":
                 raise self._root_error()
             provider = self._provider_for(parsed)
-            supports_trash = getattr(provider, "supports_trash", None)
-            if not callable(supports_trash) or supports_trash() is not True:
+            if not supports_capability(provider, Capability.REMOTE_TRASH):
                 raise RemoteOperationError(
                     translation_manager.translate(
                         "RemoteOperation",
