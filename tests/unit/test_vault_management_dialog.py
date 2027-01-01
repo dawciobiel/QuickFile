@@ -12,7 +12,12 @@ from unittest.mock import MagicMock
 import pytest
 from PyQt6.QtWidgets import QMessageBox
 
-from app.remote.profiles import RemoteProfile
+from app.plugin_system.api import (
+    Capability,
+    RemoteFileSystem,
+    RemoteFileSystemError,
+)
+from app.remote.profiles import RemoteProfile, RemoteProfileStore
 from app.remote.session import RemoteSessionManager
 from app.remote.vault import RemotePasswordVault, RemoteVaultError
 from ui import vault_management_dialog
@@ -230,3 +235,130 @@ def test_the_unlock_button_uses_the_system_keychain(
 
     assert manager.vault_unlocked() is True
     assert dialog.entries_list.count() == 1
+
+
+class FakeOAuthSettingsManager:
+    def __init__(self):
+        self.settings = {}
+
+    def get_setting(self, key, default=None):
+        return self.settings.get(key, default)
+
+    def set_setting(self, key, value):
+        self.settings[key] = value
+
+
+class FakeOAuthProvider(RemoteFileSystem):
+    def __init__(self, profile, password, plugin):
+        super().__init__(profile, password)
+        self.password = password
+        self.plugin = plugin
+        self.closed = False
+
+    def _listdir(self, path):
+        return []
+
+    def capabilities(self):
+        return frozenset({Capability.REMOTE_REVOKE})
+
+    def revoke_authorization(self):
+        if self.plugin.error is not None:
+            raise self.plugin.error
+        self.plugin.revoked.append(self.password)
+
+    def close(self):
+        self.closed = True
+
+
+class FakeOAuthPlugin:
+    def __init__(self):
+        self.revoked = []
+        self.providers = []
+        self.error = None
+
+
+class FakeOAuthPluginManager:
+    def __init__(self, plugin):
+        self.plugin = plugin
+
+    def get_remote_filesystem_plugin(self, scheme):
+        return self.plugin if scheme == "gdrive" else None
+
+
+def _oauth_manager(tmp_path):
+    settings = FakeOAuthSettingsManager()
+    store = RemoteProfileStore(settings)
+    profile = store.save(RemoteProfile("Drive", "gdrive", "", 0))
+    plugin = FakeOAuthPlugin()
+    plugin.create_filesystem = lambda profile, password: _record_provider(
+        plugin, profile, password
+    )
+    # Google Drive is OAuth; the fake plugin advertises the same auth mode.
+    plugin.get_auth_mode = lambda scheme: (
+        "oauth" if scheme == "gdrive" else "password"
+    )
+    vault = RemotePasswordVault(str(tmp_path / "secrets.vault"))
+    manager = RemoteSessionManager(
+        FakeOAuthPluginManager(plugin), store, vault
+    )
+    return manager, profile, plugin
+
+
+def _record_provider(plugin, profile, password):
+    provider = FakeOAuthProvider(profile, password, plugin)
+    plugin.providers.append(provider)
+    return provider
+
+
+def test_removing_an_oauth_credential_revokes_its_token(
+    qtbot, tmp_path, monkeypatch
+):
+    manager, profile, plugin = _oauth_manager(tmp_path)
+    manager.create_vault("master-secret")
+    manager.remember_password(profile, "credential-json")
+    monkeypatch.setattr(
+        QMessageBox,
+        "question",
+        staticmethod(lambda *args, **kwargs: QMessageBox.StandardButton.Yes),
+    )
+    dialog = VaultManagementDialog(None, manager)
+    qtbot.addWidget(dialog)
+    dialog.entries_list.setCurrentRow(0)
+
+    dialog.remove_button.click()
+
+    assert plugin.revoked == ["credential-json"]
+    assert plugin.providers[0].closed is True
+    assert manager.saved_password_entries() == []
+    assert dialog.entries_list.count() == 0
+
+
+def test_revocation_failure_still_removes_the_local_credential(
+    qtbot, tmp_path, monkeypatch
+):
+    manager, profile, plugin = _oauth_manager(tmp_path)
+    manager.create_vault("master-secret")
+    manager.remember_password(profile, "credential-json")
+    plugin.error = RemoteFileSystemError("revocation unavailable")
+    warnings = []
+    monkeypatch.setattr(
+        QMessageBox,
+        "question",
+        staticmethod(lambda *args, **kwargs: QMessageBox.StandardButton.Yes),
+    )
+    monkeypatch.setattr(
+        QMessageBox,
+        "warning",
+        staticmethod(lambda *args, **kwargs: warnings.append(args)),
+    )
+    dialog = VaultManagementDialog(None, manager)
+    qtbot.addWidget(dialog)
+    dialog.entries_list.setCurrentRow(0)
+
+    dialog.remove_button.click()
+
+    assert manager.saved_password_entries() == []
+    assert dialog.entries_list.count() == 0
+    assert len(warnings) == 1
+    assert "revocation unavailable" in warnings[0][2]
+    assert plugin.providers[0].closed is True

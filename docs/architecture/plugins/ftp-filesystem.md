@@ -175,10 +175,14 @@ Magazyn (`RemotePasswordVault` w `app/remote/vault.py`) jest osobnym plikiem
 * **Zarządzanie.** `Options → Manage Saved Passwords...` otwiera
   `VaultManagementDialog`. Dialog tworzy magazyn, odblokowuje go hasłem
   głównym, pokazuje listę profili z zapisanymi hasłami (nigdy samych haseł),
-  usuwa pojedynczy wpis po potwierdzeniu, zmienia hasło główne bez ponownego
-  szyfrowania danych i po potwierdzeniu usuwa cały plik magazynu. Usunięcie
-  magazynu działa także, gdy jest zablokowany — to jedyna droga wyjścia po
-  zapomnieniu hasła głównego.
+  usuwa pojedynczy wpis po potwierdzeniu (dla wpisu OAuth najpierw kasuje go
+  lokalnie, a potem próbuje odwołać token przez providera i pokazuje
+  ostrzeżenie, jeśli odwołanie się nie udało, bez przywracania wpisu), zmienia
+  hasło główne bez ponownego szyfrowania danych i po potwierdzeniu usuwa cały
+  plik magazynu. Usunięcie odblokowanego magazynu próbuje odwołać wszystkie
+  zapisane tokeny OAuth (błędy trafiają do logu), a usunięcie zablokowanego
+  magazynu nadal działa i jest jedyną drogą wyjścia po zapomnieniu hasła
+  głównego.
 
 Magazyn chroni przed odczytem plików konfiguracji przez inne konto, wyciekiem
 przez backup lub synchronizację dysku oraz kradzieżą nośnika. Nie chroni przed
@@ -321,13 +325,23 @@ Kontrakt połączenia (`app/plugin_system/api.py`):
   również na serwerze bez tej możliwości,
 * `RemoteFileSystem.capabilities() -> frozenset[str]` — zbiór stałych
   `Capability` deklarujących opcjonalne zachowanie providera: `remote.trash`
-  (kosz), `remote.search` (wyszukiwanie po stronie providera) i
-  `remote.checksum` (sumy kontrolne z metadanych). Host sprawdza je przez
-  `supports_capability(provider, capability)` zamiast pojedynczych metod
-  `supports_*`; `supports_trash()` jest wyłącznie zgodnością dla starszych
-  providerów (`True` nadal oznacza `remote.trash`). Provider FTP/FTPS/SFTP nie
-  deklaruje żadnej z tych capabilities, więc host używa dla niego skanowania
-  drzewa i strumieniowego liczenia sum,
+  (kosz), `remote.search` (wyszukiwanie po stronie providera),
+  `remote.checksum` (sumy kontrolne z metadanych), `remote.account_info`
+  (informacje o koncie i limicie przez `account_info()`) i `remote.revoke`
+  (odwołanie autoryzacji OAuth przez `revoke_authorization()`). Host sprawdza
+  je przez `supports_capability(provider, capability)` zamiast pojedynczych
+  metod `supports_*`; `supports_trash()` jest wyłącznie zgodnością dla
+  starszych providerów (`True` nadal oznacza `remote.trash`). Provider
+  FTP/FTPS/SFTP nie deklaruje żadnej z tych capabilities, więc host używa dla
+  niego skanowania drzewa, strumieniowego liczenia sum i nie próbuje odwoływać
+  hasła,
+* `RemoteAccountInfo` oraz `RemoteFileSystem.account_info()` i
+  `revoke_authorization()` — kontrakt informacji o koncie (nazwa, e-mail,
+  identyfikator, opcjonalny limit i zużycie w bajtach) oraz odwołania tokenu
+  OAuth. Domyślne implementacje zgłaszają `RemoteFileSystemError`. Sesja
+  tworzy do tych wywołań tymczasowego providera i zamyka go w `finally`;
+  `remove_saved_credential()` zwraca wynik z informacją, czy wpis usunięto,
+  czy token odwołano i jaki błąd wystąpił,
 * `RemoteFileSystem.search(path, options, checkpoint)` — opcjonalne
   wyszukiwanie po stronie providera (capability `remote.search`). `options`
   zawiera `file_name`, `case_sensitive`, `extensions`,

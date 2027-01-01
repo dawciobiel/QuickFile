@@ -239,6 +239,70 @@ def refresh_access_token(
     )
 
 
+def revoke_token(
+    url: str,
+    token: str,
+    *,
+    timeout: int = TOKEN_TIMEOUT,
+    urlopen=None,
+) -> None:
+    """Revokes an access or refresh token through an RFC 7009 endpoint.
+
+    Google and other providers accept a form-encoded ``token`` parameter and
+    answer with an empty ``200 OK`` response. Failures are reported as
+    :class:`OAuthError`; callers decide whether revocation is best-effort.
+    """
+    if not token:
+        raise OAuthError(
+            translation_manager.translate(
+                "OAuth", "The OAuth token to revoke is missing."
+            )
+        )
+    body = urllib.parse.urlencode({"token": token}).encode("utf-8")
+    request = urllib.request.Request(
+        url,
+        data=body,
+        headers={
+            "Content-Type": "application/x-www-form-urlencoded",
+            "Accept": "application/json",
+        },
+        method="POST",
+    )
+    opener = urlopen or urllib.request.urlopen
+    try:
+        response = opener(request, timeout=timeout)
+    except urllib.error.HTTPError as error:
+        try:
+            raw = error.read().decode("utf-8", "replace")
+        except Exception:  # noqa: BLE001 - report the HTTP error below
+            raw = ""
+        fallback = translation_manager.translate(
+            "OAuth", "The OAuth server rejected the request ({code})."
+        ).format(code=error.code)
+        raise OAuthError(_error_message(raw, fallback)) from error
+    except urllib.error.URLError as error:
+        raise OAuthError(
+            translation_manager.translate(
+                "OAuth", "Could not reach the OAuth server: {error}"
+            ).format(error=error.reason)
+        ) from error
+    except OSError as error:
+        raise OAuthError(
+            translation_manager.translate(
+                "OAuth", "Could not reach the OAuth server: {error}"
+            ).format(error=error)
+        ) from error
+    try:
+        with response:
+            response.read(MAX_TOKEN_RESPONSE + 1)
+    except OSError as error:
+        raise OAuthError(
+            translation_manager.translate(
+                "OAuth", "Could not read the OAuth response: {error}"
+            ).format(error=error)
+        ) from error
+
+
 class _CallbackServer(HTTPServer):
     allow_reuse_address = True
 

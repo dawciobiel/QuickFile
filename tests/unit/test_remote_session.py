@@ -10,9 +10,12 @@ Specification: ``docs/architecture/plugins/ftp-filesystem.md``.
 import pytest
 
 from app.plugin_system.api import (
+    Capability,
+    RemoteAccountInfo,
     RemoteAuthenticationError,
     RemoteEntry,
     RemoteFileSystem,
+    RemoteFileSystemError,
 )
 from app.remote.profiles import RemoteProfile, RemoteProfileStore
 from app.remote.session import RemoteSessionError, RemoteSessionManager
@@ -704,3 +707,188 @@ def test_plugin_secret_lifecycle_uses_the_encrypted_vault(tmp_path):
     ) == "top-secret"
     assert manager.forget_plugin_secret("org.example.oauth", "client_secret") is True
     assert manager.saved_plugin_secret("org.example.oauth", "client_secret") is None
+
+
+class FakeOAuthFileSystem(RemoteFileSystem):
+    def __init__(self, profile, password="", *, supported=True, plugin=None):
+        super().__init__(profile, password)
+        self.password = password
+        self.supported = supported
+        self.plugin = plugin
+        self.closed = False
+        self.revoked = False
+
+    def _listdir(self, path):
+        return []
+
+    def capabilities(self):
+        if not self.supported:
+            return frozenset()
+        return frozenset(
+            {Capability.REMOTE_ACCOUNT_INFO, Capability.REMOTE_REVOKE}
+        )
+
+    def account_info(self):
+        if self.plugin.account_error is not None:
+            raise self.plugin.account_error
+        return RemoteAccountInfo(
+            display_name="Alice",
+            email="alice@example.com",
+            permission_id="user-1",
+            storage_limit=1000,
+            storage_usage=250,
+            storage_usage_in_drive=200,
+            storage_usage_in_drive_trash=10,
+        )
+
+    def revoke_authorization(self):
+        if self.plugin.revoke_error is not None:
+            raise self.plugin.revoke_error
+        self.revoked = True
+
+    def close(self):
+        self.closed = True
+
+
+class FakeOAuthPlugin:
+    def __init__(self, supported=True):
+        self.supported = supported
+        self.providers = []
+        self.account_error = None
+        self.revoke_error = None
+
+    def get_auth_mode(self, scheme):
+        return "oauth" if scheme == "gdrive" else "password"
+
+    def create_filesystem(self, profile, password):
+        provider = FakeOAuthFileSystem(
+            profile,
+            password,
+            supported=self.supported,
+            plugin=self,
+        )
+        self.providers.append(provider)
+        return provider
+
+
+def make_account_manager(tmp_path, supported=True):
+    settings = FakeSettingsManager()
+    store = RemoteProfileStore(settings)
+    profile = store.save(
+        RemoteProfile(
+            "Drive", "gdrive", "", 0, shared_drive_id="drive-123"
+        )
+    )
+    plugin = FakeOAuthPlugin(supported=supported)
+    vault = RemotePasswordVault(str(tmp_path / "secrets.vault"))
+    manager = RemoteSessionManager(
+        SchemePluginManager({"gdrive": plugin}), store, vault
+    )
+    return manager, profile, plugin, vault
+
+
+def test_account_info_uses_a_temporary_provider_and_closes_it(tmp_path):
+    manager, profile, plugin, _vault = make_account_manager(tmp_path)
+
+    info = manager.account_info(profile, "credential-json")
+
+    assert info.display_name == "Alice"
+    assert info.email == "alice@example.com"
+    assert info.storage_limit == 1000
+    assert info.storage_usage == 250
+    assert len(plugin.providers) == 1
+    provider = plugin.providers[0]
+    assert provider.password == "credential-json"
+    assert provider.profile["shared_drive_id"] == "drive-123"
+    assert provider.closed is True
+    assert manager.has_session("gdrive", "Drive") is False
+
+
+def test_account_info_closes_the_provider_after_an_error(tmp_path):
+    manager, profile, plugin, _vault = make_account_manager(tmp_path)
+    plugin.account_error = RemoteFileSystemError("quota unavailable")
+
+    with pytest.raises(RemoteFileSystemError, match="quota unavailable"):
+        manager.account_info(profile, "credential-json")
+
+    assert plugin.providers[0].closed is True
+
+
+def test_account_info_requires_a_credential(tmp_path):
+    manager, profile, plugin, _vault = make_account_manager(tmp_path)
+
+    with pytest.raises(RemoteSessionError, match="No saved authorization"):
+        manager.account_info(profile, "")
+    assert plugin.providers == []
+
+
+def test_account_info_reports_unsupported_provider(tmp_path):
+    manager, profile, plugin, _vault = make_account_manager(
+        tmp_path, supported=False
+    )
+
+    with pytest.raises(RemoteSessionError, match="account information"):
+        manager.account_info(profile, "credential-json")
+    assert plugin.providers[0].closed is True
+
+
+def test_removing_a_saved_credential_revokes_the_oauth_token(tmp_path):
+    manager, profile, plugin, vault = make_account_manager(tmp_path)
+    manager.remember_password(profile, "credential-json", "master-secret")
+
+    result = manager.remove_saved_credential("gdrive", profile.name)
+
+    assert result.removed is True
+    assert result.revoked is True
+    assert result.error == ""
+    assert vault.get("gdrive", profile.name) is None
+    assert len(plugin.providers) == 1
+    assert plugin.providers[0].password == "credential-json"
+    assert plugin.providers[0].revoked is True
+    assert plugin.providers[0].closed is True
+
+
+def test_removing_a_saved_credential_keeps_local_removal_when_revoke_fails(
+    tmp_path,
+):
+    manager, profile, plugin, vault = make_account_manager(tmp_path)
+    manager.remember_password(profile, "credential-json", "master-secret")
+    plugin.revoke_error = RemoteFileSystemError("server unreachable")
+
+    result = manager.remove_saved_credential("gdrive", profile.name)
+
+    assert result.removed is True
+    assert result.revoked is False
+    assert result.error == "server unreachable"
+    assert vault.get("gdrive", profile.name) is None
+    assert plugin.providers[0].closed is True
+
+
+def test_removing_an_unsupported_credential_does_not_report_revocation(
+    tmp_path,
+):
+    manager, profile, plugin, vault = make_account_manager(
+        tmp_path, supported=False
+    )
+    manager.remember_password(profile, "credential-json", "master-secret")
+
+    result = manager.remove_saved_credential("gdrive", profile.name)
+
+    assert result.removed is True
+    assert result.revoked is False
+    assert result.error == ""
+    assert vault.get("gdrive", profile.name) is None
+    assert plugin.providers[0].revoked is False
+
+
+def test_destroying_an_unlocked_vault_revokes_stored_oauth_tokens(tmp_path):
+    manager, profile, plugin, vault = make_account_manager(tmp_path)
+    manager.remember_password(profile, "credential-json", "master-secret")
+
+    manager.destroy_vault()
+
+    assert vault.exists() is False
+    assert len(plugin.providers) == 1
+    assert plugin.providers[0].password == "credential-json"
+    assert plugin.providers[0].revoked is True
+    assert plugin.providers[0].closed is True

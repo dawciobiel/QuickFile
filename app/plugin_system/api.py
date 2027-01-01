@@ -31,6 +31,10 @@ class Capability:
     REMOTE_SEARCH = "remote.search"
     #: Remote provider can return checksums from metadata in ``checksums()``.
     REMOTE_CHECKSUM = "remote.checksum"
+    #: Remote provider can describe the account quota in ``account_info()``.
+    REMOTE_ACCOUNT_INFO = "remote.account_info"
+    #: Remote provider can revoke its stored OAuth authorization.
+    REMOTE_REVOKE = "remote.revoke"
 
     ALL = frozenset(
         {
@@ -39,6 +43,8 @@ class Capability:
             REMOTE_TRASH,
             REMOTE_SEARCH,
             REMOTE_CHECKSUM,
+            REMOTE_ACCOUNT_INFO,
+            REMOTE_REVOKE,
         }
     )
 
@@ -425,6 +431,68 @@ class RemoteTrashEntry:
         return (
             f"RemoteTrashEntry(id={self.id!r}, name={self.name!r}, "
             f"is_dir={self.is_dir!r}, size={self.size!r})"
+        )
+
+
+class RemoteAccountInfo:
+    """Account identity and storage quota reported by a remote provider.
+
+    Fields are plain JSON-friendly values so a future sandboxed provider can
+    send them across the process boundary unchanged. ``storage_limit`` is
+    ``None`` when the provider does not report a limit (for example an
+    unlimited Google Drive account); sizes are bytes.
+    """
+
+    __slots__ = (
+        "display_name",
+        "email",
+        "permission_id",
+        "storage_limit",
+        "storage_usage",
+        "storage_usage_in_drive",
+        "storage_usage_in_drive_trash",
+    )
+
+    def __init__(
+        self,
+        display_name: str = "",
+        email: str = "",
+        permission_id: str = "",
+        storage_limit: Optional[int] = None,
+        storage_usage: int = 0,
+        storage_usage_in_drive: int = 0,
+        storage_usage_in_drive_trash: int = 0,
+    ):
+        self.display_name = str(display_name or "")
+        self.email = str(email or "")
+        self.permission_id = str(permission_id or "")
+        self.storage_limit = (
+            None if storage_limit is None else max(0, int(storage_limit))
+        )
+        self.storage_usage = max(0, int(storage_usage or 0))
+        self.storage_usage_in_drive = max(
+            0, int(storage_usage_in_drive or 0)
+        )
+        self.storage_usage_in_drive_trash = max(
+            0, int(storage_usage_in_drive_trash or 0)
+        )
+
+    def to_dict(self) -> Dict[str, Any]:
+        return {
+            "display_name": self.display_name,
+            "email": self.email,
+            "permission_id": self.permission_id,
+            "storage_limit": self.storage_limit,
+            "storage_usage": self.storage_usage,
+            "storage_usage_in_drive": self.storage_usage_in_drive,
+            "storage_usage_in_drive_trash": self.storage_usage_in_drive_trash,
+        }
+
+    def __repr__(self) -> str:
+        return (
+            f"RemoteAccountInfo(display_name={self.display_name!r}, "
+            f"email={self.email!r}, storage_limit={self.storage_limit!r}, "
+            f"storage_usage={self.storage_usage!r})"
         )
 
 
@@ -820,6 +888,29 @@ class RemoteFileSystem(ABC):
         """
         raise RemoteFileSystemError(
             "This remote file system does not support sharing links."
+        )
+
+    def account_info(self) -> RemoteAccountInfo:
+        """Returns the account identity and storage quota.
+
+        Providers declaring :attr:`Capability.REMOTE_ACCOUNT_INFO` report the
+        signed-in e-mail address and account usage. Providers without the
+        capability keep the default error.
+        """
+        raise RemoteFileSystemError(
+            "This remote file system does not provide account information."
+        )
+
+    def revoke_authorization(self) -> None:
+        """Revokes the provider's stored OAuth authorization.
+
+        Providers declaring :attr:`Capability.REMOTE_REVOKE` revoke the token
+        server-side so a copy of the credential stored in the encrypted vault
+        can no longer be used. Providers without the capability keep the
+        default error.
+        """
+        raise RemoteFileSystemError(
+            "This remote file system does not support revoking authorization."
         )
 
     def home(self) -> str:

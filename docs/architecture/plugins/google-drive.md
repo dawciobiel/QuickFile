@@ -2,7 +2,7 @@
 
 ## Cel
 
-Wbudowana wtyczka `org.quickfile.google_drive` 1.12.0 integruje QuickFile z
+Wbudowana wtyczka `org.quickfile.google_drive` 1.13.0 integruje QuickFile z
 Google Drive jako **zdalny system plików** widoczny w istniejących panelach.
 Etap 1 (0.21.140) obejmował autoryzację OAuth 2.0, listowanie katalogów i
 pobieranie plików. Etap 2 (0.21.141) dodał wysyłanie plików (również wznawianie
@@ -51,7 +51,13 @@ Etap 13 (0.21.152) dodaje model capabilities dla providerów zdalnych
 Drive przez zapytania `files.list` z fallbackiem hosta do skanowania drzewa
 oraz sumy kontrolne z metadanych Drive (`md5`, `sha1`, `sha256`) bez pobierania
 plików; brakujące algorytmy (np. `crc32` i natywne dokumenty Google) host nadal
-liczy strumieniowo.
+liczy strumieniowo. Etap 14 (0.21.153) dodaje informacje o koncie i limicie
+oraz odwoływanie tokenu OAuth: `Capability` rozszerza słownik o
+`remote.account_info` i `remote.revoke`, wtyczka 1.13.0 implementuje
+`about.get` (e-mail, nazwa, identyfikator, limit i zużycie miejsca) oraz
+`revoke_authorization()` przez endpoint odwołania Google, a host udostępnia
+przycisk `Account Info...` w dialogu połączenia i odwołuje token przy
+usuwaniu zapisanego połączenia z magazynu.
 
 Wtyczka używa zakresu `https://www.googleapis.com/auth/drive` i Google Drive
 REST API v3. Profil uwierzytelniony jeszcze w wersji 1.0.0 ma zapisany token
@@ -132,6 +138,14 @@ magazynu) i pokazywana w `QInputDialog`; pierwsza pozycja `My Drive` czyści
 identyfikatora pozostaje dostępne; błąd pobierania listy jest pokazywany w
 oknie ostrzeżenia i nie zmienia bieżącej wartości pola.
 
+Przycisk `Account Info...` (widoczny tylko dla protokołu Google Drive i
+połączenia OAuth) używa zapisanego credentialu (w razie potrzeby odblokowując
+magazyn albo uruchamiając autoryzację w przeglądarce) i wyświetla e-mail,
+nazwę konta, wykorzystanie miejsca oraz — gdy Drive je raportuje — wykorzystanie
+dysku i kosza. Provider jest tworzony tylko na czas zapytania `about.get` i
+zamykany w `finally`; brak pola limitu jest pokazywany jako brak limitu, a
+błąd zapytania kończy się oknem ostrzeżenia bez zapisywania profilu.
+
 ## Przepływ OAuth
 
 `app/remote/oauth.py` implementuje Authorization Code + PKCE:
@@ -143,7 +157,10 @@ oknie ostrzeżenia i nie zmienia bieżącej wartości pola.
   `error`/`error_description`, limit rozmiaru odpowiedzi tokenu (256 KiB),
 * wymiana kodu i odświeżanie tokenu (`refresh_access_token`) z opcjonalnym
   `client_secret`; domyślny timeout autoryzacji to 300 s, a anulowanie przez
-  `cancel_event` przerywa oczekiwanie.
+  `cancel_event` przerywa oczekiwanie,
+* odwoływanie tokenu (`revoke_token()`): `POST` z formularzem `token` na
+  endpoint odwołania (dla Google `https://oauth2.googleapis.com/revoke`),
+  obsługa błędów HTTP, sieci i odczytu odpowiedzi jako `OAuthError`.
 
 `OAuthAuthorizationDialog` (`ui/remote_oauth_dialog.py`) uruchamia autoryzację
 w wątku tła, dzięki czemu pętla zdarzeń Qt pozostaje responsywna. `Cancel` lub
@@ -160,9 +177,19 @@ Jeśli dialog pobrał listę dysków współdzielonych i zwrócił credential w
 `get_connection()`, `DialogHandler` używa go bez ponownej autoryzacji zamiast
 odczytywać zapis z magazynu.
 
+Usunięcie pojedynczego wpisu w `Options → Manage Saved Passwords...` najpierw
+kasuje lokalny wpis magazynu, a następnie przez
+`RemoteSessionManager.remove_saved_credential()` tworzy tymczasowego providera
+i wywołuje `revoke_authorization()` (dla Google preferowany jest refresh token,
+a w jego braku access token). Błąd odwołania nie przywraca lokalnego wpisu:
+użytkownik widzi ostrzeżenie z przyczyną, a magazyn pozostaje bez usuniętego
+poświadczenia. Usunięcie odblokowanego magazynu również próbuje odwołać
+wszystkie zapisane tokeny OAuth; błędy są wtedy logowane, a samo usunięcie
+pliku magazynu zawsze się udaje.
+
 ## Provider
 
-`plugins/org.quickfile.google_drive/1.12.0/gdrive_provider.py`:
+`plugins/org.quickfile.google_drive/1.13.0/gdrive_provider.py`:
 
 * `listdir()` — `files.list` z `q='<folder id>' in parents and trashed = false`,
   `pageSize=1000`, obsługa `nextPageToken` z ochroną przed powtórzonym
@@ -268,11 +295,24 @@ odczytywać zapis z magazynu.
   `RemoteFileSystemError`; `POST` tworzący skrót nie jest ponawiany.
 * `set_modified_time()` — best-effort `PATCH` pola `modifiedTime` w formacie
   RFC 3339 (UTC); nieprawidłowe lub niedodatnie wartości są ignorowane.
-* Capabilities — `capabilities()` deklaruje `remote.trash`, `remote.search` i
-  `remote.checksum` (stałe `Capability.REMOTE_TRASH`, `REMOTE_SEARCH`,
-  `REMOTE_CHECKSUM`), a `supports_trash()` zwraca `True` jako zgodność dla
-  starszych odbiorców. Dzięki temu host wybiera kosz, wyszukiwanie providera i
-  metadane sum kontrolnych bez sprawdzania pojedynczych metod `supports_*`.
+* Capabilities — `capabilities()` deklaruje `remote.trash`, `remote.search`,
+  `remote.checksum`, `remote.account_info` i `remote.revoke` (stałe
+  `Capability.REMOTE_TRASH`, `REMOTE_SEARCH`, `REMOTE_CHECKSUM`,
+  `REMOTE_ACCOUNT_INFO`, `REMOTE_REVOKE`), a `supports_trash()` zwraca `True`
+  jako zgodność dla starszych odbiorców. Dzięki temu host wybiera kosz,
+  wyszukiwanie providera, metadane sum kontrolnych, informacje o koncie i
+  odwoływanie autoryzacji bez sprawdzania pojedynczych metod `supports_*`.
+* Informacje o koncie — `account_info()` wysyła `GET /drive/v3/about` z
+  `fields=user(emailAddress, displayName, permissionId),
+  storageQuota(limit, usage, usageInDrive, usageInDriveTrash)` i zwraca
+  `RemoteAccountInfo`; brak `limit` oznacza brak limitu, a nieprawidłowe lub
+  ujemne liczby są bezpiecznie zerowane. Odpowiedź bez obiektów `user` i
+  `storageQuota` jest odrzucana jako nieprawidłowa.
+* Odwoływanie autoryzacji — `revoke_authorization()` wysyła
+  `POST https://oauth2.googleapis.com/revoke` z formularzem `token`
+  (refresh token, a gdy go brak — access token), bez nagłówka `Authorization`.
+  Po potwierdzeniu czyści tokeny w pamięci providera; błąd sieci lub HTTP,
+  brak tokenu albo nieudane odwołanie zgłaszają `RemoteFileSystemError`.
 * Wyszukiwanie providera — `search(path, options, checkpoint)` używa
   `files.list` z `q=trashed = false and mimeType != folder`, zawężonym
   Literałem wzorca (`name contains '<najdłuższy literalny fragment>'`); dla
@@ -453,8 +493,9 @@ rozdziela opcje przez `split_secret_options()` i nie zapisuje sekretów do
 ## Testy
 
 * `tests/unit/test_remote_oauth.py` — PKCE, budowa URL, wymiana kodu,
-  odświeżanie tokenu, błędy HTTP/sieci, walidacja `state`, anulowanie,
-  timeout, limit odpowiedzi i otwarcie przeglądarki (HTTP mockowane).
+  odświeżanie i odwoływanie tokenu (formularz, komunikaty błędów HTTP/sieci,
+  brak tokenu), walidacja `state`, anulowanie, timeout, limit odpowiedzi i
+  otwarcie przeglądarki (HTTP mockowane).
 * `tests/unit/test_google_drive_plugin.py` — kontrakt wtyczki, konfiguracja
   klienta, brak zapisu sekretu, autoryzacja i mapowanie błędów, listowanie z
   paginacją, rozwiązywanie i cache folderów, pobieranie z offsetem/Range,
@@ -497,7 +538,10 @@ rozdziela opcje przez `split_secret_options()` i nie zapisuje sekretów do
   paginacją, literalnym zawężeniem zapytania, rozszerzeniami natywnych
   dokumentów, skrótami plikowymi/katalogowymi i filtrami) oraz sumy kontrolne z
   metadanych bez pobierania bajtów (żądane algorytmy, `crc32`, natywne
-  dokumenty i korzeń).
+  dokumenty i korzeń), a także `about.get` (pełne dane konta i limitu,
+  nieograniczony limit, brakujące/nieprawidłowe pola i nieprawidłowa
+  odpowiedź) oraz odwoływanie autoryzacji (refresh/access token, czyszczenie
+  danych w pamięci, brak tokenu i błędy sieci).
 * `tests/unit/test_remote_trash_dialog.py` — tabela wpisów kosza, przyciski
   akcji, przywracanie, trwałe usuwanie i opróżnianie kosza z potwierdzeniem,
   odświeżanie i raportowanie błędów providera.
@@ -516,10 +560,15 @@ rozdziela opcje przez `split_secret_options()` i nie zapisuje sekretów do
 * `tests/unit/test_remote_connection_dialog.py` — ukrywanie pól OAuth, przycisk
   `Plugin settings...`, zapis publicznych opcji i sekretów w magazynie,
   wczytywanie i wybór Shared Drive (zapisany credential, autoryzacja w
-  przeglądarce, blokada magazynu, anulowanie, błędy i `My Drive`).
+  przeglądarce, blokada magazynu, anulowanie, błędy i `My Drive`) oraz
+  przycisk `Account Info...` (widoczność, zapisany credential, autoryzacja,
+  formatowanie konta/limitu/zużycia, brak limitu, anulowanie i błędy).
 * `tests/unit/test_remote_session.py`, `tests/unit/test_remote_vault.py` —
-  konfiguracja wtyczki (`configured_plugin()`), cykl życia sekretów wtyczek i
-  zgodność starych sejfów.
+  konfiguracja wtyczki (`configured_plugin()`), cykl życia sekretów wtyczek,
+  czasowe providery dla informacji o koncie i odwoływania autoryzacji,
+  usuwanie wpisu z odwołaniem tokenu (także przy błędzie odwołania),
+  odwoływanie przy niszczeniu odblokowanego magazynu i zgodność starych
+  sejfów.
 * `tests/unit/test_dialog_handler.py`, `tests/unit/test_remote_view.py` —
   użycie zapisanego credentialu, credentialu zwróconego z dialogu,
   autoryzacja w przeglądarce, anulowanie, otwieranie okna udostępniania
