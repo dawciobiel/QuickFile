@@ -892,3 +892,37 @@ def test_destroying_an_unlocked_vault_revokes_stored_oauth_tokens(tmp_path):
     assert plugin.providers[0].password == "credential-json"
     assert plugin.providers[0].revoked is True
     assert plugin.providers[0].closed is True
+
+
+def test_session_listeners_are_notified_when_sessions_open_or_register():
+    manager, profile, _plugin = make_manager()
+    events = []
+    manager.add_session_listener(
+        lambda scheme, name: events.append((scheme, name))
+    )
+
+    filesystem = manager.open(profile, "secret")
+    manager.open(profile, "secret")
+    manager.register("gdrive", "Drive", filesystem)
+
+    assert events == [("ftp", "Work"), ("gdrive", "Drive")]
+
+
+def test_session_listener_is_registered_once_and_errors_are_isolated():
+    manager, profile, _plugin = make_manager()
+    events = []
+
+    def broken_listener(scheme, name):
+        raise RuntimeError("listener failed")
+
+    def good_listener(scheme, name):
+        events.append((scheme, name))
+
+    manager.add_session_listener(broken_listener)
+    manager.add_session_listener(good_listener)
+    manager.add_session_listener(good_listener)
+
+    filesystem = manager.open(profile, "secret")
+
+    assert isinstance(filesystem, FakeFileSystem)
+    assert events == [("ftp", "Work")]

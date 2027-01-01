@@ -22,6 +22,7 @@ from app.remote.profiles import RemoteProfileStore
 from app.remote.session import RemoteSessionManager
 from app.remote.vault import RemotePasswordVault
 from app.remote.transfer import RemoteTransferManager
+from app.remote.upload_state import RemoteUploadStateStore
 from app.enums import TaskStatus, TaskType
 from app.settings_manager import SettingsManager
 from app.theme_manager import ThemeManager
@@ -596,7 +597,10 @@ class FolderBrowser(QWidget):
             keychain=self.remote_keychain,
             settings_manager=settings_manager,
         )
-        self.remote_transfers = RemoteTransferManager(self.remote_sessions)
+        self.remote_upload_state = RemoteUploadStateStore()
+        self.remote_transfers = RemoteTransferManager(
+            self.remote_sessions, state_store=self.remote_upload_state
+        )
         self.remote_operations = RemoteOperationManager(self.remote_sessions)
         self.active_panel_widget = None
         self.current_paths = {}

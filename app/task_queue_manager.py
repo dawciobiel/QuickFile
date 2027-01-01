@@ -9,7 +9,7 @@ from PyQt6.QtCore import QObject, pyqtSignal, Qt
 
 from app.enums import TaskStatus, TaskType
 from app.plugin_ids import plugin_id_for_action
-from app.remote.paths import is_remote_path
+from app.remote.paths import is_remote_path, parse_remote_path
 
 
 class Task(QObject):
@@ -22,15 +22,16 @@ class Task(QObject):
     finished = pyqtSignal()
     data_event_received = pyqtSignal(str, str, dict)
 
-    def __init__(self, task_type: TaskType, source_paths, destination_path=None, options=None):
+    def __init__(self, task_type: TaskType, source_paths, destination_path=None, options=None, task_id=None):
         super().__init__()
-        self.id = str(uuid.uuid4())
+        self.id = str(task_id) if task_id else str(uuid.uuid4())
         self.type = task_type
         self.source_paths = source_paths
         self.destination_path = destination_path
         self.options = options or {}
         self.result = None
         self.context = None
+        self.restored = False
         self._status = TaskStatus.PENDING
         self._progress = 0
         self._overall_progress = 0
@@ -97,7 +98,7 @@ class TaskQueueManager(QObject):
     task_data_event = pyqtSignal(str, str, dict)
     queue_cleared = pyqtSignal()
 
-    def __init__(self, file_manager, directory_synchronizer, plugin_manager, background_task_manager):
+    def __init__(self, file_manager, directory_synchronizer, plugin_manager, background_task_manager, upload_state_store=None):
         super().__init__()
         self.file_manager = file_manager
         self.directory_synchronizer = directory_synchronizer
@@ -105,6 +106,8 @@ class TaskQueueManager(QObject):
         self.background_task_manager = background_task_manager
         self.remote_transfer_manager = None
         self.remote_operation_manager = None
+        self.upload_state_store = upload_state_store
+        self._restored_session_manager = None
         self.active_tasks = {}
         self.all_tasks = []
 
@@ -119,6 +122,128 @@ class TaskQueueManager(QObject):
         self.task_added.emit(task)
         self.active_tasks[task.id] = task
         self.process_task(task)
+
+    def restore_remote_transfers(self, state_store=None):
+        """Restores interrupted uploads from persistent state.
+
+        Restored tasks are shown as paused and start automatically once every
+        remote connection they need is open. No credential is read here and
+        sessions are never opened interactively from the queue.
+        """
+        from app.translation_manager import translation_manager
+
+        if state_store is not None:
+            self.upload_state_store = state_store
+        store = self.upload_state_store
+        if store is None or self.remote_transfer_manager is None:
+            return []
+        self._install_restored_session_listener()
+        known_ids = {task.id for task in self.all_tasks}
+        restored = []
+        for record in store.list_tasks():
+            task_id = str(record.get("task_id") or "")
+            if not task_id or task_id in known_ids:
+                continue
+            task_type = str(record.get("task_type") or "")
+            if task_type and task_type != TaskType.REMOTE_TRANSFER.value:
+                continue
+            options = dict(record.get("options") or {})
+            if options.get("direction") not in (None, "upload"):
+                continue
+            destination = str(record.get("destination_path") or "")
+            sources = list(record.get("source_paths") or [])
+            if not sources or not destination:
+                continue
+            task = Task(
+                TaskType.REMOTE_TRANSFER,
+                sources,
+                destination,
+                options,
+                task_id=task_id,
+            )
+            task.restored = True
+            task.set_status(TaskStatus.PAUSED)
+            task.set_details(
+                translation_manager.translate(
+                    "TaskQueueManager", "Waiting to resume upload."
+                )
+            )
+            self.all_tasks.append(task)
+            self.active_tasks[task.id] = task
+            known_ids.add(task.id)
+            self.task_added.emit(task)
+            restored.append(task)
+            self._maybe_resume_restored_task(task)
+        return restored
+
+    def _upload_session_manager(self):
+        manager = self.remote_transfer_manager
+        if manager is None:
+            return None
+        return getattr(manager, "_session_manager", None)
+
+    def _install_restored_session_listener(self):
+        session_manager = self._upload_session_manager()
+        if session_manager is None:
+            return
+        if session_manager is self._restored_session_manager:
+            return
+        add_listener = getattr(session_manager, "add_session_listener", None)
+        if callable(add_listener):
+            add_listener(self._on_remote_session_opened)
+            self._restored_session_manager = session_manager
+
+    @staticmethod
+    def _required_sessions(task):
+        parsed_paths = []
+        if task.destination_path:
+            parsed_paths.append(task.destination_path)
+        for path in task.source_paths or []:
+            if is_remote_path(path):
+                parsed_paths.append(path)
+        required = set()
+        for path in parsed_paths:
+            parsed = parse_remote_path(path)
+            if parsed is not None:
+                required.add((parsed.scheme, parsed.profile))
+        return required
+
+    def _all_required_sessions_open(self, task):
+        session_manager = self._upload_session_manager()
+        if session_manager is None:
+            return True
+        checker = getattr(session_manager, "has_session", None)
+        if not callable(checker):
+            return True
+        for scheme, profile in self._required_sessions(task):
+            if not checker(scheme, profile):
+                return False
+        return True
+
+    def _missing_session_profile(self, task):
+        session_manager = self._upload_session_manager()
+        checker = getattr(session_manager, "has_session", None)
+        for scheme, profile in self._required_sessions(task):
+            if callable(checker) and checker(scheme, profile):
+                continue
+            return profile
+        return ""
+
+    def _maybe_resume_restored_task(self, task):
+        if not getattr(task, "restored", False):
+            return False
+        if task.status != TaskStatus.PAUSED:
+            return False
+        if not self._all_required_sessions_open(task):
+            return False
+        task.restored = False
+        self.process_task(task)
+        return True
+
+    def _on_remote_session_opened(self, scheme, profile_name):
+        for task in list(self.all_tasks):
+            if getattr(task, "restored", False):
+                self._maybe_resume_restored_task(task)
 
     def _on_task_data_event(self, task_id, event_name, payload):
         """Relays provider events from a worker to the main thread."""
@@ -318,23 +443,57 @@ class TaskQueueManager(QObject):
     def _on_task_finished_cleanup(self, task_id):
         if task_id in self.active_tasks:
             task = self.active_tasks[task_id]
+            if (
+                task.type == TaskType.REMOTE_TRANSFER
+                and self.upload_state_store is not None
+                and task.status in (TaskStatus.FINISHED, TaskStatus.CANCELLED)
+            ):
+                self.upload_state_store.remove_task(task.id)
             task.finished.emit()
             self.task_finished.emit(task)
             del self.active_tasks[task_id]
 
     def cancel_task(self, task_id):
         if task_id in self.active_tasks:
+            task = self.active_tasks[task_id]
+            if getattr(task, "restored", False):
+                from app.translation_manager import translation_manager
+
+                task.restored = False
+                task.set_status(TaskStatus.CANCELLED)
+                task.set_details(
+                    translation_manager.translate(
+                        "FileManager", "Operation cancelled by user."
+                    )
+                )
+                self._on_task_finished_cleanup(task_id)
+                return
             self.background_task_manager.cancel_task(task_id)
 
     def pause_task(self, task_id):
         if task_id in self.active_tasks:
             task = self.active_tasks[task_id]
+            if getattr(task, "restored", False):
+                return
             self.background_task_manager.pause_task(task_id)
             task.set_status(TaskStatus.PAUSED)
 
     def resume_task(self, task_id):
+        from app.translation_manager import translation_manager
+
         if task_id in self.active_tasks:
             task = self.active_tasks[task_id]
+            if getattr(task, "restored", False):
+                if self._maybe_resume_restored_task(task):
+                    return
+                profile = self._missing_session_profile(task)
+                task.set_details(
+                    translation_manager.translate(
+                        "TaskQueueManager",
+                        "Open the remote connection '{profile}' to resume the upload.",
+                    ).format(profile=profile)
+                )
+                return
             self.background_task_manager.resume_task(task_id)
             task.set_status(TaskStatus.IN_PROGRESS)
 

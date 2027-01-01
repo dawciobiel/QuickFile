@@ -2318,3 +2318,110 @@ def test_set_remote_trash_rejects_non_remote_locations(dialog_handler):
 
     assert dialog_handler.set_remote_trash("/tmp/file.txt") is False
     browser.remote_sessions.get.assert_not_called()
+
+
+def test_set_remote_versions_opens_history_dialog_for_supported_file(
+    dialog_handler, mocker
+):
+    browser = _remote_browser_with_entry(
+        RemoteEntry(
+            "report.txt",
+            "gdrive://Work/report.txt",
+            False,
+            5,
+            "2026-01-02 03:04:05",
+        )
+    )
+    filesystem = MagicMock()
+    filesystem.capabilities.return_value = frozenset(
+        {Capability.REMOTE_VERSIONS}
+    )
+    filesystem.supports.return_value = True
+    browser.remote_sessions.get.return_value = filesystem
+    dialog_handler.main_window.folder_browser = browser
+    dialog_class = mocker.patch("app.dialog_handler.RemoteVersionsDialog")
+    log_action = mocker.patch("app.dialog_handler.action_logger.log_action")
+
+    result = dialog_handler.set_remote_versions("gdrive://Work/report.txt")
+
+    assert result is True
+    browser.remote_sessions.get.assert_called_once_with("gdrive", "Work")
+    dialog_class.assert_called_once_with(
+        dialog_handler.main_window,
+        filesystem=filesystem,
+        path="gdrive://Work/report.txt",
+    )
+    dialog_class.return_value.exec.assert_called_once()
+    browser.refresh_all_views.assert_called_once()
+    log_action.assert_called_once_with(
+        "versions", path="gdrive://Work/report.txt"
+    )
+
+
+def test_open_remote_versions_is_an_alias_for_set_remote_versions(
+    dialog_handler, mocker
+):
+    mocker.patch.object(dialog_handler, "set_remote_versions", return_value=True)
+
+    assert dialog_handler.open_remote_versions("gdrive://Work/report.txt") is True
+    dialog_handler.set_remote_versions.assert_called_once_with(
+        "gdrive://Work/report.txt"
+    )
+
+
+def test_set_remote_versions_rejects_dirs_closed_and_unsupported_sessions(
+    dialog_handler, mocker
+):
+    browser = _remote_browser_with_entry(
+        RemoteEntry("docs", "gdrive://Work/docs", True, 0)
+    )
+    dialog_handler.main_window.folder_browser = browser
+    warning = mocker.patch("app.dialog_handler.QMessageBox.warning")
+    dialog_class = mocker.patch("app.dialog_handler.RemoteVersionsDialog")
+
+    assert dialog_handler.set_remote_versions("gdrive://Work/docs") is False
+    warning.assert_called_once()
+    assert "files" in warning.call_args.args[2].casefold()
+    browser.remote_sessions.get.assert_not_called()
+    dialog_class.assert_not_called()
+
+    browser = _remote_browser_with_entry(
+        RemoteEntry("report.txt", "gdrive://Work/report.txt", False, 5)
+    )
+    browser.remote_sessions.get.return_value = None
+    dialog_handler.main_window.folder_browser = browser
+    warning.reset_mock()
+
+    assert dialog_handler.set_remote_versions("gdrive://Work/report.txt") is False
+    warning.assert_called_once()
+    assert "not open" in warning.call_args.args[2].casefold()
+    dialog_class.assert_not_called()
+
+    filesystem = MagicMock()
+    filesystem.capabilities.return_value = frozenset()
+    filesystem.supports.return_value = False
+    browser.remote_sessions.get.return_value = filesystem
+    warning.reset_mock()
+
+    assert dialog_handler.set_remote_versions("gdrive://Work/report.txt") is False
+    warning.assert_called_once()
+    assert "version history" in warning.call_args.args[2].casefold()
+    dialog_class.assert_not_called()
+
+
+def test_set_remote_versions_rejects_missing_entries_and_non_remote_paths(
+    dialog_handler, mocker
+):
+    browser = _remote_browser_with_entry()
+    dialog_handler.main_window.folder_browser = browser
+    warning = mocker.patch("app.dialog_handler.QMessageBox.warning")
+    dialog_class = mocker.patch("app.dialog_handler.RemoteVersionsDialog")
+
+    assert dialog_handler.set_remote_versions("gdrive://Work/missing.txt") is False
+    warning.assert_called_once()
+    assert "not found" in warning.call_args.args[2].casefold()
+
+    warning.reset_mock()
+    assert dialog_handler.set_remote_versions("/tmp/report.txt") is False
+    browser.remote_sessions.get.assert_not_called()
+    dialog_class.assert_not_called()

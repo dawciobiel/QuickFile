@@ -299,16 +299,20 @@ Kontrakt połączenia (`app/plugin_system/api.py`):
 * `RemoteFileSystem.listdir(path) -> list[RemoteEntry]` — serializuje wywołania
   blokadą, więc dwie strony panelu mogą współdzielić jedno połączenie,
 * `RemoteFileSystem.download_file(remote_path, local_path, progress, checkpoint, offset=0)`
-  i `upload_file(local_path, remote_path, progress, checkpoint, offset=0)` —
+  i `upload_file(local_path, remote_path, progress, checkpoint, offset=0, session=None)` —
   strumieniują jeden plik i raportują każdy zapisany/wysłany fragment;
   `checkpoint` jest wywoływany przed każdym fragmentem, żeby host mógł
   wstrzymać lub anulować transfer. `offset > 0` wznawia przerwany transfer:
   pobieranie dopisuje do istniejącego pliku lokalnego od podanego bajtu,
   a wysyłanie zapisuje istniejący plik zdalny od podanego bajtu zamiast go
   obcinać. Starsze providery bez obsługi `offset` działają dla nowych
-  transferów (host przekazuje parametr tylko przy wznawianiu),
+  transferów (host przekazuje parametr tylko przy wznawianiu). Provider
+  deklarujący capability `remote.resumable_upload` przyjmuje także
+  `RemoteUploadSession` w `upload_file()` i `upload_stream()`: zapisuje w niej
+  `uri` sesji serwera, potwierdzony `offset` i metadane, dzięki czemu host może
+  kontynuować upload po restarcie aplikacji,
 * `RemoteFileSystem.download_stream(remote_path, writable, progress, checkpoint, offset=0)`
-  i `upload_stream(readable, remote_path, progress, checkpoint, offset=0)` —
+  i `upload_stream(readable, remote_path, progress, checkpoint, offset=0, session=None)` —
   strumieniują plik bez udziału dysku lokalnego przez obiekt z metodą
   `write(bytes)` albo `read(size)`. `checkpoint` jest wywoływany przed każdym
   fragmentem, a `offset` wznawia zapis od podanej pozycji. Domyślne
@@ -327,14 +331,16 @@ Kontrakt połączenia (`app/plugin_system/api.py`):
   `Capability` deklarujących opcjonalne zachowanie providera: `remote.trash`
   (kosz), `remote.search` (wyszukiwanie po stronie providera),
   `remote.checksum` (sumy kontrolne z metadanych), `remote.account_info`
-  (informacje o koncie i limicie przez `account_info()`) i `remote.revoke`
-  (odwołanie autoryzacji OAuth przez `revoke_authorization()`). Host sprawdza
-  je przez `supports_capability(provider, capability)` zamiast pojedynczych
-  metod `supports_*`; `supports_trash()` jest wyłącznie zgodnością dla
-  starszych providerów (`True` nadal oznacza `remote.trash`). Provider
-  FTP/FTPS/SFTP nie deklaruje żadnej z tych capabilities, więc host używa dla
-  niego skanowania drzewa, strumieniowego liczenia sum i nie próbuje odwoływać
-  hasła,
+  (informacje o koncie i limicie przez `account_info()`), `remote.revoke`
+  (odwołanie autoryzacji OAuth przez `revoke_authorization()`),
+  `remote.resumable_upload` (trwała sesja uploadu przez parametr `session`) i
+  `remote.versions` (historia wersji plików). Host sprawdza je przez
+  `supports_capability(provider, capability)` zamiast pojedynczych metod
+  `supports_*`; `supports_trash()` jest wyłącznie zgodnością dla starszych
+  providerów (`True` nadal oznacza `remote.trash`). Provider FTP/FTPS/SFTP nie
+  deklaruje żadnej z tych capabilities, więc host używa dla niego skanowania
+  drzewa, strumieniowego liczenia sum, zwykłego wznawiania z `.qfpart` i nie
+  próbuje odwoływać hasła,
 * `RemoteAccountInfo` oraz `RemoteFileSystem.account_info()` i
   `revoke_authorization()` — kontrakt informacji o koncie (nazwa, e-mail,
   identyfikator, opcjonalny limit i zużycie w bajtach) oraz odwołania tokenu
@@ -342,6 +348,15 @@ Kontrakt połączenia (`app/plugin_system/api.py`):
   tworzy do tych wywołań tymczasowego providera i zamyka go w `finally`;
   `remove_saved_credential()` zwraca wynik z informacją, czy wpis usunięto,
   czy token odwołano i jaki błąd wystąpił,
+* `RemoteRevision` oraz `RemoteFileSystem.list_revisions(path)`,
+  `download_revision(path, revision_id, writable, progress, checkpoint)` i
+  `restore_revision(path, revision_id, progress, checkpoint)` — kontrakt
+  historii wersji pliku (capability `remote.versions`). `list_revisions()`
+  zwraca wersje od najnowszej (`id`, `modified`, `modified_epoch`, `size`,
+  `author`, `mime_type`, `keep_forever`), `download_revision()` strumieniuje
+  zawartość wersji do obiektu z metodą `write(bytes)`, a
+  `restore_revision()` ustawia ją jako bieżącą treść pliku. Domyślne
+  implementacje zgłaszają `RemoteFileSystemError`;
 * `RemoteFileSystem.search(path, options, checkpoint)` — opcjonalne
   wyszukiwanie po stronie providera (capability `remote.search`). `options`
   zawiera `file_name`, `case_sensitive`, `extensions`,
@@ -726,8 +741,16 @@ Menedżer transferu (`app/remote/transfer.py`) działa w wątku puli zadań:
    gdy katalog zajmuje nazwę pliku częściowego, zadanie kończy się błędem.
    Istniejący zdalny plik częściowy będący dowiązaniem symbolicznym jest
    najpierw usuwany, żeby wznowienie nigdy nie zapisywało przez link.
-   Kopiowanie zdalne→zdalne używa tej samej nazwy `nazwa.qfpart` i tego
-   samego wznowienia: przy tym samym obiekcie providera wywołuje
+   Dla providerów z capability `remote.resumable_upload` menedżer zapisuje
+   `RemoteUploadSession` (URI sesji, potwierdzony offset i metadane) oraz
+   rekord zadania w `~/.config/QuickFile/remote_uploads.json` — atomowo, z
+   uprawnieniami `0600`, bez sekretów i poza `settings.json`. Po restarcie
+   `TaskQueueManager.restore_remote_transfers()` odtwarza przerwane zadania
+   jako wstrzymane z tym samym identyfikatorem i wznawia je automatycznie po
+   otwarciu wymaganej sesji; stan jest usuwany po udanym uploadzie, końcu
+   zadania i anulowaniu. Kopiowanie zdalne→zdalne używa tej samej nazwy
+   `nazwa.qfpart` i tego samego wznowienia: przy tym samym obiekcie providera
+   wywołuje
    `copy_file()`, a między różnymi profilami uruchamia `download_stream()`
    źródła i `upload_stream()` celu równolegle przez ograniczony w pamięci
    `StreamPipe` (`app/remote/streaming.py`). Plik nigdy nie jest zapisywany
@@ -1008,6 +1031,16 @@ dotychczasowego kodu.
   katalogów, walidując je przed pierwszą mutacją, z postępem, pauzą i
   anulowaniem. Provider Google Drive implementuje ten kontrakt przez Drive API
   (`trashed=true`/`false`, `DELETE` i `files.emptyTrash`).
+
+* **Historia wersji (Google Drive)** — akcja `operations.versions`
+  (`Operations → Version History...`) wywołuje
+  `ApplicationLogicHandler.open_remote_versions()` i
+  `DialogHandler.set_remote_versions()` dla zaznaczonego lub aktywnego pliku
+  zdalnego z otwartą sesją deklarującą `remote.versions` (katalogi są
+  odrzucane). Okno `RemoteVersionsDialog` (`ui/remote_versions_dialog.py`)
+  pokazuje tabelę wersji, pobiera zaznaczoną wersję do pliku lokalnego przez
+  plik tymczasowy `.qfpart` i przywraca ją po potwierdzeniu, odświeżając listę
+  oraz panele. Błędy providera są wyświetlane w oknie ostrzeżenia.
 
 Wszystkie akcje wywołują `ensure_session()`, więc brak hasła jest uzupełniany
 przed rozpoczęciem zadania. Operacje działają w wątku puli zadań, raportują
@@ -1311,6 +1344,12 @@ okien w `DialogHandler` przechodzą przez `_resolve_remote_entry_for_dialog()`,
   zdalne dowiązanie katalogowe i zastąpienie dowiązania `.qfpart`.
 * `tests/unit/test_remote_transfer_dialog.py` — typ zadania, kierunek, limit
   prędkości, znacznik czasu oraz tryb przenoszenia okna transferu.
+* `tests/unit/test_remote_upload_state.py` — trwały stan sesji uploadu
+  (`remote_uploads.json`, atomowy zapis `0600`, filtrowanie sekretów), zapis i
+  wznowienie sesji przez `RemoteTransferManager`, brak sesji dla providerów
+  bez capability oraz typy `RemoteUploadSession`/`RemoteRevision`.
+* `tests/unit/test_remote_versions_dialog.py` — lista wersji, pobieranie do
+  pliku, potwierdzenie przywracania i raportowanie błędów.
 * `tests/unit/test_remote_operations.py` — `MKD`, `create_file` (pusty plik,
   kolizja, korzeń i brak wsparcia providera), `RNFR`/`RNTO`, tworzenie
   dowiązań symbolicznych z celem względnym i walidacją połączenia, korzenia,
@@ -1335,6 +1374,10 @@ okien w `DialogHandler` przechodzą przez `_resolve_remote_entry_for_dialog()`,
   plików, raport katalogów z podkatalogami, pomijanie dowiązań, ochrona przed
   pętlą, postęp, anulowanie z zamknięciem sesji, brak lokalnego I/O dla
   adresów zdalnych oraz rzeczywisty provider FTP).
+* `tests/unit/test_task_queue_manager.py` — odtwarzanie przerwanych uploadów,
+  wznawianie po otwarciu wymaganej sesji, `resume_task`/`cancel_task` i
+  czyszczenie zapisanego stanu po sukcesie/anulowaniu (z zachowaniem po
+  błędzie).
 * `tests/unit/test_dialog_handler.py` i
   `tests/unit/test_application_logic_handler.py` — routing operacji zdalnych i
   lokalnych, w tym tworzenie nowego pliku zdalnego, tworzenie dowiązania

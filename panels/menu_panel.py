@@ -95,6 +95,7 @@ class MenuPanel:
             "operations.change_owner": get_resource_path(os.path.join(base_path, "change_owner.svg")),
             "operations.change_permissions": get_resource_path(os.path.join(base_path, "change_owner.svg")),
             "operations.share": get_resource_path(os.path.join(base_path, "share.svg")),
+            "operations.versions": get_resource_path(os.path.join(base_path, "undo.svg")),
             "operations.open_terminal": get_resource_path(os.path.join(base_path, "subdirectory_arrow_right.svg")),
             "operations.open_admin_terminal": get_resource_path(os.path.join(base_path, "subdirectory_arrow_right.svg")), # Re-using icon
             "view.new_tab": get_resource_path(os.path.join(base_path, "new_tab.svg")),
@@ -141,6 +142,7 @@ class MenuPanel:
             "operations.change_permissions": (translation_manager.translate("MenuPanel", "Change Permissions"), self.app_logic_handler.change_permissions),
             "operations.share": (translation_manager.translate("MenuPanel", "Share..."), self.app_logic_handler.share_selected_item),
             "operations.trash": (translation_manager.translate("MenuPanel", "Trash..."), self.app_logic_handler.open_remote_trash),
+            "operations.versions": (translation_manager.translate("MenuPanel", "Version History..."), self.app_logic_handler.open_remote_versions),
             "operations.open_terminal": (translation_manager.translate("MenuPanel", "Open Terminal Here"), self.app_logic_handler.open_terminal_here),
             "operations.open_admin_terminal": (translation_manager.translate("MenuPanel", "Open Admin Terminal Here"), self.app_logic_handler.open_admin_terminal_here),
             # Selection Menu
@@ -278,6 +280,10 @@ class MenuPanel:
             self._add_action_to_menu(self.operations_menu, "operations.share")
         if "operations.trash" in self.actions:
             self._add_action_to_menu(self.operations_menu, "operations.trash")
+        if "operations.versions" in self.actions:
+            self._add_action_to_menu(
+                self.operations_menu, "operations.versions"
+            )
 
         self.operations_menu.addSeparator()
         self._add_action_to_menu(self.operations_menu, "operations.open_terminal")

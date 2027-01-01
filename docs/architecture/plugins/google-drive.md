@@ -2,7 +2,7 @@
 
 ## Cel
 
-Wbudowana wtyczka `org.quickfile.google_drive` 1.13.0 integruje QuickFile z
+Wbudowana wtyczka `org.quickfile.google_drive` 1.14.0 integruje QuickFile z
 Google Drive jako **zdalny system plików** widoczny w istniejących panelach.
 Etap 1 (0.21.140) obejmował autoryzację OAuth 2.0, listowanie katalogów i
 pobieranie plików. Etap 2 (0.21.141) dodał wysyłanie plików (również wznawianie
@@ -57,7 +57,19 @@ oraz odwoływanie tokenu OAuth: `Capability` rozszerza słownik o
 `about.get` (e-mail, nazwa, identyfikator, limit i zużycie miejsca) oraz
 `revoke_authorization()` przez endpoint odwołania Google, a host udostępnia
 przycisk `Account Info...` w dialogu połączenia i odwołuje token przy
-usuwaniu zapisanego połączenia z magazynu.
+usuwaniu zapisanego połączenia z magazynu. Etap 15 (0.21.154) dodaje trwałe
+wznawianie uploadów i historię wersji Drive: `Capability` rozszerza słownik o
+`remote.resumable_upload` i `remote.versions`, a kontrakt `RemoteFileSystem` —
+o typ `RemoteUploadSession`, parametr `session` w `upload_file()`/
+`upload_stream()` oraz typ `RemoteRevision` i metody `list_revisions()`,
+`download_revision()` i `restore_revision()`. Host zapisuje URI sesji
+resumable, potwierdzony offset i bezpieczne metadane w osobnym pliku
+`~/.config/QuickFile/remote_uploads.json` (atomowy zapis z uprawnieniami
+`0600`, bez sekretów i bez `settings.json`), a `TaskQueueManager` odtwarza
+przerwane uploady po starcie i wznawia je, gdy wymagane połączenie zostanie
+otwarte. Wtyczka 1.14.0 wznawia sesję Drive po `Content-Range: bytes */total`
+(z fallbackiem nowej sesji po wygaśnięciu), a okno `Operations → Version
+History...` pozwala przeglądać, pobierać i przywracać wersje plików Drive.
 
 Wtyczka używa zakresu `https://www.googleapis.com/auth/drive` i Google Drive
 REST API v3. Profil uwierzytelniony jeszcze w wersji 1.0.0 ma zapisany token
@@ -189,7 +201,7 @@ pliku magazynu zawsze się udaje.
 
 ## Provider
 
-`plugins/org.quickfile.google_drive/1.13.0/gdrive_provider.py`:
+`plugins/org.quickfile.google_drive/1.14.0/gdrive_provider.py`:
 
 * `listdir()` — `files.list` z `q='<folder id>' in parents and trashed = false`,
   `pageSize=1000`, obsługa `nextPageToken` z ochroną przed powtórzonym
@@ -269,6 +281,14 @@ pliku magazynu zawsze się udaje.
   prefiks pliku z Drive i dokleja wznawianą treść (dla `upload_file()` plik
   lokalny jest ustawiany na `offset`), więc semantyka odpowiada FTP/SFTP.
   Pusty plik kończy sesję żądaniem `Content-Range: bytes */0`.
+  Gdy host przekazuje `session` (`RemoteUploadSession`), provider zapisuje w
+  niej `uri` utworzonej sesji oraz `offset` potwierdzony przez serwer po
+  każdym fragmencie, a przy wznowieniu najpierw sprawdza status zapisanej
+  sesji przez `PUT` z `Content-Range: bytes */total` i pustym ciałem: `308` z
+  nagłówkiem `Range` wyznacza potwierdzony prefiks (walidowany względem
+  rozmiaru pliku), `200`/`201` oznacza już zakończony upload, a `404`/`410`
+  unieważnia sesję i uruchamia nową od początku. Metadane sesji zawierają
+  rozmiar całkowity i ścieżkę celu, nigdy credentiale.
 * `copy_file()` — kopiowanie pliku w tym samym providerze bez dysku lokalnego:
   strumień źródła (`Range` dla offsetu) jest przekazywany do tej samej sesji
   resumable, z zachowaniem prefiksu istniejącego celu i postępem. Kopiowanie
@@ -296,12 +316,15 @@ pliku magazynu zawsze się udaje.
 * `set_modified_time()` — best-effort `PATCH` pola `modifiedTime` w formacie
   RFC 3339 (UTC); nieprawidłowe lub niedodatnie wartości są ignorowane.
 * Capabilities — `capabilities()` deklaruje `remote.trash`, `remote.search`,
-  `remote.checksum`, `remote.account_info` i `remote.revoke` (stałe
+  `remote.checksum`, `remote.account_info`, `remote.revoke`,
+  `remote.resumable_upload` i `remote.versions` (stałe
   `Capability.REMOTE_TRASH`, `REMOTE_SEARCH`, `REMOTE_CHECKSUM`,
-  `REMOTE_ACCOUNT_INFO`, `REMOTE_REVOKE`), a `supports_trash()` zwraca `True`
-  jako zgodność dla starszych odbiorców. Dzięki temu host wybiera kosz,
-  wyszukiwanie providera, metadane sum kontrolnych, informacje o koncie i
-  odwoływanie autoryzacji bez sprawdzania pojedynczych metod `supports_*`.
+  `REMOTE_ACCOUNT_INFO`, `REMOTE_REVOKE`, `REMOTE_RESUMABLE_UPLOAD`,
+  `REMOTE_VERSIONS`), a `supports_trash()` zwraca `True` jako zgodność dla
+  starszych odbiorców. Dzięki temu host wybiera kosz, wyszukiwanie providera,
+  metadane sum kontrolnych, informacje o koncie, odwoływanie autoryzacji,
+  trwałe sesje uploadu i historię wersji bez sprawdzania pojedynczych metod
+  `supports_*`.
 * Informacje o koncie — `account_info()` wysyła `GET /drive/v3/about` z
   `fields=user(emailAddress, displayName, permissionId),
   storageQuota(limit, usage, usageInDrive, usageInDriveTrash)` i zwraca
@@ -358,6 +381,43 @@ pliku magazynu zawsze się udaje.
   identyfikatory i czyszczą cache. `empty_trash()` wykonuje `DELETE
   /drive/v3/files/trash` (dla profilu Shared Drive z parametrem `driveId`),
   czyści cache plików i katalogów i nie wymaga listowania kosza.
+* Historia wersji — `list_revisions(path, ...)` pobiera wszystkie strony
+  `GET /drive/v3/files/{id}/revisions` (`pageSize=1000`, paginacja
+  `pageToken` z ochroną przed powtórzeniem, `supportsAllDrives=true`) i
+  zwraca `RemoteRevision` posortowane od najnowszej, z polami `id`,
+  `modified`, `modified_epoch`, `size`, `author` (nazwa lub e-mail
+  użytkownika), `mime_type` i `keep_forever`. `download_revision(path, id,
+  writable, progress, checkpoint)` strumieniuje zawartość wersji przez
+  `GET /drive/v3/files/{id}/revisions/{revisionId}?alt=media`, a
+  `restore_revision(path, id, progress, checkpoint)` pobiera tę zawartość i
+  wysyła ją jako nowy upload istniejącego pliku (sesja resumable `PATCH
+  /upload/drive/v3/files/{id}`), dzięki czemu poprzednia wersja staje się
+  bieżąca bez utraty historii. Metody wymagają niepustego identyfikatora
+  wersji przed żądaniem sieciowym, odrzucają natywne dokumenty Google (brak
+  surowej treści wersji) i skróty (nie modyfikują celu przez skrót).
+* Okno `Version History...` (`ui/remote_versions_dialog.py`) jest otwierane z
+  `Operations → Version History...` przez
+  `ApplicationLogicHandler.open_remote_versions()` i
+  `DialogHandler.set_remote_versions()` dla aktywnego lub zaznaczonego pliku
+  zdalnego z sesją deklarującą `remote.versions` (katalogi są odrzucane).
+  Pokazuje tabelę wersji (`Modified`, `Size`, `Author`, `Keep Forever`),
+  pozwala pobrać zaznaczoną wersję do wybranego pliku lokalnego (przez plik
+  tymczasowy `.qfpart`) oraz przywrócić ją po potwierdzeniu, po czym
+  odświeża listę i panele. Wszystkie komunikaty błędów przechodzą przez
+  `translation_manager.translate`.
+* Trwałe wznawianie uploadów hosta — `RemoteUploadStateStore`
+  (`app/remote/upload_state.py`) zapisuje w
+  `~/.config/QuickFile/remote_uploads.json` rekordy przerwanych zadań
+  (`task_id`, typ, źródła, cel i dozwolone opcje bez sekretów) oraz dla każdego
+  pliku `source_path`, `remote_path`, rozmiar i `RemoteUploadSession`
+  (`uri`, `offset`, `metadata` z filtrowaniem kluczy wrażliwych). Plik jest
+  zapisywany atomowo z uprawnieniami `0600` i nigdy nie jest `settings.json`.
+  `RemoteTransferManager` przekazuje `session` tylko providerom z
+  `remote.resumable_upload`, zapisuje postęp/checkpoint i czyści wpis po
+  udanym uploadzie oraz po zakończeniu zadania. `TaskQueueManager` odtwarza
+  przerwane uploady jako wstrzymane zadania z zachowanym identyfikatorem i
+  automatycznie wznawia je po otwarciu wymaganej sesji (także po restarcie
+  aplikacji), a anulowanie usuwa zapisany stan.
 * Import i nadpisywanie natywnych dokumentów — gdy włączono
   `convert_uploads`, nowy upload pliku `.docx`/`.xlsx`/`.pptx`/`.png` tworzy
   sesję resumable `POST /upload/drive/v3/files` z metadanymi docelowego typu
@@ -478,9 +538,11 @@ rozdziela opcje przez `split_secret_options()` i nie zapisuje sekretów do
   Prezentacje i Rysunki nadal wymagają strumienia (eksportu), a metadanych nie
   da się użyć do weryfikacji pliku, którego Drive nie sklasyfikował jako
   binarnego.
-* Przerwana sesja resumable nie jest zapisywana między uruchomieniami; plik
-  docelowy powstaje dopiero po finalizacji. Wznowienie `offset > 0` działa,
-  gdy istniejący plik (np. częściowy `.qfpart`) jest już widoczny w Drive.
+* Plik docelowy powstaje dopiero po finalizacji, a przerwany upload jest
+  wznawiany z zapisanej sesji Drive (`remote_uploads.json`) albo — gdy sesja
+  wygasła lub brakuje stanu — od potwierdzonego rozmiaru istniejącego
+  `.qfpart` w Drive. Historia wersji obejmuje pliki binarne; wersje natywnych
+  dokumentów Google i skrótów nie są przeglądane ani przywracane.
 * Google Drive pozwala na duplikaty nazw w jednym katalogu; QuickFile wykrywa
   kolizje przed operacjami, a przy odczycie, liście i mutacjach wybiera
   deterministyczny wpis kanoniczny. Pozostałe duplikaty nie są widoczne w
@@ -542,6 +604,14 @@ rozdziela opcje przez `split_secret_options()` i nie zapisuje sekretów do
   nieograniczony limit, brakujące/nieprawidłowe pola i nieprawidłowa
   odpowiedź) oraz odwoływanie autoryzacji (refresh/access token, czyszczenie
   danych w pamięci, brak tokenu i błędy sieci).
+* `tests/unit/test_remote_upload_state.py` — ścieżka i atomowy zapis stanu
+  `remote_uploads.json` (`0600`, filtrowanie sekretów, odporność na uszkodzony
+  plik), zapis/przywracanie sesji przez `RemoteTransferManager`, brak sesji
+  dla providerów bez capability, typy `RemoteUploadSession`/`RemoteRevision`
+  i domyślne odrzucanie historii wersji.
+* `tests/unit/test_remote_versions_dialog.py` — lista wersji, pobieranie do
+  pliku przez `.qfpart`, potwierdzenie przywracania, odświeżanie i raportowanie
+  błędów providera.
 * `tests/unit/test_remote_trash_dialog.py` — tabela wpisów kosza, przyciski
   akcji, przywracanie, trwałe usuwanie i opróżnianie kosza z potwierdzeniem,
   odświeżanie i raportowanie błędów providera.
@@ -564,7 +634,8 @@ rozdziela opcje przez `split_secret_options()` i nie zapisuje sekretów do
   przycisk `Account Info...` (widoczność, zapisany credential, autoryzacja,
   formatowanie konta/limitu/zużycia, brak limitu, anulowanie i błędy).
 * `tests/unit/test_remote_session.py`, `tests/unit/test_remote_vault.py` —
-  konfiguracja wtyczki (`configured_plugin()`), cykl życia sekretów wtyczek,
+  nasłuch otwarcia sesji dla wznawiania uploadów, konfiguracja wtyczki
+  (`configured_plugin()`), cykl życia sekretów wtyczek,
   czasowe providery dla informacji o koncie i odwoływania autoryzacji,
   usuwanie wpisu z odwołaniem tokenu (także przy błędzie odwołania),
   odwoływanie przy niszczeniu odblokowanego magazynu i zgodność starych
@@ -572,8 +643,9 @@ rozdziela opcje przez `split_secret_options()` i nie zapisuje sekretów do
 * `tests/unit/test_dialog_handler.py`, `tests/unit/test_remote_view.py` —
   użycie zapisanego credentialu, credentialu zwróconego z dialogu,
   autoryzacja w przeglądarce, anulowanie, otwieranie okna udostępniania
-  `Share...` (`set_remote_sharing()`) oraz kosza (`set_remote_trash()`) i
-  routing usuwania do akcji `trash`/`delete`.
+  `Share...` (`set_remote_sharing()`), kosza (`set_remote_trash()`) i historii
+  wersji (`set_remote_versions()`) oraz routing usuwania do akcji
+  `trash`/`delete`.
 * `tests/unit/test_plugin_settings.py`,
   `tests/unit/test_plugin_settings_dialog.py`,
   `tests/unit/test_create_archive_dialog_settings.py` — walidacja
