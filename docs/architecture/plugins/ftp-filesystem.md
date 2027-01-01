@@ -945,17 +945,18 @@ dotychczasowego kodu.
   usuwanie zostaje na serwerze i widać je po odświeżeniu.
 * **Kosz (Google Drive)** — kontrakt `RemoteFileSystem` definiuje
   `RemoteTrashEntry`, `supports_trash()` (domyślnie `False`), `trash()`,
-  `list_trash()`, `restore_from_trash()` i `delete_from_trash()` (domyślnie
-  błąd „This remote file system does not support a trash.”). Akcja
-  `operations.trash` (`Trash...`) wywołuje
+  `list_trash()`, `restore_from_trash()`, `delete_from_trash()` i
+  `empty_trash()` (domyślnie błąd „This remote file system does not support a
+  trash.”). Akcja `operations.trash` (`Trash...`) wywołuje
   `ApplicationLogicHandler.open_remote_trash()` i
   `DialogHandler.set_remote_trash()`, które wymagają otwartej sesji z koszem i
   otwierają `RemoteTrashDialog` (`ui/remote_trash_dialog.py`) z listą wpisów,
-  przywracaniem, trwałym usuwaniem po potwierdzeniu, odświeżaniem i
-  zamykaniem. Akcja `trash` w `RemoteOperationManager` przenosi wpisy do
-  kosza bez schodzenia w głąb katalogów, walidując je przed pierwszą mutacją,
-  z postępem, pauzą i anulowaniem. Provider Google Drive implementuje ten
-  kontrakt przez Drive API (`trashed=true`/`false` i `DELETE`).
+  przywracaniem, trwałym usuwaniem po potwierdzeniu, opróżnianiem kosza po
+  potwierdzeniu, odświeżaniem i zamykaniem. Akcja `trash` w
+  `RemoteOperationManager` przenosi wpisy do kosza bez schodzenia w głąb
+  katalogów, walidując je przed pierwszą mutacją, z postępem, pauzą i
+  anulowaniem. Provider Google Drive implementuje ten kontrakt przez Drive API
+  (`trashed=true`/`false`, `DELETE` i `files.emptyTrash`).
 
 Wszystkie akcje wywołują `ensure_session()`, więc brak hasła jest uzupełniany
 przed rozpoczęciem zadania. Operacje działają w wątku puli zadań, raportują

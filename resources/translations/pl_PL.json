@@ -1514,11 +1514,14 @@
     "RemoteTrashDialog.Modified": "Data modyfikacji",
     "RemoteTrashDialog.Restore": "Przywróć",
     "RemoteTrashDialog.Delete Permanently": "Usuń trwale",
+    "RemoteTrashDialog.Empty Trash": "Opróżnij kosz",
+    "RemoteTrashDialog.Permanently delete all items in the trash? This cannot be undone.": "Trwale usunąć wszystkie elementy w koszu? Tej operacji nie można cofnąć.",
     "RemoteTrashDialog.Refresh": "Odśwież",
     "RemoteTrashDialog.Folder": "Katalog",
     "RemoteTrashDialog.File": "Plik",
     "RemoteTrashDialog.Trash Failed": "Operacja kosza nie powiodła się",
     "RemoteTrashDialog.Restore Failed": "Przywracanie nie powiodło się",
     "RemoteTrashDialog.Delete Failed": "Usuwanie nie powiodło się",
+    "RemoteTrashDialog.Empty Trash Failed": "Opróżnianie kosza nie powiodło się",
     "RemoteTrashDialog.Permanently delete '{name}'? This cannot be undone.": "Trwale usunąć '{name}'? Tej operacji nie można cofnąć."
 }

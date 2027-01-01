@@ -4074,3 +4074,39 @@ def test_restore_and_delete_from_trash_use_file_ids_and_clear_caches(
     with pytest.raises(RemoteFileSystemError, match="entry ID"):
         provider.delete_from_trash("   ")
     assert len(requests) == 2
+
+
+def test_empty_trash_deletes_my_drive_or_shared_drive_trash_and_clears_caches(
+    provider_module,
+):
+    requests = []
+
+    def handler(request):
+        requests.append(request)
+        assert request.get_method() == "DELETE"
+        assert _request_path(request) == "/drive/v3/files/trash"
+        return _json_response({})
+
+    provider = _provider(provider_module, Transport(handler))
+    provider._file_cache["stale"] = {"id": "stale"}
+    provider._folder_cache["/Old"] = "old-id"
+
+    provider.empty_trash()
+
+    assert _query(requests[0]) == {}
+    assert provider._file_cache == {}
+    assert provider._folder_cache == {"/": "root"}
+
+    shared = _provider(
+        provider_module,
+        Transport(handler),
+        profile={
+            "name": "Shared",
+            "protocol": "gdrive",
+            "shared_drive_id": "drive-123",
+        },
+    )
+    shared.empty_trash()
+
+    assert _query(requests[1]) == {"driveId": ["drive-123"]}
+    assert len(requests) == 2

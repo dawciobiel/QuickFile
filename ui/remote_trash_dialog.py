@@ -89,6 +89,10 @@ class RemoteTrashDialog(QDialog):
         )
         self.delete_button.clicked.connect(self.delete_selected)
         self.delete_permanently_button = self.delete_button
+        self.empty_trash_button = QPushButton(
+            translation_manager.translate("RemoteTrashDialog", "Empty Trash")
+        )
+        self.empty_trash_button.clicked.connect(self.empty_trash)
         self.refresh_button = QPushButton(
             translation_manager.translate("RemoteTrashDialog", "Refresh")
         )
@@ -99,6 +103,7 @@ class RemoteTrashDialog(QDialog):
         self.close_button.clicked.connect(self.reject)
         actions.addWidget(self.restore_button)
         actions.addWidget(self.delete_button)
+        actions.addWidget(self.empty_trash_button)
         actions.addStretch(1)
         actions.addWidget(self.refresh_button)
         actions.addWidget(self.close_button)
@@ -123,6 +128,9 @@ class RemoteTrashDialog(QDialog):
         selected = self._selected_entry() is not None
         self.restore_button.setEnabled(selected)
         self.delete_button.setEnabled(selected)
+        self.empty_trash_button.setEnabled(
+            self._filesystem is not None and bool(self._entries)
+        )
 
     def _selected_entry(self):
         selected_rows = self.trash_table.selectionModel().selectedRows()
@@ -251,3 +259,36 @@ class RemoteTrashDialog(QDialog):
     def delete_permanently_selected(self, checked=False):
         """Alias for :meth:`delete_selected` used by explicit callers."""
         return self.delete_selected(checked)
+
+    def empty_trash(self, checked=False):
+        """Permanently deletes every entry in the trash after confirmation."""
+        if self._filesystem is None:
+            return False
+        answer = QMessageBox.question(
+            self,
+            translation_manager.translate(
+                "RemoteTrashDialog", "Empty Trash"
+            ),
+            translation_manager.translate(
+                "RemoteTrashDialog",
+                "Permanently delete all items in the trash? This cannot be undone.",
+            ),
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+            QMessageBox.StandardButton.No,
+        )
+        if answer != QMessageBox.StandardButton.Yes:
+            return False
+        try:
+            self._filesystem.empty_trash()
+        except Exception as error:  # noqa: BLE001 - shown to the user
+            self.last_error = str(error)
+            self._show_error(
+                translation_manager.translate(
+                    "RemoteTrashDialog", "Empty Trash Failed"
+                ),
+                self.last_error,
+            )
+            return False
+        self.last_error = ""
+        self.refresh(show_errors=False)
+        return True

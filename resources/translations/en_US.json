@@ -1514,11 +1514,14 @@
     "RemoteTrashDialog.Modified": "Modified",
     "RemoteTrashDialog.Restore": "Restore",
     "RemoteTrashDialog.Delete Permanently": "Delete Permanently",
+    "RemoteTrashDialog.Empty Trash": "Empty Trash",
+    "RemoteTrashDialog.Permanently delete all items in the trash? This cannot be undone.": "Permanently delete all items in the trash? This cannot be undone.",
     "RemoteTrashDialog.Refresh": "Refresh",
     "RemoteTrashDialog.Folder": "Folder",
     "RemoteTrashDialog.File": "File",
     "RemoteTrashDialog.Trash Failed": "Trash Failed",
     "RemoteTrashDialog.Restore Failed": "Restore Failed",
     "RemoteTrashDialog.Delete Failed": "Delete Failed",
+    "RemoteTrashDialog.Empty Trash Failed": "Empty Trash Failed",
     "RemoteTrashDialog.Permanently delete '{name}'? This cannot be undone.": "Permanently delete '{name}'? This cannot be undone."
 }
