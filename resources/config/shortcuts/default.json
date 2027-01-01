@@ -20,6 +20,7 @@
   "operations.change_permissions": "",
   "operations.share": "",
   "operations.trash": "",
+  "operations.versions": "",
   "operations.paste": "",
   "view.refresh": "Ctrl+R",
   "view.search": "Ctrl+F",

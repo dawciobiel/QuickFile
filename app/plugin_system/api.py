@@ -35,6 +35,10 @@ class Capability:
     REMOTE_ACCOUNT_INFO = "remote.account_info"
     #: Remote provider can revoke its stored OAuth authorization.
     REMOTE_REVOKE = "remote.revoke"
+    #: Remote provider can persist and resume a resumable upload session.
+    REMOTE_RESUMABLE_UPLOAD = "remote.resumable_upload"
+    #: Remote provider can list, download and restore file revisions.
+    REMOTE_VERSIONS = "remote.versions"
 
     ALL = frozenset(
         {
@@ -45,6 +49,8 @@ class Capability:
             REMOTE_CHECKSUM,
             REMOTE_ACCOUNT_INFO,
             REMOTE_REVOKE,
+            REMOTE_RESUMABLE_UPLOAD,
+            REMOTE_VERSIONS,
         }
     )
 
@@ -496,6 +502,112 @@ class RemoteAccountInfo:
         )
 
 
+class RemoteUploadSession:
+    """State of one provider-side resumable upload session.
+
+    Providers declaring :attr:`Capability.REMOTE_RESUMABLE_UPLOAD` accept an
+    optional ``session`` object in :meth:`RemoteFileSystem.upload_file` and
+    :meth:`RemoteFileSystem.upload_stream`. They fill ``uri`` when the server
+    creates a resumable session and update ``offset`` after every chunk the
+    server confirmed. ``metadata`` is a provider-specific JSON-friendly mapping
+    (for example the total size used to query the session status); the host
+    persists it alongside the URI and offset, never any credentials.
+    """
+
+    __slots__ = ("uri", "offset", "metadata")
+
+    def __init__(self, uri: str = "", offset: int = 0, metadata=None):
+        self.uri = str(uri or "")
+        try:
+            self.offset = max(0, int(offset or 0))
+        except (TypeError, ValueError):
+            self.offset = 0
+        self.metadata = dict(metadata) if isinstance(metadata, dict) else {}
+
+    def to_dict(self) -> Dict[str, Any]:
+        return {
+            "uri": self.uri,
+            "offset": self.offset,
+            "metadata": dict(self.metadata),
+        }
+
+    @classmethod
+    def from_dict(cls, payload) -> "RemoteUploadSession":
+        if not isinstance(payload, dict):
+            return cls()
+        return cls(
+            uri=str(payload.get("uri") or ""),
+            offset=payload.get("offset", 0),
+            metadata=payload.get("metadata"),
+        )
+
+    def __repr__(self) -> str:
+        return (
+            f"RemoteUploadSession(uri={self.uri!r}, "
+            f"offset={self.offset!r})"
+        )
+
+
+class RemoteRevision:
+    """One historical revision returned by a remote file system.
+
+    ``id`` is the provider-native identifier accepted by
+    ``download_revision()`` and ``restore_revision()``. ``modified`` is already
+    formatted for display and ``modified_epoch`` is the same instant as an
+    epoch timestamp (``0`` when unknown). ``author`` is the display name or
+    e-mail address of the last editor, and ``size`` is the revision content
+    size in bytes (``0`` when the provider does not report one).
+    """
+
+    __slots__ = (
+        "id",
+        "modified",
+        "modified_epoch",
+        "size",
+        "author",
+        "mime_type",
+        "keep_forever",
+    )
+
+    def __init__(
+        self,
+        id: str = "",
+        modified: str = "",
+        modified_epoch: float = 0.0,
+        size: int = 0,
+        author: str = "",
+        mime_type: str = "",
+        keep_forever: bool = False,
+    ):
+        self.id = str(id or "")
+        self.modified = modified or ""
+        try:
+            self.modified_epoch = max(0.0, float(modified_epoch or 0.0))
+        except (TypeError, ValueError):
+            self.modified_epoch = 0.0
+        self.size = max(0, int(size or 0))
+        self.author = str(author or "")
+        self.mime_type = str(mime_type or "")
+        self.keep_forever = bool(keep_forever)
+
+    def to_dict(self) -> Dict[str, Any]:
+        return {
+            "id": self.id,
+            "modified": self.modified,
+            "modified_epoch": self.modified_epoch,
+            "size": self.size,
+            "author": self.author,
+            "mime_type": self.mime_type,
+            "keep_forever": self.keep_forever,
+        }
+
+    def __repr__(self) -> str:
+        return (
+            f"RemoteRevision(id={self.id!r}, "
+            f"modified={self.modified!r}, size={self.size!r})"
+        )
+
+
 class RemoteFileSystem(ABC):
     """A connection to one remote server.
 
@@ -584,12 +696,17 @@ class RemoteFileSystem(ABC):
         progress: Optional[Callable[[int], None]] = None,
         checkpoint: Optional[Callable[[], None]] = None,
         offset: int = 0,
+        session: Optional[RemoteUploadSession] = None,
     ) -> int:
         """Uploads one file, reporting each sent chunk.
 
         When ``offset`` is greater than zero, the existing ``remote_path`` is
         written to starting at that byte offset instead of being truncated,
-        which resumes an interrupted upload.
+        which resumes an interrupted upload. Providers declaring
+        :attr:`Capability.REMOTE_RESUMABLE_UPLOAD` also accept ``session``:
+        they reuse ``session.uri`` when it is set, update the URI when a new
+        resumable session is created and keep ``session.offset`` in sync with
+        every chunk the server confirmed so the host can persist it.
         """
         raise RemoteFileSystemError(
             "This remote file system does not support uploads."
@@ -622,6 +739,7 @@ class RemoteFileSystem(ABC):
         progress: Optional[Callable[[int], None]] = None,
         checkpoint: Optional[Callable[[], None]] = None,
         offset: int = 0,
+        session: Optional[RemoteUploadSession] = None,
     ) -> int:
         """Uploads data from a readable object to one remote file.
 
@@ -629,6 +747,8 @@ class RemoteFileSystem(ABC):
         ``b""`` at end of file. When ``offset`` is greater than zero, the
         existing ``remote_path`` is written to starting at that byte offset;
         ``readable`` itself must already start at the first byte to write.
+        Providers declaring :attr:`Capability.REMOTE_RESUMABLE_UPLOAD` accept
+        ``session`` with the same semantics as :meth:`upload_file`.
         """
         raise RemoteFileSystemError(
             "This remote file system does not support streamed uploads."
@@ -911,6 +1031,51 @@ class RemoteFileSystem(ABC):
         """
         raise RemoteFileSystemError(
             "This remote file system does not support revoking authorization."
+        )
+
+    def list_revisions(self, path: str) -> list[RemoteRevision]:
+        """Lists the stored revisions of one remote file, newest first.
+
+        Providers declaring :attr:`Capability.REMOTE_VERSIONS` return one
+        :class:`RemoteRevision` per historical version. Providers without the
+        capability keep the default error.
+        """
+        raise RemoteFileSystemError(
+            "This remote file system does not support revision history."
+        )
+
+    def download_revision(
+        self,
+        path: str,
+        revision_id: str,
+        writable,
+        progress: Optional[Callable[[int], None]] = None,
+        checkpoint: Optional[Callable[[], None]] = None,
+    ) -> int:
+        """Streams one historical revision into a writable object.
+
+        ``writable`` is a file-like object with ``write(bytes)``. The provider
+        reports each chunk to ``progress`` and calls ``checkpoint`` before
+        each chunk so the host can cancel or pause. The return value is the
+        number of bytes written.
+        """
+        raise RemoteFileSystemError(
+            "This remote file system does not support downloading revisions."
+        )
+
+    def restore_revision(
+        self,
+        path: str,
+        revision_id: str,
+        progress: Optional[Callable[[int], None]] = None,
+        checkpoint: Optional[Callable[[], None]] = None,
+    ) -> None:
+        """Restores an earlier revision as a new version of ``path``.
+
+        Providers that cannot restore revisions keep the default error.
+        """
+        raise RemoteFileSystemError(
+            "This remote file system does not support restoring revisions."
         )
 
     def home(self) -> str:

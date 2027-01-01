@@ -25,8 +25,10 @@ from app.plugin_system.api import (
     RemoteAuthenticationError,
     RemoteFileSystemError,
     RemotePermission,
+    RemoteRevision,
     RemoteTransferCancelled,
     RemoteTrashEntry,
+    RemoteUploadSession,
 )
 from app.remote.oauth import OAuthEndpoints, OAuthError
 from tests.plugin_helpers import get_latest_plugin_path
@@ -164,7 +166,7 @@ def test_metadata_and_plugin_contract(plugin_dir, plugin_module):
     plugin = plugin_module.GoogleDrivePlugin()
 
     assert metadata["id"] == "org.quickfile.google_drive"
-    assert metadata["version"] == "1.13.0"
+    assert metadata["version"] == "1.14.0"
     assert metadata["type"] == "remote_filesystem"
     assert metadata["schemes"] == ["gdrive"]
     assert metadata["sandboxed"] is False
@@ -4128,6 +4130,8 @@ def test_drive_declares_remote_capabilities(provider_module):
             Capability.REMOTE_CHECKSUM,
             Capability.REMOTE_ACCOUNT_INFO,
             Capability.REMOTE_REVOKE,
+            Capability.REMOTE_RESUMABLE_UPLOAD,
+            Capability.REMOTE_VERSIONS,
         }
     )
     assert provider.supports(Capability.REMOTE_SEARCH) is True
@@ -4135,6 +4139,8 @@ def test_drive_declares_remote_capabilities(provider_module):
     assert provider.supports(Capability.REMOTE_TRASH) is True
     assert provider.supports(Capability.REMOTE_ACCOUNT_INFO) is True
     assert provider.supports(Capability.REMOTE_REVOKE) is True
+    assert provider.supports(Capability.REMOTE_RESUMABLE_UPLOAD) is True
+    assert provider.supports(Capability.REMOTE_VERSIONS) is True
     assert provider.supports_trash() is True
 
 
@@ -4648,3 +4654,496 @@ def test_checksums_rejects_root_and_returns_empty_for_native_documents(
 
     assert provider.checksums("/Report.docx", ["md5", "sha256"]) == {}
     assert len(requests) == 2
+
+
+def test_upload_stream_updates_a_resumable_session_after_each_chunk(
+    provider_module,
+):
+    chunk_size = provider_module.UPLOAD_CHUNK_SIZE
+    content = b"a" * chunk_size + b"tail"
+    requests = []
+
+    def handler(request):
+        requests.append(request)
+        method = request.get_method()
+        if method == "GET":
+            return _json_response({"files": []})
+        if method == "POST":
+            return FakeResponse(
+                b"",
+                status=200,
+                headers={
+                    "Location": "https://upload.example/session/session-1"
+                },
+            )
+        assert method == "PUT"
+        if _header(request, "Content-Range").endswith("/*"):
+            return FakeResponse(
+                b"",
+                status=308,
+                headers={"Range": f"bytes=0-{chunk_size - 1}"},
+            )
+        return _json_response({"id": "file-1"})
+
+    provider = _provider(provider_module, Transport(handler))
+    session = RemoteUploadSession()
+    offsets_seen_by_progress = []
+
+    def progress(count):
+        offsets_seen_by_progress.append(session.offset)
+
+    written = provider.upload_stream(
+        io.BytesIO(content),
+        "/session.bin",
+        progress=progress,
+        session=session,
+    )
+
+    assert written == len(content)
+    assert session.uri == "https://upload.example/session/session-1"
+    assert session.offset == len(content)
+    assert session.metadata["total"] == len(content)
+    assert session.metadata["remote_path"] == "/session.bin"
+    assert offsets_seen_by_progress == [chunk_size, len(content)]
+    assert [request.get_method() for request in requests] == [
+        "GET",
+        "POST",
+        "PUT",
+        "PUT",
+    ]
+
+
+def test_upload_file_resumes_a_saved_drive_session_from_server_offset(
+    provider_module, tmp_path
+):
+    source = tmp_path / "resume.txt"
+    source.write_bytes(b"hello world")
+    requests = []
+
+    def handler(request):
+        requests.append(request)
+        assert request.get_method() == "PUT"
+        if not request.data:
+            assert _header(request, "Content-Length") == "0"
+            assert _header(request, "Content-Range") == "bytes */11"
+            return FakeResponse(
+                b"",
+                status=308,
+                headers={"Range": "bytes=0-4"},
+            )
+        assert _header(request, "Content-Range") == "bytes 5-10/11"
+        assert request.data == b" world"
+        return _json_response({"id": "file-id"})
+
+    provider = _provider(provider_module, Transport(handler))
+    session = RemoteUploadSession(
+        uri="https://upload.example/session/resume",
+        offset=2,
+        metadata={"total": 11},
+    )
+    progress = []
+
+    written = provider.upload_file(
+        str(source),
+        "/resume.txt",
+        progress=progress.append,
+        offset=2,
+        session=session,
+    )
+
+    assert written == 6
+    assert progress == [6]
+    assert session.uri == "https://upload.example/session/resume"
+    assert session.offset == 11
+    assert len(requests) == 2
+
+
+def test_upload_stream_skips_to_the_server_offset_for_non_seekable_input(
+    provider_module,
+):
+    class NonSeekableReader:
+        def __init__(self, data):
+            self._data = bytes(data)
+
+        def read(self, size=-1):
+            if size is None or size < 0:
+                chunk, self._data = self._data, b""
+                return chunk
+            chunk, self._data = self._data[:size], self._data[size:]
+            return chunk
+
+    uploaded = []
+
+    def handler(request):
+        assert request.get_method() == "PUT"
+        if not request.data:
+            return FakeResponse(
+                b"",
+                status=308,
+                headers={"Range": "bytes=0-4"},
+            )
+        uploaded.append(request.data)
+        assert _header(request, "Content-Range") == "bytes 5-10/11"
+        return _json_response({"id": "file-id"})
+
+    provider = _provider(provider_module, Transport(handler))
+    session = RemoteUploadSession(
+        uri="https://upload.example/session/skip",
+        metadata={"total": 11},
+    )
+
+    written = provider.upload_stream(
+        NonSeekableReader(b"hello world"),
+        "/skip.txt",
+        session=session,
+    )
+
+    assert written == 6
+    assert uploaded == [b" world"]
+    assert session.offset == 11
+
+
+def test_upload_replaces_an_expired_session_and_completes_a_finished_one(
+    provider_module,
+):
+    requests = []
+
+    def expired_handler(request):
+        requests.append(request)
+        method = request.get_method()
+        path = _request_path(request)
+        if method == "PUT" and request.full_url.endswith("/expired"):
+            assert _header(request, "Content-Range") == "bytes */4"
+            return FakeResponse(b"", status=404)
+        if method == "GET":
+            assert path == "/drive/v3/files"
+            return _json_response({"files": []})
+        if method == "POST":
+            return FakeResponse(
+                b"",
+                status=200,
+                headers={
+                    "Location": "https://upload.example/session/fresh"
+                },
+            )
+        assert method == "PUT"
+        assert request.full_url == "https://upload.example/session/fresh"
+        assert _header(request, "Content-Range") == "bytes 0-3/4"
+        assert request.data == b"data"
+        return _json_response({"id": "file-id"})
+
+    provider = _provider(provider_module, Transport(expired_handler))
+    session = RemoteUploadSession(
+        uri="https://upload.example/session/expired",
+        offset=2,
+        metadata={"total": 4},
+    )
+
+    written = provider.upload_stream(
+        io.BytesIO(b"data"), "/fresh.txt", session=session
+    )
+
+    assert written == 4
+    assert session.uri == "https://upload.example/session/fresh"
+    assert session.offset == 4
+    assert [request.get_method() for request in requests] == [
+        "PUT",
+        "GET",
+        "POST",
+        "PUT",
+    ]
+
+    def finished_handler(request):
+        assert request.get_method() == "PUT"
+        assert request.full_url.endswith("/complete")
+        return _json_response({"id": "file-id"})
+
+    provider = _provider(provider_module, Transport(finished_handler))
+    complete = RemoteUploadSession(
+        uri="https://upload.example/session/complete",
+        offset=4,
+        metadata={"total": 4},
+    )
+    assert (
+        provider.upload_stream(
+            io.BytesIO(b"data"), "/done.txt", session=complete
+        )
+        == 0
+    )
+    assert complete.offset == 4
+
+
+def test_upload_rejects_a_server_offset_past_the_session_total(
+    provider_module,
+):
+    def handler(request):
+        assert request.get_method() == "PUT"
+        return FakeResponse(
+            b"", status=308, headers={"Range": "bytes=0-10"}
+        )
+
+    provider = _provider(provider_module, Transport(handler))
+    session = RemoteUploadSession(
+        uri="https://upload.example/session/invalid",
+        metadata={"total": 5},
+    )
+
+    with pytest.raises(RemoteFileSystemError, match="invalid upload offset"):
+        provider.upload_stream(
+            io.BytesIO(b"data"), "/invalid.txt", session=session
+        )
+
+
+def test_list_and_download_revisions(provider_module):
+    requests = []
+
+    def handler(request):
+        requests.append(request)
+        path = _request_path(request)
+        query = _query(request)
+        if request.get_method() == "GET" and path == "/drive/v3/files":
+            return _json_response(
+                {
+                    "files": [
+                        {
+                            "id": "file-id",
+                            "name": "report.txt",
+                            "mimeType": "text/plain",
+                            "parents": ["root"],
+                        }
+                    ]
+                }
+            )
+        if path == "/drive/v3/files/file-id/revisions":
+            assert query["supportsAllDrives"] == ["true"]
+            assert query["pageSize"] == ["1000"]
+            if "pageToken" not in query:
+                return _json_response(
+                    {
+                        "revisions": [
+                            {
+                                "id": "rev-old",
+                                "modifiedTime": "2026-01-01T10:00:00Z",
+                                "size": "5",
+                                "mimeType": "text/plain",
+                                "keepForever": True,
+                                "lastModifyingUser": {
+                                    "displayName": "Alice"
+                                },
+                            }
+                        ],
+                        "nextPageToken": "next-page",
+                    }
+                )
+            assert query["pageToken"] == ["next-page"]
+            return _json_response(
+                {
+                    "revisions": [
+                        {
+                            "id": "rev-new",
+                            "modifiedTime": "2026-01-02T12:30:00Z",
+                            "size": "12",
+                            "lastModifyingUser": {
+                                "emailAddress": "bob@example.com"
+                            },
+                        }
+                    ]
+                }
+            )
+        if path == "/drive/v3/files/file-id/revisions/rev-old":
+            assert query == {
+                "alt": ["media"],
+                "supportsAllDrives": ["true"],
+            }
+            return FakeResponse(b"hello")
+        raise AssertionError(f"unexpected request: {request.get_method()} {path}")
+
+    provider = _provider(provider_module, Transport(handler))
+
+    revisions = provider.list_revisions("/report.txt")
+
+    assert [revision.id for revision in revisions] == [
+        "rev-new",
+        "rev-old",
+    ]
+    assert all(isinstance(revision, RemoteRevision) for revision in revisions)
+    assert revisions[0].size == 12
+    assert revisions[0].author == "bob@example.com"
+    assert revisions[0].modified_epoch > 0
+    assert revisions[1].size == 5
+    assert revisions[1].author == "Alice"
+    assert revisions[1].mime_type == "text/plain"
+    assert revisions[1].keep_forever is True
+    assert revisions[1].modified_epoch < revisions[0].modified_epoch
+
+    output = io.BytesIO()
+    progress = []
+    checkpoints = []
+
+    written = provider.download_revision(
+        "/report.txt",
+        "rev-old",
+        output,
+        progress=progress.append,
+        checkpoint=lambda: checkpoints.append(1),
+    )
+
+    assert written == 5
+    assert output.getvalue() == b"hello"
+    assert progress == [5]
+    assert len(checkpoints) == 1
+
+
+def test_restore_revision_uploads_the_old_content_over_the_file(
+    provider_module,
+):
+    requests = []
+
+    def handler(request):
+        requests.append(request)
+        method = request.get_method()
+        path = _request_path(request)
+        query = _query(request)
+        if method == "GET" and path == "/drive/v3/files":
+            return _json_response(
+                {
+                    "files": [
+                        {
+                            "id": "file-id",
+                            "name": "report.txt",
+                            "mimeType": "text/plain",
+                            "size": "5",
+                            "parents": ["root"],
+                        }
+                    ]
+                }
+            )
+        if (
+            method == "GET"
+            and path == "/drive/v3/files/file-id/revisions/rev-old"
+        ):
+            assert query["alt"] == ["media"]
+            assert query["supportsAllDrives"] == ["true"]
+            return FakeResponse(b"old")
+        if method == "PATCH":
+            assert path == "/upload/drive/v3/files/file-id"
+            assert query == {
+                "uploadType": ["resumable"],
+                "supportsAllDrives": ["true"],
+            }
+            assert _json_body(request) == {"name": "report.txt"}
+            return FakeResponse(
+                b"",
+                status=200,
+                headers={
+                    "Location": "https://upload.example/session/restore"
+                },
+            )
+        if method == "PUT":
+            assert request.full_url == (
+                "https://upload.example/session/restore"
+            )
+            assert _header(request, "Content-Range") == "bytes 0-2/3"
+            assert request.data == b"old"
+            return _json_response({"id": "file-id"})
+        raise AssertionError(f"unexpected request: {method} {path}")
+
+    provider = _provider(provider_module, Transport(handler))
+    progress = []
+
+    provider.restore_revision(
+        "/report.txt", "rev-old", progress=progress.append
+    )
+
+    assert progress == [3]
+    methods = [request.get_method() for request in requests]
+    assert methods.count("GET") == 4
+    assert methods[-2:] == ["PATCH", "PUT"]
+
+
+def test_revision_methods_reject_native_documents_and_shortcuts(
+    provider_module,
+):
+    def native_handler(request):
+        path = _request_path(request)
+        if path == "/drive/v3/files":
+            query = _query(request)["q"][0]
+            if (
+                "name = 'Report'" in query
+                and "mimeType = 'application/vnd.google-apps.document'"
+                in query
+            ):
+                return _json_response(
+                    {
+                        "files": [
+                            {
+                                "id": "doc-id",
+                                "name": "Report",
+                                "mimeType": (
+                                    "application/vnd.google-apps.document"
+                                ),
+                                "parents": ["root"],
+                            }
+                        ]
+                    }
+                )
+            return _json_response({"files": []})
+        raise AssertionError(f"unexpected request: {path}")
+
+    provider = _provider(provider_module, Transport(native_handler))
+    with pytest.raises(
+        RemoteFileSystemError, match="cannot read revisions"
+    ):
+        provider.download_revision(
+            "/Report.docx", "rev-1", io.BytesIO()
+        )
+    with pytest.raises(
+        RemoteFileSystemError, match="cannot restore revisions"
+    ):
+        provider.restore_revision("/Report.docx", "rev-1")
+
+    shortcut = {
+        "id": "shortcut-id",
+        "name": "shortcut.txt",
+        "mimeType": "application/vnd.google-apps.shortcut",
+        "shortcutDetails": {
+            "targetId": "target-id",
+            "targetMimeType": "text/plain",
+        },
+        "parents": ["root"],
+    }
+    target = {
+        "id": "target-id",
+        "name": "target.txt",
+        "mimeType": "text/plain",
+        "parents": ["root"],
+    }
+
+    def shortcut_handler(request):
+        path = _request_path(request)
+        query = _query(request)
+        if path == "/drive/v3/files":
+            name = query["q"][0]
+            if "name = 'shortcut.txt'" in name:
+                return _json_response({"files": [shortcut]})
+            return _json_response({"files": []})
+        if path == "/drive/v3/files/target-id":
+            return _json_response(target)
+        raise AssertionError(f"unexpected request: {path}")
+
+    provider = _provider(provider_module, Transport(shortcut_handler))
+    with pytest.raises(
+        RemoteFileSystemError, match="through the shortcut"
+    ):
+        provider.restore_revision("/shortcut.txt", "rev-1")
+
+
+def test_revision_ids_are_required_before_any_network_call(provider_module):
+    def handler(request):
+        raise AssertionError("no network request expected")
+
+    provider = _provider(provider_module, Transport(handler))
+    with pytest.raises(RemoteFileSystemError, match="revision ID"):
+        provider.download_revision("/report.txt", " ", io.BytesIO())
+    with pytest.raises(RemoteFileSystemError, match="revision ID"):
+        provider.restore_revision("/report.txt", "")

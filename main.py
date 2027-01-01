@@ -116,6 +116,12 @@ def main():
         # Now set the real parent for the notification manager
         notification_manager.parent_window = window
 
+        # Restore interrupted remote uploads; they start as soon as the
+        # remote connection they target is opened in this run.
+        window.task_queue_manager.restore_remote_transfers(
+            window.folder_browser.remote_transfers.state_store
+        )
+
         window.show()
         window.raise_()
         window.activateWindow()

@@ -49,6 +49,7 @@ from utils.favorites_dialog import FavoritesDialog
 from utils.move_dialog import MoveDialog
 from ui.remote_share_dialog import RemoteShareDialog
 from ui.remote_trash_dialog import RemoteTrashDialog
+from ui.remote_versions_dialog import RemoteVersionsDialog
 from utils.remote_ownership_dialog import RemoteOwnershipDialog
 from utils.remote_permissions_dialog import RemotePermissionsDialog
 from utils.remote_transfer_dialog import RemoteTransferDialog
@@ -527,6 +528,54 @@ class DialogHandler:
     def open_remote_trash(self, remote_url):
         """Alias for :meth:`set_remote_trash` used by the menu action."""
         return self.set_remote_trash(remote_url)
+
+    def set_remote_versions(self, remote_url):
+        """Opens the revision history browser for a remote file."""
+        resolved = self._resolve_remote_entry_for_dialog(remote_url)
+        if resolved is None:
+            return False
+        parsed, browser, entry = resolved
+        if getattr(entry, "is_dir", False):
+            self._show_remote_warning(
+                translation_manager.translate(
+                    "DialogHandler",
+                    "Version history is only available for files.",
+                )
+            )
+            return False
+        filesystem = browser.remote_sessions.get(
+            parsed.scheme, parsed.profile
+        )
+        if filesystem is None:
+            self._show_remote_warning(
+                translation_manager.translate(
+                    "DialogHandler", "Connection '{profile}' is not open."
+                ).format(profile=parsed.profile)
+            )
+            return False
+        if not supports_capability(filesystem, Capability.REMOTE_VERSIONS):
+            self._show_remote_warning(
+                translation_manager.translate(
+                    "DialogHandler",
+                    "This remote file system does not support version history.",
+                )
+            )
+            return False
+        action_logger.log_action("versions", path=remote_url)
+        dialog = RemoteVersionsDialog(
+            self.main_window,
+            filesystem=filesystem,
+            path=remote_url,
+        )
+        dialog.exec()
+        refresh = getattr(browser, "refresh_all_views", None)
+        if callable(refresh):
+            refresh()
+        return True
+
+    def open_remote_versions(self, remote_url):
+        """Alias for :meth:`set_remote_versions` used by the menu action."""
+        return self.set_remote_versions(remote_url)
 
     def open_remote_connection_dialog(self, checked=False):
         """Creates a remote profile and opens it in the active panel."""

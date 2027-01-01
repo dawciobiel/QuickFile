@@ -185,3 +185,22 @@ def test_function_key_icons_follow_the_theme(main_window, qapp):
         colours = visible_pixels(button.icon())
         assert colours
         assert all(colour.lightness() > 180 for colour in colours)
+
+
+def test_version_history_action_has_a_bundled_icon(qapp):
+    icon_map = MenuPanel.__new__(MenuPanel)._create_icon_map()
+
+    assert "operations.versions" in icon_map
+    assert os.path.isfile(icon_map["operations.versions"])
+
+
+def test_version_history_has_a_shortcut_entry_in_both_profiles():
+    import json
+
+    from utils.resource_path import get_resource_path
+
+    for profile in ("default.json", "explorer_like.json"):
+        path = get_resource_path(f"config/shortcuts/{profile}")
+        with open(path, encoding="utf-8") as handle:
+            shortcuts = json.load(handle)
+        assert "operations.versions" in shortcuts

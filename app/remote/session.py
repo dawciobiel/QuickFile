@@ -75,6 +75,24 @@ class RemoteSessionManager:
         self._certificate_prompt = certificate_prompt
         self._settings_manager = settings_manager
         self._sessions = {}
+        self._session_listeners = []
+
+    def add_session_listener(self, listener) -> None:
+        """Registers a callback called when a session becomes open."""
+        if callable(listener) and listener not in self._session_listeners:
+            self._session_listeners.append(listener)
+
+    def _notify_session_opened(self, scheme: str, profile_name: str) -> None:
+        for listener in list(self._session_listeners):
+            try:
+                listener(scheme, profile_name)
+            except Exception as error:  # noqa: BLE001 - a listener must not break opening
+                logging.warning(
+                    "A remote session listener failed for %s://%s: %s",
+                    scheme,
+                    profile_name,
+                    error,
+                )
 
     def _plugin_for(self, scheme: str):
         plugin = self._plugin_manager.get_remote_filesystem_plugin(scheme)
@@ -587,11 +605,13 @@ class RemoteSessionManager:
         logging.info(
             "Opened remote session for %s (%s)", profile.name, profile.protocol
         )
+        self._notify_session_opened(profile.protocol, profile.name)
         return filesystem
 
     def register(self, scheme: str, profile_name: str, filesystem) -> None:
         """Injects a provider; used by tests and future local providers."""
         self._sessions[(scheme, profile_name.casefold())] = filesystem
+        self._notify_session_opened(scheme, profile_name)
 
     def get(self, scheme: str, profile_name: str):
         return self._sessions.get((scheme, profile_name.casefold()))

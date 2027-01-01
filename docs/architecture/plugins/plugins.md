@@ -177,6 +177,8 @@ albo jedno i drugie. Do tego służy `capabilities` — zamknięty słownik sta�
 | `remote.checksum` | Provider zdalny zwraca sumy z metadanych | `checksums()` |
 | `remote.account_info` | Provider zdalny opisuje konto i limit miejsca | `account_info()` |
 | `remote.revoke` | Provider zdalny odwołuje autoryzację OAuth | `revoke_authorization()` |
+| `remote.resumable_upload` | Provider zdalny utrzymuje trwałe sesje uploadu | `upload_file(..., session=)`, `upload_stream(..., session=)` |
+| `remote.versions` | Provider zdalny udostępnia historię wersji plików | `list_revisions()`, `download_revision()`, `restore_revision()` |
 
 ```json
 "type": "archive",
@@ -206,6 +208,16 @@ Zasady:
 *   `Capability.REMOTE_REVOKE` wymaga `revoke_authorization()` odwołującego token
     OAuth po stronie serwera; host wywołuje je przy usuwaniu zapisanego wpisu z
     magazynu (po lokalnym usunięciu, z ostrzeżeniem użytkownika przy błędzie).
+*   `Capability.REMOTE_RESUMABLE_UPLOAD` wymaga, aby `upload_file()` i
+    `upload_stream()` przyjmowały `session` (`RemoteUploadSession`) i aktualizowały
+    `uri`, `offset` oraz `metadata` po potwierdzonych fragmentach. Host zapisuje
+    sesję w `~/.config/QuickFile/remote_uploads.json` (atomowo, `0600`, bez
+    sekretów i poza `settings.json`) i wznawia upload po restarcie aplikacji.
+*   `Capability.REMOTE_VERSIONS` wymaga `list_revisions(path)` zwracającego
+    `RemoteRevision` od najnowszej, `download_revision(path, revision_id,
+    writable, progress, checkpoint)` strumieniującego treść wersji oraz
+    `restore_revision(path, revision_id, progress, checkpoint)` ustawiającego ją
+    jako bieżącą treść; host udostępnia okno `Operations → Version History...`.
 
 *   Lista jest **deklaracją kontraktu**, nie opisem implementacji. Deklarowane capability musi
     odpowiadać obsługiwanemu `action_id` w `create_task()`; pilnuje tego

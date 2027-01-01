@@ -24,10 +24,13 @@ import time
 from dataclasses import dataclass
 
 from app.plugin_system.api import (
+    Capability,
     RemoteAuthenticationError,
     RemoteEntry,
     RemoteFileSystemError,
     RemoteTransferCancelled,
+    RemoteUploadSession,
+    supports_capability,
 )
 from app.remote.paths import parse_remote_path
 from app.remote.streaming import copy_remote_stream
@@ -129,12 +132,17 @@ class _ProgressTracker:
 
 
 class RemoteTransferManager:
-    def __init__(self, session_manager):
+    def __init__(self, session_manager, state_store=None):
         self._session_manager = session_manager
+        self._state_store = state_store
         self._providers = {}
         self._listings = {}
         self._known_dirs = set()
         self._lock = threading.Lock()
+
+    @property
+    def state_store(self):
+        return self._state_store
 
     def transfer(self, task, progress_callback=None, task_context=None):
         """Runs one queued transfer; called from the background thread pool."""
@@ -161,6 +169,8 @@ class RemoteTransferManager:
                 files, directories, source_dirs = self._plan_upload(
                     task.source_paths, task.destination_path, overwrite, move
                 )
+                if self._state_store is not None:
+                    self._save_task_record(task)
             elif direction == "remote":
                 files, directories, source_dirs = self._plan_remote_copy(
                     task.source_paths, task.destination_path, overwrite, move
@@ -201,9 +211,15 @@ class RemoteTransferManager:
                     )
                     task.set_details(f"{index}/{len(files)} {name}")
                 self._transfer_file(
-                    task_context, tracker, item, preserve_timestamp
+                    task_context,
+                    tracker,
+                    item,
+                    preserve_timestamp,
+                    task=task,
                 )
             tracker.finish()
+            if direction == "upload" and self._state_store is not None:
+                self._forget_task_state(task)
 
             removed = 0
             if move:
@@ -229,7 +245,12 @@ class RemoteTransferManager:
         return result
 
     def _transfer_file(
-        self, task_context, tracker, item: _FilePlan, preserve_timestamp=True
+        self,
+        task_context,
+        tracker,
+        item: _FilePlan,
+        preserve_timestamp=True,
+        task=None,
     ):
         if item.is_symlink:
             self._transfer_symlink(task_context, item)
@@ -300,6 +321,40 @@ class RemoteTransferManager:
         options = {"progress": progress, "checkpoint": checkpoint}
         if offset:
             options["offset"] = offset
+        upload_session = None
+        if (
+            item.direction == "upload"
+            and supports_capability(
+                provider, Capability.REMOTE_RESUMABLE_UPLOAD
+            )
+        ):
+            upload_session = self._load_upload_session(
+                task, item, partial_path
+            )
+            if upload_session is None:
+                upload_session = RemoteUploadSession(
+                    metadata={"total": max(0, int(item.size or 0))}
+                )
+            if upload_session is not None:
+                session_checkpoint = checkpoint
+                session_progress = progress
+
+                def persist_session():
+                    self._persist_upload_session(
+                        task, item, upload_session, partial_path
+                    )
+
+                def checkpoint_with_session():
+                    persist_session()
+                    session_checkpoint()
+
+                def progress_with_session(count):
+                    session_progress(count)
+                    persist_session()
+
+                options["session"] = upload_session
+                options["progress"] = progress_with_session
+                options["checkpoint"] = checkpoint_with_session
         try:
             if item.direction == "upload":
                 provider.upload_file(
@@ -322,6 +377,8 @@ class RemoteTransferManager:
             ):
                 provider.remove(item.destination_path)
             provider.rename(partial_path, item.destination_path)
+            if item.direction == "upload" and upload_session is not None:
+                self._remove_upload_state(task, item)
             self._forget_listing(
                 provider, posixpath.dirname(item.destination_path)
             )
@@ -1255,6 +1312,70 @@ class RemoteTransferManager:
                 )
             self._providers[key] = provider
         return provider
+
+    @staticmethod
+    def _upload_task_id(task):
+        return str(getattr(task, "id", "") or "") if task is not None else ""
+
+    def _save_task_record(self, task):
+        task_id = self._upload_task_id(task)
+        if self._state_store is None or not task_id:
+            return
+        task_type = getattr(task, "type", None)
+        record = {
+            "task_id": task_id,
+            "task_type": str(getattr(task_type, "value", task_type) or "remote_transfer"),
+            "source_paths": list(getattr(task, "source_paths", []) or []),
+            "destination_path": str(
+                getattr(task, "destination_path", "") or ""
+            ),
+            "options": dict(getattr(task, "options", {}) or {}),
+        }
+        self._state_store.save_task(task_id, record)
+
+    def _forget_task_state(self, task):
+        task_id = self._upload_task_id(task)
+        if self._state_store is not None and task_id:
+            self._state_store.remove_task(task_id)
+
+    def _load_upload_session(self, task, item, partial_path):
+        task_id = self._upload_task_id(task)
+        if self._state_store is None or not task_id:
+            return None
+        saved = self._state_store.get_upload(
+            task_id, item.destination_path
+        )
+        if saved is None:
+            return None
+        session = RemoteUploadSession.from_dict(saved.get("session"))
+        metadata = dict(session.metadata)
+        metadata["remote_path"] = partial_path
+        metadata["source_path"] = item.source_path
+        metadata["destination_path"] = item.destination_path
+        metadata["total"] = max(0, int(item.size or 0))
+        session.metadata.clear()
+        session.metadata.update(metadata)
+        return session
+
+    def _persist_upload_session(self, task, item, session, partial_path):
+        task_id = self._upload_task_id(task)
+        if self._state_store is None or not task_id:
+            return
+        self._state_store.set_upload(
+            task_id,
+            item.destination_path,
+            session,
+            source_path=item.source_path,
+            remote_path=partial_path,
+            size=item.size,
+        )
+
+    def _remove_upload_state(self, task, item):
+        task_id = self._upload_task_id(task)
+        if self._state_store is not None and task_id:
+            self._state_store.remove_upload(
+                task_id, item.destination_path
+            )
 
     @staticmethod
     def _checkpoint(task_context):
