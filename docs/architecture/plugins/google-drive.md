@@ -2,7 +2,7 @@
 
 ## Cel
 
-Wbudowana wtyczka `org.quickfile.google_drive` 1.11.0 integruje QuickFile z
+Wbudowana wtyczka `org.quickfile.google_drive` 1.12.0 integruje QuickFile z
 Google Drive jako **zdalny system plików** widoczny w istniejących panelach.
 Etap 1 (0.21.140) obejmował autoryzację OAuth 2.0, listowanie katalogów i
 pobieranie plików. Etap 2 (0.21.141) dodał wysyłanie plików (również wznawianie
@@ -46,6 +46,12 @@ przeglądanie zawartości kosza, przywracanie oraz trwałe usuwanie z kosza.
 Etap 12 (0.21.151) dodaje opróżnianie kosza: metodę `empty_trash()` w
 kontrakcie, implementację `files.emptyTrash` w providerze Drive (z `driveId`
 dla Shared Drive) oraz przycisk `Empty Trash` w oknie kosza z potwierdzeniem.
+Etap 13 (0.21.152) dodaje model capabilities dla providerów zdalnych
+(`remote.trash`, `remote.search`, `remote.checksum`), wyszukiwanie po stronie
+Drive przez zapytania `files.list` z fallbackiem hosta do skanowania drzewa
+oraz sumy kontrolne z metadanych Drive (`md5`, `sha1`, `sha256`) bez pobierania
+plików; brakujące algorytmy (np. `crc32` i natywne dokumenty Google) host nadal
+liczy strumieniowo.
 
 Wtyczka używa zakresu `https://www.googleapis.com/auth/drive` i Google Drive
 REST API v3. Profil uwierzytelniony jeszcze w wersji 1.0.0 ma zapisany token
@@ -156,7 +162,7 @@ odczytywać zapis z magazynu.
 
 ## Provider
 
-`plugins/org.quickfile.google_drive/1.11.0/gdrive_provider.py`:
+`plugins/org.quickfile.google_drive/1.12.0/gdrive_provider.py`:
 
 * `listdir()` — `files.list` z `q='<folder id>' in parents and trashed = false`,
   `pageSize=1000`, obsługa `nextPageToken` z ochroną przed powtórzonym
@@ -262,6 +268,35 @@ odczytywać zapis z magazynu.
   `RemoteFileSystemError`; `POST` tworzący skrót nie jest ponawiany.
 * `set_modified_time()` — best-effort `PATCH` pola `modifiedTime` w formacie
   RFC 3339 (UTC); nieprawidłowe lub niedodatnie wartości są ignorowane.
+* Capabilities — `capabilities()` deklaruje `remote.trash`, `remote.search` i
+  `remote.checksum` (stałe `Capability.REMOTE_TRASH`, `REMOTE_SEARCH`,
+  `REMOTE_CHECKSUM`), a `supports_trash()` zwraca `True` jako zgodność dla
+  starszych odbiorców. Dzięki temu host wybiera kosz, wyszukiwanie providera i
+  metadane sum kontrolnych bez sprawdzania pojedynczych metod `supports_*`.
+* Wyszukiwanie providera — `search(path, options, checkpoint)` używa
+  `files.list` z `q=trashed = false and mimeType != folder`, zawężonym
+  Literałem wzorca (`name contains '<najdłuższy literalny fragment>'`); dla
+  wzorca zaczynającego się od kropki (np. rozszerzenia eksportu) dopuszcza
+  również natywne dokumenty Google przez `mimeType contains
+  'application/vnd.google-apps.'`. Wyniki są paginowane przez
+  `_query_all_files()` z ochroną przed powtórzonym tokenem, a każda ścieżka
+  jest budowana z identyfikatorów rodziców do aktywnego korzenia (My Drive lub
+  Shared Drive). Provider filtruje katalog startowy, nazwę wyświetlaną
+  (w tym rozszerzenia natywnych dokumentów), wielkość liter, rozszerzenia,
+  pliki ukryte i wykluczenia, zwija duplikaty kanonicznym wyborem i pomija
+  katalogi oraz skróty katalogowe. Skróty plikowe są rozwiązywane do celu
+  (rozmiar i `link_target`), a uszkodzone pozostają oznaczone. Zapytanie Drive
+  jest tylko zgrubnym filtrem — host ponownie sprawdza każdy wpis i emituje
+  `item_found`; przy braku capability host skanuje drzewo przez `listdir()`.
+* Sumy kontrolne z metadanych — `checksums(path, algorithms)` rozwiązuje plik
+  (w tym przez skrót), odrzuca korzeń i dla natywnych dokumentów Google
+  zwraca pusty słownik (są dostępne tylko po eksporcie). Dla plików binarnych
+  pobiera `GET /drive/v3/files/{id}?fields=id,mimeType,md5Checksum,
+  sha1Checksum,sha256Checksum&supportsAllDrives=true` bez żądania
+  `alt=media`, zwraca żądane algorytmy (`md5`, `sha1`, `sha256`) i pomija
+  niedostępne lub puste pola. `crc32` nie występuje w metadanych Drive, więc
+  host liczy go strumieniowo; nieznane algorytmy są ignorowane bez żądania
+  sieciowego.
 * Kosz — `supports_trash()` zwraca `True`, a kontrakt `RemoteFileSystem`
   udostępnia `trash(path, is_dir=False)`, `list_trash()`,
   `restore_from_trash(id)`, `delete_from_trash(id)` i `empty_trash()` oraz typ
@@ -325,8 +360,9 @@ odczytywać zapis z magazynu.
 * Okno `Trash...` (`ui/remote_trash_dialog.py`) jest otwierane z
   `Operations → Trash...` przez `DialogHandler.set_remote_trash()` i
   `ApplicationLogicHandler.open_remote_trash()`. Działa dla aktywnego lub
-  zaznaczonego adresu zdalnego, wymaga otwartej sesji i jawnego
-  `supports_trash() is True`; pokazuje tabelę wpisów kosza (`Name`, `Type`,
+  zaznaczonego adresu zdalnego, wymaga otwartej sesji i capability
+  `remote.trash` (albo legacy `supports_trash() is True`); pokazuje tabelę
+  wpisów kosza (`Name`, `Type`,
   `Size`, `Modified`), przyciski `Restore`, `Delete Permanently` (z
   potwierdzeniem), `Empty Trash` (z potwierdzeniem i aktywny tylko przy
   niepustym koszu), `Refresh` i `Close`, a po zmianie odświeża listę oraz
@@ -393,6 +429,15 @@ rozdziela opcje przez `split_secret_options()` i nie zapisuje sekretów do
   `drives.list` dla uwierzytelnionego konta; nadal można ręcznie wpisać
   identyfikator `shared_drive_id` w profilu, a przy braku dostępu do listy
   użytkownik może wybrać `My Drive`.
+* Wyszukiwanie po stronie Drive zawęża zapytanie tylko zgrubnie (np.
+  `name contains`), a dokładny wzorzec `fnmatch`, wielkość liter,
+  rozszerzenia, pliki ukryte i wykluczenia sprawdza host po zbudowaniu ścieżek;
+  dla każdego wyniku provider może pobrać metadane folderów nadrzędnych, jeśli
+  nie ma ich w cache sesji. Sumy `md5`/`sha1`/`sha256` pochodzą z metadanych
+  Drive tylko dla plików binarnych; `crc32` oraz natywne Dokumenty, Arkusze,
+  Prezentacje i Rysunki nadal wymagają strumienia (eksportu), a metadanych nie
+  da się użyć do weryfikacji pliku, którego Drive nie sklasyfikował jako
+  binarnego.
 * Przerwana sesja resumable nie jest zapisywana między uruchomieniami; plik
   docelowy powstaje dopiero po finalizacji. Wznowienie `offset > 0` działa,
   gdy istniejący plik (np. częściowy `.qfpart`) jest już widoczny w Drive.
@@ -447,13 +492,21 @@ rozdziela opcje przez `split_secret_options()` i nie zapisuje sekretów do
   `trashed = true` z ukrywaniem wpisów niejawnie usuniętych, sortowaniem i
   polami skrótów/natywnych dokumentów, `trash()`/`restore_from_trash()`/
   `delete_from_trash()` z czyszczeniem cache i walidacją identyfikatorów oraz
-  `empty_trash()` dla My Drive i Shared Drive (`driveId`) z czyszczeniem cache.
+  `empty_trash()` dla My Drive i Shared Drive (`driveId`) z czyszczeniem cache,
+  a także capabilities providera, wyszukiwanie Drive (`files.list` z
+  paginacją, literalnym zawężeniem zapytania, rozszerzeniami natywnych
+  dokumentów, skrótami plikowymi/katalogowymi i filtrami) oraz sumy kontrolne z
+  metadanych bez pobierania bajtów (żądane algorytmy, `crc32`, natywne
+  dokumenty i korzeń).
 * `tests/unit/test_remote_trash_dialog.py` — tabela wpisów kosza, przyciski
   akcji, przywracanie, trwałe usuwanie i opróżnianie kosza z potwierdzeniem,
   odświeżanie i raportowanie błędów providera.
 * `tests/unit/test_remote_operations.py` — akcja `trash` (walidacja wsparcia,
   korzenia i istnienia wpisów przed mutacją, brak rekurencji, postęp i
-  anulowanie).
+  anulowanie), model capabilities z zgodnością `supports_trash()`, wyszukiwanie
+  providera z ponowną filtracją i fallbackiem do skanowania drzewa oraz sumy
+  kontrolne z metadanych z fallbackiem i doliczaniem brakujących algorytmów
+  strumieniem.
 * `tests/unit/test_remote_share_dialog.py` — walidacja odbiorcy i typu,
   normalizacja żądania, etykiety, tabela uprawnień, dodawanie/zmiana
   roli/usuwanie/odświeżanie, kopiowanie linku do schowka i raportowanie

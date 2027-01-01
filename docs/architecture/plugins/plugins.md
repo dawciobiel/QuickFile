@@ -168,10 +168,13 @@ nadal waliduje swoje opcje w `create_task()`, bo kolejka może być użyta bez d
 albo jedno i drugie. Do tego służy `capabilities` — zamknięty słownik stałych z
 `app/plugin_system/api.py` (`Capability`):
 
-| Capability | Znaczenie | Obsługiwany `action_id` |
+| Capability | Znaczenie | Obsługiwany `action_id` / metoda |
 |---|---|---|
 | `archive.create` | Wtyczka tworzy archiwa | `create_archive` |
 | `archive.extract` | Wtyczka wypakowuje archiwa | `extract_archive` |
+| `remote.trash` | Provider zdalny ma odzyskiwalny kosz | `trash()`, `list_trash()`, `restore_from_trash()`, `delete_from_trash()`, `empty_trash()` |
+| `remote.search` | Provider zdalny wyszukuje po stronie serwera | `search()` |
+| `remote.checksum` | Provider zdalny zwraca sumy z metadanych | `checksums()` |
 
 ```json
 "type": "archive",
@@ -179,6 +182,21 @@ albo jedno i drugie. Do tego służy `capabilities` — zamknięty słownik sta�
 ```
 
 Zasady:
+
+*   Dla archiwów capabilities są deklarowane w `metadata.json` (`type: archive`).
+    Dla providerów zdalnych (`type: remote_filesystem`) zestaw capabilities zwraca
+    metoda `RemoteFileSystem.capabilities()` (zbiór stałych `Capability`), bo wsparcie
+    zależy od konkretnego providera i otwartego połączenia. Host sprawdza je przez
+    `supports_capability(provider, capability)` i nie odczytuje już pojedynczych metod
+    `supports_*`; `supports_trash()` pozostaje wyłącznie zgodnością dla starszych
+    providerów i wywołań. Provider bez `capabilities()` jest traktowany jako legacy:
+    `supports_trash() is True` nadal mapuje się na `remote.trash`.
+*   `Capability.REMOTE_SEARCH` wymaga `search(path, options, checkpoint)` zwracającego
+    wpisy plików; host i tak ponownie sprawdza ścieżkę, nazwę, rozszerzenie, ukryte
+    pliki i wykluczenia. Brak capability oznacza skanowanie drzewa przez `listdir()`.
+*   `Capability.REMOTE_CHECKSUM` wymaga `checksums(path, algorithms)` zwracającego
+    słownik dostępnych algorytmów (`md5`, `sha1`, `sha256`, bez `crc32` z metadanych).
+    Host pobiera tylko brakujące algorytmy strumieniem.
 
 *   Lista jest **deklaracją kontraktu**, nie opisem implementacji. Deklarowane capability musi
     odpowiadać obsługiwanemu `action_id` w `create_task()`; pilnuje tego

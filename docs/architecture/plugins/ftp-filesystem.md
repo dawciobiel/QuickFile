@@ -18,8 +18,9 @@ uprawnień, zmiana właściciela i grupy, podgląd właściwości, obliczanie su
 kontrolnych i trwałe usuwanie z potwierdzeniem. Protokół FTP/FTPS/SFTP nie ma
 kosza: dla tych providerów usuwanie elementów zdalnych jest zawsze trwałe, a
 katalogi są usuwane razem z zawartością. Provider z koszem (Google Drive)
-deklaruje `supports_trash()` i obsługuje akcję `trash` oraz okno `Trash...`;
-host wybiera miękkie usuwanie tylko dla takiej sesji. Kolumny `Permissions`,
+deklaruje capability `remote.trash` (`Capability.REMOTE_TRASH`) i obsługuje
+akcję `trash` oraz okno `Trash...`; host wybiera miękkie usuwanie tylko dla
+takiej sesji. Kolumny `Permissions`,
 `Owner` i `Group`
 pokazują metadane zwrócone przez serwer (FTP/FTPS lub SFTP); brak danych
 zostawia komórkę pustą. SFTP obsługuje
@@ -318,6 +319,29 @@ Kontrakt połączenia (`app/plugin_system/api.py`):
   najlepsza możliwa próba ustawienia zdalnego czasu modyfikacji (epoch UTC);
   domyślna implementacja nic nie robi, więc transfer kończy się sukcesem
   również na serwerze bez tej możliwości,
+* `RemoteFileSystem.capabilities() -> frozenset[str]` — zbiór stałych
+  `Capability` deklarujących opcjonalne zachowanie providera: `remote.trash`
+  (kosz), `remote.search` (wyszukiwanie po stronie providera) i
+  `remote.checksum` (sumy kontrolne z metadanych). Host sprawdza je przez
+  `supports_capability(provider, capability)` zamiast pojedynczych metod
+  `supports_*`; `supports_trash()` jest wyłącznie zgodnością dla starszych
+  providerów (`True` nadal oznacza `remote.trash`). Provider FTP/FTPS/SFTP nie
+  deklaruje żadnej z tych capabilities, więc host używa dla niego skanowania
+  drzewa i strumieniowego liczenia sum,
+* `RemoteFileSystem.search(path, options, checkpoint)` — opcjonalne
+  wyszukiwanie po stronie providera (capability `remote.search`). `options`
+  zawiera `file_name`, `case_sensitive`, `extensions`,
+  `extension_case_sensitive`, `include_hidden` i `exclude_paths` (znormalizowane
+  ścieżki absolutne tej samej sesji); provider zwraca listę wpisów plików, a
+  host ponownie sprawdza ścieżkę pod katalogiem startowym, filtry nazwy,
+  rozszerzenia, pliki ukryte i wykluczenia. Brak capability lub metody oznacza
+  dotychczasowe iteracyjne skanowanie drzewa przez `listdir()`,
+* `RemoteFileSystem.checksums(path, algorithms)` — opcjonalne sumy kontrolne z
+  metadanych providera (capability `remote.checksum`). `algorithms` to lista
+  żądanych algorytmów (`crc32`, `md5`, `sha1`, `sha256`), a `None` oznacza
+  wszystkie dostępne; provider zwraca słownik tylko dla algorytmów, które
+  potrafi podać bez pobierania pliku. Host strumieniuje plik wyłącznie po
+  brakujące algorytmy i scala wyniki,
 * `RemoteFileSystem.mkdir(path)`, `create_file(path)`, `remove(path, is_dir)`,
   `rename(old_path, new_path)`, `create_symlink(link_path, target_path)`,
   `set_permissions(path, mode)` i `set_ownership(path, owner, group)` —
@@ -846,11 +870,16 @@ dotychczasowego kodu.
   dostępne algorytmy z wtyczek sum kontrolnych (`crc32`, `md5`, `sha1`,
   `sha256`) i kolejkuje `TaskType.REMOTE_OPERATION` z akcją
   `calculate_checksum`; wybrane `algorithm`/`algorithms`, `show_in_dialog` i
-  `save_to_file` trafiają do opcji zadania. `RemoteOperationManager._calculate_checksum()` strumieniuje
-  każdy plik przez `provider.download_stream()` do obiektu `_ChecksumSink`
-  (`hashlib`/`zlib`), nie zapisując danych na dysku lokalnym. Postęp wynika z
-  rozmiarów wpisów, a `_checkpoint(task_context)` sprawdza pauzę i anulowanie
-  przed każdym fragmentem; po anulowaniu strumienia sesja jest zamykana.
+  `save_to_file` trafiają do opcji zadania. Gdy provider deklaruje capability
+  `remote.checksum`, `RemoteOperationManager` pyta najpierw `provider.checksums()`
+  o sumy z metadanych; brakujące algorytmy (np. zawsze `crc32`, a w Google
+  Drive natywne dokumenty) są liczone przez strumieniowe
+  `provider.download_stream()` do obiektu `_ChecksumSink` (`hashlib`/`zlib`),
+  bez zapisywania danych na dysku lokalnym, a wyniki są scalane w kolejności
+  wybranych algorytmów. Postęp wynika z rozmiarów wpisów (również przy plikach
+  obsłużonych wyłącznie z metadanych), a `_checkpoint(task_context)` sprawdza
+  pauzę i anulowanie przed każdym fragmentem; po anulowaniu strumienia sesja
+  jest zamykana.
   Wynik `{"action": "calculate_checksum", "results": {"<adres>": {"<algorytm>":
   "<hex>"}}}` trafia w `ApplicationLogicHandler._on_task_completed()` do
   `DialogHandler.show_checksum_results()`, który formatuje tekst i otwiera
@@ -883,8 +912,14 @@ dotychczasowego kodu.
   `Task.emit_data_event()` są przekazywane przez `task_data_event` z wątku
   roboczego do wątku Qt i trafiają do `SearchResultsPanel` tylko dla aktywnego
   zadania wyszukiwania. `RemoteOperationManager._search()` sprawdza istnienie
-  katalogu startowego (korzeń `/` może być skanowany), iteracyjnie listuje
-  drzewo przez `provider.listdir()` bez lokalnego I/O i pomija katalogi będące
+  katalogu startowego (korzeń `/` może być skanowany). Gdy provider deklaruje
+  capability `remote.search` i ma metodę `search()`, host przekazuje mu
+  znormalizowane opcje (`file_name`, `case_sensitive`, `extensions`,
+  `extension_case_sensitive`, `include_hidden`, `exclude_paths`) i ponownie
+  filtruje zwrócone wpisy (ścieżka pod katalogiem startowym, katalogi, ukryte
+  pliki, nazwa, rozszerzenie i wykluczenia), emitując `item_found` bez
+  duplikatów. W przeciwnym razie (FTP/FTPS/SFTP) iteracyjnie listuje drzewo
+  przez `provider.listdir()` bez lokalnego I/O i pomija katalogi będące
   dowiązaniami symbolicznymi oraz już odwiedzone ścieżki. Filtr nazwy używa
   `fnmatchcase` (z `casefold`, gdy wielkość liter jest ignorowana), opcjonalny
   filtr rozszerzeń rozdziela wpisy przecinkami, średnikami lub spacjami i
@@ -935,8 +970,9 @@ dotychczasowego kodu.
   providerów usunięcie jest zawsze nieodwracalne i nie tworzy kopii lokalnej
   ani zdalnej. `DialogHandler._delete_remote_items()` sprawdza otwartą sesję
   i wybiera akcję `trash` tylko wtedy, gdy wszystkie zaznaczone ścieżki należą
-  do tej samej sesji, a provider zwraca jawnie `supports_trash() is True`;
-  w przeciwnym razie pozostaje trwała akcja `delete`. `RemoteOperationManager`
+  do tej samej sesji, a provider deklaruje capability `remote.trash`
+  (lub legacy `supports_trash() is True`); w przeciwnym razie pozostaje
+  trwała akcja `delete`. `RemoteOperationManager`
   najpierw przechodzi drzewo, potem usuwa pliki i na końcu katalogi
   (`DELE`/`RMD` dla FTP, SFTP `remove`/`rmdir`). Dowiązanie symboliczne jest
   usuwane jako liść (`remove` bez wchodzenia w cel), także wtedy, gdy wskazuje
@@ -944,7 +980,8 @@ dotychczasowego kodu.
   Anulowanie jest sprawdzane przed każdym elementem; częściowo wykonane
   usuwanie zostaje na serwerze i widać je po odświeżeniu.
 * **Kosz (Google Drive)** — kontrakt `RemoteFileSystem` definiuje
-  `RemoteTrashEntry`, `supports_trash()` (domyślnie `False`), `trash()`,
+  `RemoteTrashEntry`, capability `remote.trash` (`supports_trash()` domyślnie
+  `False` jako zgodność dla starszych odbiorców), `trash()`,
   `list_trash()`, `restore_from_trash()`, `delete_from_trash()` i
   `empty_trash()` (domyślnie błąd „This remote file system does not support a
   trash.”). Akcja `operations.trash` (`Trash...`) wywołuje
@@ -1105,7 +1142,7 @@ okien w `DialogHandler` przechodzą przez `_resolve_remote_entry_for_dialog()`,
   `.qfpart`, a usuwanie traktuje link jak liść.
 * FTP/FTPS/SFTP nie mają kosza zdalnego: ich usuwanie jest zawsze trwałe i
   nieodwracalne, bez kopii bezpieczeństwa. Kosz jest obsługiwany tylko przez
-  providerów deklarujących `supports_trash()` (Google Drive). Uprawnienia,
+  providerów deklarujących capability `remote.trash` (Google Drive). Uprawnienia,
   właściciel, grupa i tryb (`owner`, `group`,
   `mode`) pochodzą wyłącznie z serwera; FTP/FTPS zależy od faktów
   `MLSD`/`LIST`. Zmiana uprawnień wymaga `SITE CHMOD`, a zmiana

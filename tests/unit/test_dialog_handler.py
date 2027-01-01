@@ -7,7 +7,7 @@ from unittest.mock import MagicMock, patch
 from PyQt6.QtWidgets import QDialog, QMessageBox
 from app.dialog_handler import DialogHandler
 from app.enums import TaskType
-from app.plugin_system.api import RemoteEntry
+from app.plugin_system.api import Capability, RemoteEntry
 
 @pytest.fixture
 def mock_dependencies(mocker):
@@ -2210,7 +2210,10 @@ def test_delete_remote_items_uses_trash_for_supported_provider(
     paths = ["gdrive://Work/docs/a.txt", "gdrive://Work/docs/sub"]
     browser = _remote_browser()
     filesystem = MagicMock()
-    filesystem.supports_trash.return_value = True
+    filesystem.capabilities.return_value = frozenset(
+        {Capability.REMOTE_TRASH}
+    )
+    filesystem.supports.return_value = True
     filesystem.trash = MagicMock()
     browser.remote_sessions.get.return_value = filesystem
     dialog_handler.main_window.folder_browser = browser
@@ -2240,7 +2243,8 @@ def test_delete_remote_items_uses_permanent_delete_for_ftp_provider(
     paths = ["ftp://Work/docs/a.txt"]
     browser = _remote_browser()
     filesystem = MagicMock()
-    filesystem.supports_trash.return_value = False
+    filesystem.capabilities.return_value = frozenset()
+    filesystem.supports.return_value = False
     browser.remote_sessions.get.return_value = filesystem
     dialog_handler.main_window.folder_browser = browser
     dialog_handler.ui_state_provider.get_selected_paths.return_value = paths
@@ -2262,7 +2266,10 @@ def test_set_remote_trash_opens_dialog_for_supported_session(
 ):
     browser = _remote_browser()
     filesystem = MagicMock()
-    filesystem.supports_trash.return_value = True
+    filesystem.capabilities.return_value = frozenset(
+        {Capability.REMOTE_TRASH}
+    )
+    filesystem.supports.return_value = True
     browser.remote_sessions.get.return_value = filesystem
     dialog_handler.main_window.folder_browser = browser
     dialog_class = mocker.patch("app.dialog_handler.RemoteTrashDialog")
@@ -2296,7 +2303,8 @@ def test_set_remote_trash_reports_closed_and_unsupported_sessions(
 
     warning.reset_mock()
     filesystem = MagicMock()
-    filesystem.supports_trash.return_value = False
+    filesystem.capabilities.return_value = frozenset()
+    filesystem.supports.return_value = False
     browser.remote_sessions.get.return_value = filesystem
     assert dialog_handler.set_remote_trash("ftp://Work/") is False
     warning.assert_called_once()

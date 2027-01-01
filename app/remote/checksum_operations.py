@@ -18,7 +18,11 @@ import posixpath
 import zlib
 
 from app.checksum_files import format_checksum_content
-from app.plugin_system.api import RemoteOperationCancelled
+from app.plugin_system.api import (
+    Capability,
+    RemoteOperationCancelled,
+    supports_capability,
+)
 from app.remote.operation_support import RemoteOperationError
 from app.remote.paths import build_remote_path
 from app.translation_manager import translation_manager
@@ -155,33 +159,70 @@ class ChecksumOperationsMixin:
         results = {}
         processed = 0
         last_percent = -1
+
+        def report_progress():
+            nonlocal last_percent
+            if progress_callback is None or total_size <= 0:
+                return
+            percent = min(99, int(processed * 100 / total_size))
+            if percent != last_percent:
+                last_percent = percent
+                progress_callback(percent)
+
         try:
-            for index, (parsed, provider, name, _size) in enumerate(
+            for index, (parsed, provider, name, size) in enumerate(
                 plan, start=1
             ):
                 self._checkpoint(task_context)
                 task.set_details(f"{index}/{len(plan)} {name}")
                 parent, _ = posixpath.split(parsed.path)
-                sink = _ChecksumSink(algorithms)
-
-                def on_chunk(count):
-                    nonlocal processed, last_percent
-                    processed += max(0, int(count or 0))
-                    if progress_callback is None or total_size <= 0:
-                        return
-                    percent = min(99, int(processed * 100 / total_size))
-                    if percent != last_percent:
-                        last_percent = percent
-                        progress_callback(percent)
-
-                provider.download_stream(
+                metadata = self._provider_checksums(
+                    provider,
                     parsed.path,
-                    sink,
-                    progress=on_chunk if progress_callback is not None else None,
-                    checkpoint=lambda: self._checkpoint(task_context),
+                    algorithms,
+                    task_context,
                 )
-                self._checkpoint(task_context)
-                digests = sink.hexdigests()
+                if len(metadata) == len(algorithms):
+                    processed += max(0, int(size or 0))
+                    report_progress()
+                    self._checkpoint(task_context)
+                    digests = {
+                        algorithm: metadata[algorithm]
+                        for algorithm in algorithms
+                    }
+                else:
+                    missing = [
+                        algorithm
+                        for algorithm in algorithms
+                        if algorithm not in metadata
+                    ]
+                    sink = _ChecksumSink(missing)
+
+                    def on_chunk(count):
+                        nonlocal processed
+                        processed += max(0, int(count or 0))
+                        report_progress()
+
+                    provider.download_stream(
+                        parsed.path,
+                        sink,
+                        progress=(
+                            on_chunk
+                            if progress_callback is not None
+                            else None
+                        ),
+                        checkpoint=lambda: self._checkpoint(task_context),
+                    )
+                    self._checkpoint(task_context)
+                    streamed = sink.hexdigests()
+                    digests = {
+                        algorithm: (
+                            metadata[algorithm]
+                            if algorithm in metadata
+                            else streamed[algorithm]
+                        )
+                        for algorithm in algorithms
+                    }
                 results[str(parsed)] = digests
                 if save_to_file:
                     self._write_remote_checksum(
@@ -205,6 +246,29 @@ class ChecksumOperationsMixin:
             "action": "calculate_checksum",
             "results": results,
         }
+
+    def _provider_checksums(self, provider, path, algorithms, task_context):
+        if not supports_capability(provider, Capability.REMOTE_CHECKSUM):
+            return {}
+        checker = getattr(provider, "checksums", None)
+        if not callable(checker):
+            return {}
+        self._checkpoint(task_context)
+        raw = checker(path, list(algorithms))
+        if not isinstance(raw, dict):
+            return {}
+        wanted = set(algorithms)
+        metadata = {}
+        for key, value in raw.items():
+            if not isinstance(key, str) or not isinstance(value, str):
+                continue
+            name = key.strip().lower().replace("-", "")
+            if name not in wanted:
+                continue
+            text = value.strip().lower()
+            if text:
+                metadata[name] = text
+        return metadata
 
     def _write_remote_checksum(
         self, provider, parsed, parent, name, digests, task_context

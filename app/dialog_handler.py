@@ -15,7 +15,7 @@ from app.plugin_ids import (
     MOVE_PLUGIN_ID,
     SEARCH_PLUGIN_ID,
 )
-from app.plugin_system.api import Capability
+from app.plugin_system.api import Capability, supports_capability
 from app.remote.documents import (
     RemoteDocumentCancelled,
     RemoteDocumentError,
@@ -505,15 +505,7 @@ class DialogHandler:
                 ).format(profile=parsed.profile)
             )
             return False
-        supports_trash = getattr(filesystem, "supports_trash", None)
-        try:
-            supported = (
-                callable(supports_trash) and supports_trash() is True
-            )
-        except Exception as error:  # noqa: BLE001 - shown as warning
-            self._show_remote_warning(str(error))
-            return False
-        if not supported:
+        if not supports_capability(filesystem, Capability.REMOTE_TRASH):
             self._show_remote_warning(
                 translation_manager.translate(
                     "DialogHandler",
@@ -1569,16 +1561,9 @@ class DialogHandler:
         filesystem = sessions.get(first.scheme, first.profile)
         if filesystem is None:
             return False
-        supports_trash = getattr(filesystem, "supports_trash", None)
-        if not callable(supports_trash):
-            return False
-        try:
-            return (
-                supports_trash() is True
-                and callable(getattr(filesystem, "trash", None))
-            )
-        except Exception:  # noqa: BLE001 - fall back to permanent deletion
-            return False
+        return supports_capability(
+            filesystem, Capability.REMOTE_TRASH
+        ) and callable(getattr(filesystem, "trash", None))
 
     def _delete_remote_items(self, selected_paths):
         use_trash = self._remote_paths_support_trash(selected_paths)
