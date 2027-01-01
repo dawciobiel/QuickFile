@@ -105,6 +105,9 @@ INTERNAL_ERROR_MODULES = {
     # Revocation fetch failures are caught and logged by ftp_provider.py; they
     # never reach a dialog as exception text.
     "app/remote/revocation.py",
+    # Change-poll failures are caught in the worker and only logged; the host
+    # re-baselines the connection instead of showing a dialog.
+    "app/remote/changes.py",
 }
 TASK_NOTIFICATION = "Notify on '{task}' completion"
 UI_DIR = os.path.join(PROJECT_ROOT, "ui")

@@ -2,7 +2,7 @@
 
 ## Cel
 
-Wbudowana wtyczka `org.quickfile.google_drive` 1.14.0 integruje QuickFile z
+Wbudowana wtyczka `org.quickfile.google_drive` 1.15.0 integruje QuickFile z
 Google Drive jako **zdalny system plików** widoczny w istniejących panelach.
 Etap 1 (0.21.140) obejmował autoryzację OAuth 2.0, listowanie katalogów i
 pobieranie plików. Etap 2 (0.21.141) dodał wysyłanie plików (również wznawianie
@@ -70,6 +70,12 @@ przerwane uploady po starcie i wznawia je, gdy wymagane połączenie zostanie
 otwarte. Wtyczka 1.14.0 wznawia sesję Drive po `Content-Range: bytes */total`
 (z fallbackiem nowej sesji po wygaśnięciu), a okno `Operations → Version
 History...` pozwala przeglądać, pobierać i przywracać wersje plików Drive.
+Etap 16 (0.21.155) dodaje wirtualne widoki Drive i wykrywanie zmian:
+`Capability.REMOTE_CHANGES` (`remote.changes`) oraz metody kontraktu
+`changes_token()` i `list_changes(token, checkpoint)`; wtyczka 1.15.0
+udostępnia ścieżki `/Starred`, `/Recent` i `/Shared with me` (tylko do odczytu)
+oraz odpytuje Drive Changes API, a host w `RemoteChangesMonitor` cyklicznie
+odświeża panele połączone ze zmienionymi ścieżkami.
 
 Wtyczka używa zakresu `https://www.googleapis.com/auth/drive` i Google Drive
 REST API v3. Profil uwierzytelniony jeszcze w wersji 1.0.0 ma zapisany token
@@ -201,7 +207,7 @@ pliku magazynu zawsze się udaje.
 
 ## Provider
 
-`plugins/org.quickfile.google_drive/1.14.0/gdrive_provider.py`:
+`plugins/org.quickfile.google_drive/1.15.0/gdrive_provider.py`:
 
 * `listdir()` — `files.list` z `q='<folder id>' in parents and trashed = false`,
   `pageSize=1000`, obsługa `nextPageToken` z ochroną przed powtórzonym
@@ -315,16 +321,42 @@ pliku magazynu zawsze się udaje.
   `RemoteFileSystemError`; `POST` tworzący skrót nie jest ponawiany.
 * `set_modified_time()` — best-effort `PATCH` pola `modifiedTime` w formacie
   RFC 3339 (UTC); nieprawidłowe lub niedodatnie wartości są ignorowane.
+* Wirtualne widoki — specjalne ścieżki `/Starred` (`starred = true and
+  trashed = false`), `/Recent` (`trashed = false`, `orderBy=modifiedTime desc`,
+  limit 100 wpisów) i `/Shared with me` (`sharedWithMe = true and trashed =
+  false`) są listowane bezpośrednio w korzeniu profilu i nie pojawiają się
+  jako dodatkowe wpisy na liście `/`. Wyniki używają paginacji `files.list` z
+  ochroną przed powtórzonym tokenem, zwijają duplikaty nazw kanonicznie i
+  oznaczają skróty/natywne dokumenty jak zwykły katalog. Wejście w podkatalog
+  widoku (`/Starred/Docs`) oraz pobieranie/kopiowanie pliku z widoku działają
+  przez normalne rozwiązanie wpisu. Wszystkie ścieżki widoków i ich
+  podkatalogi są tylko do odczytu: mutacje (`mkdir`, `create_file`, `upload*`,
+  `remove`, `trash`, `rename`, `create_symlink` jako cel, zmiana czasu,
+  uprawnienia i przywracanie wersji) kończą się `RemoteFileSystemError` z
+  komunikatem o widoku tylko do odczytu. Korzeń nadal pokazuje zwykłe wpisy
+  Drive, a nazwy widoków są zarezerwowane dla tych ścieżek.
+* Zmiany Drive (Changes API) — `changes_token()` pobiera
+  `GET /drive/v3/changes/startPageToken` (`supportsAllDrives=true`, a dla
+  Shared Drive `driveId`), a `list_changes(token, checkpoint)` stronicuje
+  `GET /drive/v3/changes` (`pageToken`, `pageSize=1000`, `fields` z
+  `nextPageToken`, `newStartPageToken` i zmianami plików, `supportsAllDrives=true`,
+  `includeItemsFromAllDrives=true`, `driveId` dla Shared Drive). Dla każdej
+  zmiany provider buduje ścieżki QuickFile z rodziców (odczytując brakujące
+  metadane folderów), a przy usunięciu, opróżnieniu kosza, zmianie na poziomie
+  drive lub nieznanym rodzicu zwraca `/`. Do ścieżek zwykłych dołącza
+  `/Starred`, `/Recent` i `/Shared with me`, żeby odświeżać także widoki
+  wirtualne. `checkpoint` jest wywoływany przed każdą stroną i zmianą;
+  powtórzony token strony lub brak nowego tokenu kończy się błędem.
 * Capabilities — `capabilities()` deklaruje `remote.trash`, `remote.search`,
   `remote.checksum`, `remote.account_info`, `remote.revoke`,
-  `remote.resumable_upload` i `remote.versions` (stałe
+  `remote.resumable_upload`, `remote.versions` i `remote.changes` (stałe
   `Capability.REMOTE_TRASH`, `REMOTE_SEARCH`, `REMOTE_CHECKSUM`,
   `REMOTE_ACCOUNT_INFO`, `REMOTE_REVOKE`, `REMOTE_RESUMABLE_UPLOAD`,
-  `REMOTE_VERSIONS`), a `supports_trash()` zwraca `True` jako zgodność dla
-  starszych odbiorców. Dzięki temu host wybiera kosz, wyszukiwanie providera,
-  metadane sum kontrolnych, informacje o koncie, odwoływanie autoryzacji,
-  trwałe sesje uploadu i historię wersji bez sprawdzania pojedynczych metod
-  `supports_*`.
+  `REMOTE_VERSIONS`, `REMOTE_CHANGES`), a `supports_trash()` zwraca `True` jako
+  zgodność dla starszych odbiorców. Dzięki temu host wybiera kosz,
+  wyszukiwanie providera, metadane sum kontrolnych, informacje o koncie,
+  odwoływanie autoryzacji, trwałe sesje uploadu, historię wersji i
+  odświeżanie zmian bez sprawdzania pojedynczych metod `supports_*`.
 * Informacje o koncie — `account_info()` wysyła `GET /drive/v3/about` z
   `fields=user(emailAddress, displayName, permissionId),
   storageQuota(limit, usage, usageInDrive, usageInDriveTrash)` i zwraca
@@ -538,6 +570,12 @@ rozdziela opcje przez `split_secret_options()` i nie zapisuje sekretów do
   Prezentacje i Rysunki nadal wymagają strumienia (eksportu), a metadanych nie
   da się użyć do weryfikacji pliku, którego Drive nie sklasyfikował jako
   binarnego.
+* Wirtualne widoki Drive są tylko do odczytu i adresowane specjalnymi
+  ścieżkami `/Starred`, `/Recent` i `/Shared with me`; nie są wpisami na
+  liście katalogu głównego. Zmiany Drive są wykrywane cyklicznie (domyślnie co
+  15 s) i odświeżają panele po zmianach; przy błędzie połączenia host wraca do
+  pobrania nowego tokenu bazowego, więc zmiany z okresu błędu nie są
+  raportowane.
 * Plik docelowy powstaje dopiero po finalizacji, a przerwany upload jest
   wznawiany z zapisanej sesji Drive (`remote_uploads.json`) albo — gdy sesja
   wygasła lub brakuje stanu — od potwierdzonego rozmiaru istniejącego
@@ -603,12 +641,22 @@ rozdziela opcje przez `split_secret_options()` i nie zapisuje sekretów do
   dokumenty i korzeń), a także `about.get` (pełne dane konta i limitu,
   nieograniczony limit, brakujące/nieprawidłowe pola i nieprawidłowa
   odpowiedź) oraz odwoływanie autoryzacji (refresh/access token, czyszczenie
-  danych w pamięci, brak tokenu i błędy sieci).
+  danych w pamięci, brak tokenu i błędy sieci), wirtualne widoki Drive
+  (`/Starred`, `/Recent`, `/Shared with me`, podkatalogi, pobieranie i
+  odrzucanie mutacji) oraz Drive Changes API (token startowy, paginacja,
+  mapowanie ścieżek, walidacja parametrów i odpowiedzi, profil Shared Drive).
 * `tests/unit/test_remote_upload_state.py` — ścieżka i atomowy zapis stanu
   `remote_uploads.json` (`0600`, filtrowanie sekretów, odporność na uszkodzony
   plik), zapis/przywracanie sesji przez `RemoteTransferManager`, brak sesji
   dla providerów bez capability, typy `RemoteUploadSession`/`RemoteRevision`
   i domyślne odrzucanie historii wersji.
+* `tests/unit/test_remote_changes.py` — token bazowy bez odświeżania przy
+  pierwszym odpytaniu, emisja zmienionych ścieżek i przesuwanie tokenu, brak
+  emisji dla pustej listy, reset tokenu po błędzie i ponowny baseline, polling
+  tylko providerów z `remote.changes`, reakcja na otwarcie sesji, walidacja
+  interwału, domyślne odrzucanie kontraktu oraz odświeżanie przez
+  `FolderBrowser` tylko pasujących paneli zdalnych (w tym widoków wirtualnych
+  i ścieżki `/`) i zatrzymywanie monitora.
 * `tests/unit/test_remote_versions_dialog.py` — lista wersji, pobieranie do
   pliku przez `.qfpart`, potwierdzenie przywracania, odświeżanie i raportowanie
   błędów providera.

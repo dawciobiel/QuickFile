@@ -255,6 +255,9 @@ class MainWindow(QMainWindow):
         self.persist_session_state()
         if self.dialog_handler is not None:
             self.dialog_handler.shutdown_remote_documents()
+        shutdown_browser = getattr(self.folder_browser, "shutdown", None)
+        if callable(shutdown_browser):
+            shutdown_browser()
         self.folder_browser.remote_sessions.close_all()
         self.background_task_manager.shutdown()
         self.task_queue_manager.plugin_manager.shutdown()

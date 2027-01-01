@@ -10,6 +10,7 @@ from PyQt6.QtWidgets import QWidget, QVBoxLayout, QHBoxLayout, QLineEdit, QCombo
     QToolButton
 
 from app.plugin_manager import PluginManager
+from app.remote.changes import RemoteChangesMonitor
 from app.remote.keychain import VaultKeychain
 from app.remote.operations import RemoteOperationManager
 from app.remote.paths import (
@@ -602,6 +603,16 @@ class FolderBrowser(QWidget):
             self.remote_sessions, state_store=self.remote_upload_state
         )
         self.remote_operations = RemoteOperationManager(self.remote_sessions)
+        self.remote_changes = RemoteChangesMonitor(
+            self.remote_sessions,
+            interval_ms=self.settings_manager.get_setting(
+                "remote_changes_poll_interval", 15000
+            ),
+            parent=self,
+        )
+        self.remote_changes.changes_detected.connect(
+            self._on_remote_changes_detected
+        )
         self.active_panel_widget = None
         self.current_paths = {}
         self._restoring_settings = False
@@ -623,6 +634,7 @@ class FolderBrowser(QWidget):
         self.spinner_movie.start()
         
         self.load_panel_settings()
+        self.remote_changes.start()
 
     def _init_tab_widget(self, tab_widget: QTabWidget):
         tab_widget.setTabsClosable(True)
@@ -806,6 +818,71 @@ class FolderBrowser(QWidget):
     def refresh_path(self, path):
         self._paths_to_refresh.add(path)
         self._refresh_timer.start()
+
+    def _all_panels(self):
+        return [
+            self.leftTabWidget.widget(i)
+            for i in range(self.leftTabWidget.count())
+        ] + [
+            self.rightTabWidget.widget(i)
+            for i in range(self.rightTabWidget.count())
+        ]
+
+    @staticmethod
+    def _path_matches_remote_change(path, affected):
+        current = path.rstrip("/") or "/"
+        for candidate in affected:
+            other = str(candidate or "/").rstrip("/") or "/"
+            if other == "/":
+                return True
+            if current == other:
+                return True
+            if current.startswith(other + "/"):
+                return True
+            if other.startswith(current + "/"):
+                return True
+        return False
+
+    def _on_remote_changes_detected(self, scheme, profile_name, paths):
+        """Refreshes remote panels affected by provider-reported changes."""
+        affected = [str(path) for path in (paths or []) if path]
+        if not affected:
+            return
+        scheme = str(scheme or "").lower()
+        profile_key = str(profile_name or "").casefold()
+        refreshed = set()
+        for panel in self._all_panels():
+            if panel is None or not isinstance(
+                panel.file_view, AbstractFileView
+            ):
+                continue
+            current_path = panel.file_view.get_current_path()
+            if not is_remote_path(current_path):
+                continue
+            try:
+                parsed = parse_remote_path(current_path)
+            except ValueError:
+                continue
+            if parsed is None:
+                continue
+            if parsed.scheme != scheme:
+                continue
+            if parsed.profile.casefold() != profile_key:
+                continue
+            if not self._path_matches_remote_change(
+                parsed.path, affected
+            ):
+                continue
+            key = id(panel)
+            if key in refreshed:
+                continue
+            refreshed.add(key)
+            panel.refresh_view()
+
+    def shutdown(self):
+        monitor = getattr(self, "remote_changes", None)
+        if monitor is not None:
+            monitor.stop()
 
     def _do_refresh(self):
         paths_to_process = self._paths_to_refresh.copy()

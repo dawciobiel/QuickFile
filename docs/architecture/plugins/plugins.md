@@ -179,6 +179,7 @@ albo jedno i drugie. Do tego służy `capabilities` — zamknięty słownik sta�
 | `remote.revoke` | Provider zdalny odwołuje autoryzację OAuth | `revoke_authorization()` |
 | `remote.resumable_upload` | Provider zdalny utrzymuje trwałe sesje uploadu | `upload_file(..., session=)`, `upload_stream(..., session=)` |
 | `remote.versions` | Provider zdalny udostępnia historię wersji plików | `list_revisions()`, `download_revision()`, `restore_revision()` |
+| `remote.changes` | Provider zdalny raportuje zmiany do odświeżania paneli | `changes_token()`, `list_changes()` |
 
 ```json
 "type": "archive",
@@ -218,6 +219,10 @@ Zasady:
     writable, progress, checkpoint)` strumieniującego treść wersji oraz
     `restore_revision(path, revision_id, progress, checkpoint)` ustawiającego ją
     jako bieżącą treść; host udostępnia okno `Operations → Version History...`.
+*   `Capability.REMOTE_CHANGES` wymaga `changes_token()` zwracającego token
+    bazowy oraz `list_changes(token, checkpoint)` zwracającego `(nowy_token,
+    ścieżki)`; host cyklicznie odpytuje providery w tle i odświeża pasujące
+    panele, a błąd odpytania powoduje ponowne pobranie tokenu bazowego.
 
 *   Lista jest **deklaracją kontraktu**, nie opisem implementacji. Deklarowane capability musi
     odpowiadać obsługiwanemu `action_id` w `create_task()`; pilnuje tego

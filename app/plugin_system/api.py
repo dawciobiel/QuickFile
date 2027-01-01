@@ -39,6 +39,8 @@ class Capability:
     REMOTE_RESUMABLE_UPLOAD = "remote.resumable_upload"
     #: Remote provider can list, download and restore file revisions.
     REMOTE_VERSIONS = "remote.versions"
+    #: Remote provider can report changes for automatic panel refresh.
+    REMOTE_CHANGES = "remote.changes"
 
     ALL = frozenset(
         {
@@ -51,6 +53,7 @@ class Capability:
             REMOTE_REVOKE,
             REMOTE_RESUMABLE_UPLOAD,
             REMOTE_VERSIONS,
+            REMOTE_CHANGES,
         }
     )
 
@@ -831,6 +834,33 @@ class RemoteFileSystem(ABC):
         """
         raise RemoteFileSystemError(
             "This remote file system does not support search."
+        )
+
+    def changes_token(self) -> str:
+        """Returns an opaque token marking the provider's current changes.
+
+        Providers declaring :attr:`Capability.REMOTE_CHANGES` return a token
+        accepted by :meth:`list_changes`. The host stores the token when a
+        connection opens so polling reports only changes after that point.
+        """
+        raise RemoteFileSystemError(
+            "This remote file system does not support change tracking."
+        )
+
+    def list_changes(
+        self,
+        token: str,
+        checkpoint: Optional[Callable[[], None]] = None,
+    ) -> tuple[str, list[str]]:
+        """Polls changes after ``token`` and returns ``(next_token, paths)``.
+
+        ``paths`` are normalized absolute remote paths affected by the
+        changes, or ``["/"]`` when the exact path is unknown. A non-empty list
+        tells the host to refresh panels for the connection. ``checkpoint`` is
+        called before each page or change so a long poll can be cancelled.
+        """
+        raise RemoteFileSystemError(
+            "This remote file system does not support change tracking."
         )
 
     def checksums(self, path: str,

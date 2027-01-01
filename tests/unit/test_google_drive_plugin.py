@@ -166,7 +166,7 @@ def test_metadata_and_plugin_contract(plugin_dir, plugin_module):
     plugin = plugin_module.GoogleDrivePlugin()
 
     assert metadata["id"] == "org.quickfile.google_drive"
-    assert metadata["version"] == "1.14.0"
+    assert metadata["version"] == "1.15.0"
     assert metadata["type"] == "remote_filesystem"
     assert metadata["schemes"] == ["gdrive"]
     assert metadata["sandboxed"] is False
@@ -4132,6 +4132,7 @@ def test_drive_declares_remote_capabilities(provider_module):
             Capability.REMOTE_REVOKE,
             Capability.REMOTE_RESUMABLE_UPLOAD,
             Capability.REMOTE_VERSIONS,
+            Capability.REMOTE_CHANGES,
         }
     )
     assert provider.supports(Capability.REMOTE_SEARCH) is True
@@ -5147,3 +5148,298 @@ def test_revision_ids_are_required_before_any_network_call(provider_module):
         provider.download_revision("/report.txt", " ", io.BytesIO())
     with pytest.raises(RemoteFileSystemError, match="revision ID"):
         provider.restore_revision("/report.txt", "")
+
+
+def test_virtual_starred_and_shared_with_me_views_list_drive_queries(
+    provider_module,
+):
+    folder_mime = provider_module.FOLDER_MIME
+
+    def handler(request):
+        path = _request_path(request)
+        query = _query(request)
+        assert path == "/drive/v3/files"
+        drive_query = query["q"][0]
+        if drive_query == "starred = true and trashed = false":
+            assert "pageToken" not in query
+            return _json_response(
+                {
+                    "files": [
+                        {
+                            "id": "doc-id",
+                            "name": "Plan",
+                            "mimeType": (
+                                "application/vnd.google-apps.document"
+                            ),
+                            "modifiedTime": "2026-01-02T03:04:05Z",
+                        },
+                        {
+                            "id": "folder-id",
+                            "name": "Docs",
+                            "mimeType": folder_mime,
+                            "modifiedTime": "2026-01-01T00:00:00Z",
+                        },
+                        {"id": "bad", "name": "a/b"},
+                    ]
+                }
+            )
+        assert drive_query == "sharedWithMe = true and trashed = false"
+        if query.get("pageToken") == ["shared-2"]:
+            return _json_response(
+                {
+                    "files": [
+                        {
+                            "id": "shared-2",
+                            "name": "shared.txt",
+                            "mimeType": "text/plain",
+                            "size": "7",
+                        }
+                    ]
+                }
+            )
+        return _json_response(
+            {
+                "files": [
+                    {
+                        "id": "shared-1",
+                        "name": "notes.txt",
+                        "mimeType": "text/plain",
+                        "size": "5",
+                    }
+                ],
+                "nextPageToken": "shared-2",
+            }
+        )
+
+    provider = _provider(provider_module, Transport(handler))
+
+    starred = provider.listdir("/Starred")
+    assert [(entry.name, entry.path, entry.is_dir) for entry in starred] == [
+        ("Docs", "/Starred/Docs", True),
+        ("Plan.docx", "/Starred/Plan.docx", False),
+    ]
+    shared = provider.listdir("/Shared with me")
+    assert [entry.path for entry in shared] == [
+        "/Shared with me/notes.txt",
+        "/Shared with me/shared.txt",
+    ]
+
+
+def test_virtual_recent_view_is_limited_and_ordered(provider_module):
+    def handler(request):
+        query = _query(request)
+        assert _query(request)["q"] == ["trashed = false"]
+        assert query["orderBy"] == ["modifiedTime desc"]
+        assert query["pageSize"] == [
+            str(provider_module.RECENT_VIEW_LIMIT)
+        ]
+        files = [
+            {
+                "id": f"file-{index}",
+                "name": f"file-{index}.txt",
+                "mimeType": "text/plain",
+            }
+            for index in range(provider_module.RECENT_VIEW_LIMIT + 5)
+        ]
+        return _json_response({"files": files})
+
+    provider = _provider(provider_module, Transport(handler))
+    entries = provider.listdir("/Recent")
+    assert len(entries) == provider_module.RECENT_VIEW_LIMIT
+    assert all(entry.path.startswith("/Recent/") for entry in entries)
+
+
+def test_virtual_view_supports_subfolders_download_and_rejects_mutations(
+    provider_module, tmp_path
+):
+    folder_mime = provider_module.FOLDER_MIME
+
+    def handler(request):
+        path = _request_path(request)
+        query = _query(request)
+        if path == "/drive/v3/files" and "q" in query:
+            drive_query = query["q"][0]
+            if drive_query == "starred = true and trashed = false":
+                return _json_response(
+                    {
+                        "files": [
+                            {
+                                "id": "folder-id",
+                                "name": "Docs",
+                                "mimeType": folder_mime,
+                            },
+                            {
+                                "id": "file-id",
+                                "name": "report.txt",
+                                "mimeType": "text/plain",
+                                "size": "5",
+                            },
+                        ]
+                    }
+                )
+            assert drive_query == "'folder-id' in parents and trashed = false"
+            return _json_response(
+                {
+                    "files": [
+                        {
+                            "id": "nested-id",
+                            "name": "nested.txt",
+                            "mimeType": "text/plain",
+                        }
+                    ]
+                }
+            )
+        if path == "/drive/v3/files/file-id":
+            assert query["alt"] == ["media"]
+            return FakeResponse(b"hello")
+        raise AssertionError(f"unexpected request: {request.full_url}")
+
+    provider = _provider(provider_module, Transport(handler))
+    nested = provider.listdir("/Starred/Docs")
+    assert [entry.path for entry in nested] == ["/Starred/Docs/nested.txt"]
+    destination = tmp_path / "report.txt"
+    provider.download_file("/Starred/report.txt", str(destination))
+    assert destination.read_bytes() == b"hello"
+
+    for action in (
+        lambda: provider.mkdir("/Starred/new"),
+        lambda: provider.create_file("/Starred/new.txt"),
+        lambda: provider.remove("/Starred/report.txt"),
+        lambda: provider.trash("/Starred/report.txt"),
+        lambda: provider.rename("/Starred/report.txt", "/Renamed.txt"),
+    ):
+        with pytest.raises(RemoteFileSystemError, match="read-only"):
+            action()
+
+
+def test_drive_changes_token_and_poll_maps_affected_paths(provider_module):
+    requests = []
+
+    def handler(request):
+        path = _request_path(request)
+        query = _query(request)
+        requests.append((path, query))
+        if path == "/drive/v3/changes/startPageToken":
+            assert query == {"supportsAllDrives": ["true"]}
+            return _json_response({"startPageToken": "start-1"})
+        if path == "/drive/v3/files/root":
+            return _json_response({"id": "my-root"})
+        if path == "/drive/v3/files/folder-id":
+            return _json_response(
+                {
+                    "id": "folder-id",
+                    "name": "Docs",
+                    "mimeType": provider_module.FOLDER_MIME,
+                    "parents": ["my-root"],
+                    "trashed": False,
+                }
+            )
+        if path == "/drive/v3/changes":
+            assert query["supportsAllDrives"] == ["true"]
+            assert query["includeItemsFromAllDrives"] == ["true"]
+            assert "changes(" in query["fields"][0]
+            if query["pageToken"] == ["start-1"]:
+                return _json_response(
+                    {
+                        "changes": [
+                            {
+                                "changeType": "file",
+                                "fileId": "entry-id",
+                                "file": {
+                                    "id": "entry-id",
+                                    "name": "note.txt",
+                                    "mimeType": "text/plain",
+                                    "parents": ["folder-id"],
+                                    "trashed": False,
+                                },
+                            }
+                        ],
+                        "nextPageToken": "page-2",
+                    }
+                )
+            return _json_response(
+                {
+                    "changes": [
+                        {
+                            "changeType": "file",
+                            "fileId": "gone-id",
+                            "removed": True,
+                        }
+                    ],
+                    "newStartPageToken": "start-2",
+                }
+            )
+        raise AssertionError(f"unexpected request: {request.full_url}")
+
+    provider = _provider(provider_module, Transport(handler))
+    token = provider.changes_token()
+    assert token == "start-1"
+
+    checkpoints = []
+    next_token, paths = provider.list_changes(
+        token, checkpoint=lambda: checkpoints.append(1)
+    )
+    assert next_token == "start-2"
+    assert "/Docs" in paths
+    assert "/Docs/note.txt" in paths
+    assert "/Starred" in paths
+    assert "/Recent" in paths
+    assert "/Shared with me" in paths
+    assert "/" in paths
+    assert checkpoints
+
+
+def test_drive_changes_validate_parameters_and_response(provider_module):
+    provider = _provider(provider_module, Transport(lambda request: None))
+    with pytest.raises(RemoteFileSystemError, match="token is required"):
+        provider.list_changes("")
+
+    def bad_handler(request):
+        path = _request_path(request)
+        if path == "/drive/v3/changes/startPageToken":
+            return _json_response({})
+        return _json_response({"changes": "not-a-list"})
+
+    bad = _provider(provider_module, Transport(bad_handler))
+    with pytest.raises(RemoteFileSystemError, match="invalid changes token"):
+        bad.changes_token()
+    with pytest.raises(RemoteFileSystemError, match="invalid change list"):
+        bad.list_changes("token")
+
+
+def test_drive_changes_use_shared_drive_id(provider_module):
+    profile = {
+        "name": "Team",
+        "protocol": "gdrive",
+        "shared_drive_id": "drive-123",
+    }
+
+    def handler(request):
+        path = _request_path(request)
+        query = _query(request)
+        if path == "/drive/v3/changes/startPageToken":
+            assert query["driveId"] == ["drive-123"]
+            return _json_response({"startPageToken": "drive-token"})
+        assert path == "/drive/v3/changes"
+        assert query["driveId"] == ["drive-123"]
+        return _json_response(
+            {
+                "changes": [
+                    {
+                        "changeType": "drive",
+                        "driveId": "drive-123",
+                        "fileId": "unused",
+                    }
+                ],
+                "newStartPageToken": "drive-token-2",
+            }
+        )
+
+    provider = _provider(
+        provider_module, Transport(handler), profile=profile
+    )
+    assert provider.changes_token() == "drive-token"
+    assert provider.list_changes("drive-token") == (
+        "drive-token-2",
+        ["/"],
+    )
