@@ -21,6 +21,7 @@ import pytest
 
 from app.plugin_system.api import (
     Capability,
+    RemoteAccountInfo,
     RemoteAuthenticationError,
     RemoteFileSystemError,
     RemotePermission,
@@ -163,6 +164,7 @@ def test_metadata_and_plugin_contract(plugin_dir, plugin_module):
     plugin = plugin_module.GoogleDrivePlugin()
 
     assert metadata["id"] == "org.quickfile.google_drive"
+    assert metadata["version"] == "1.13.0"
     assert metadata["type"] == "remote_filesystem"
     assert metadata["schemes"] == ["gdrive"]
     assert metadata["sandboxed"] is False
@@ -4124,12 +4126,173 @@ def test_drive_declares_remote_capabilities(provider_module):
             Capability.REMOTE_TRASH,
             Capability.REMOTE_SEARCH,
             Capability.REMOTE_CHECKSUM,
+            Capability.REMOTE_ACCOUNT_INFO,
+            Capability.REMOTE_REVOKE,
         }
     )
     assert provider.supports(Capability.REMOTE_SEARCH) is True
     assert provider.supports(Capability.REMOTE_CHECKSUM) is True
     assert provider.supports(Capability.REMOTE_TRASH) is True
+    assert provider.supports(Capability.REMOTE_ACCOUNT_INFO) is True
+    assert provider.supports(Capability.REMOTE_REVOKE) is True
     assert provider.supports_trash() is True
+
+
+def test_account_info_reads_about_get_user_and_storage_quota(
+    provider_module,
+):
+    requests = []
+
+    def handler(request):
+        requests.append(request)
+        assert _request_path(request) == "/drive/v3/about"
+        assert request.get_method() == "GET"
+        assert _query(request) == {
+            "fields": [provider_module.ABOUT_FIELDS],
+        }
+        return _json_response(
+            {
+                "user": {
+                    "displayName": "Alice Example",
+                    "emailAddress": "alice@example.com",
+                    "permissionId": "user-123",
+                },
+                "storageQuota": {
+                    "limit": str(15 * 1024 ** 3),
+                    "usage": str(2 * 1024 ** 3),
+                    "usageInDrive": str(1024 ** 3),
+                    "usageInDriveTrash": "4096",
+                },
+            }
+        )
+
+    provider = _provider(provider_module, Transport(handler))
+
+    info = provider.account_info()
+
+    assert isinstance(info, RemoteAccountInfo)
+    assert info.display_name == "Alice Example"
+    assert info.email == "alice@example.com"
+    assert info.permission_id == "user-123"
+    assert info.storage_limit == 15 * 1024 ** 3
+    assert info.storage_usage == 2 * 1024 ** 3
+    assert info.storage_usage_in_drive == 1024 ** 3
+    assert info.storage_usage_in_drive_trash == 4096
+    assert info.to_dict() == {
+        "display_name": "Alice Example",
+        "email": "alice@example.com",
+        "permission_id": "user-123",
+        "storage_limit": 15 * 1024 ** 3,
+        "storage_usage": 2 * 1024 ** 3,
+        "storage_usage_in_drive": 1024 ** 3,
+        "storage_usage_in_drive_trash": 4096,
+    }
+    assert _headers(requests[0])["Authorization"] == "Bearer access-token"
+
+
+def test_account_info_handles_unlimited_storage_and_missing_values(
+    provider_module,
+):
+    payloads = iter(
+        [
+            {
+                "user": {"emailAddress": "user@example.com"},
+                "storageQuota": {"usage": "invalid"},
+            },
+            {"storageQuota": {"usage": "42"}},
+        ]
+    )
+
+    def handler(request):
+        return _json_response(next(payloads))
+
+    provider = _provider(provider_module, Transport(handler))
+
+    first = provider.account_info()
+    assert first.display_name == ""
+    assert first.email == "user@example.com"
+    assert first.storage_limit is None
+    assert first.storage_usage == 0
+
+    second = provider.account_info()
+    assert second.email == ""
+    assert second.storage_limit is None
+    assert second.storage_usage == 42
+
+
+def test_account_info_rejects_a_response_without_user_or_quota(
+    provider_module,
+):
+    provider = _provider(
+        provider_module, Transport(lambda request: _json_response({}))
+    )
+
+    with pytest.raises(RemoteFileSystemError, match="invalid account"):
+        provider.account_info()
+
+
+def test_revoke_authorization_posts_the_refresh_token_and_clears_it(
+    provider_module,
+):
+    requests = []
+
+    def handler(request):
+        requests.append(request)
+        assert request.full_url == "https://oauth2.googleapis.com/revoke"
+        assert request.get_method() == "POST"
+        assert "Authorization" not in _headers(request)
+        assert _form(request) == {"token": ["refresh-token"]}
+        return FakeResponse(b"")
+
+    provider = _provider(provider_module, Transport(handler))
+
+    provider.revoke_authorization()
+
+    assert len(requests) == 1
+    assert provider._credential["access_token"] == ""
+    assert provider._credential["refresh_token"] == ""
+    with pytest.raises(RemoteFileSystemError, match="no authorization"):
+        provider.revoke_authorization()
+    assert len(requests) == 1
+
+
+def test_revoke_authorization_falls_back_to_the_access_token(
+    provider_module,
+):
+    forms = []
+
+    def handler(request):
+        forms.append(_form(request))
+        return FakeResponse(b"")
+
+    provider = _provider(
+        provider_module,
+        Transport(handler),
+        password=_credential(
+            access_token="access-only", refresh_token=""
+        ),
+    )
+
+    provider.revoke_authorization()
+
+    assert forms == [{"token": ["access-only"]}]
+
+
+def test_revoke_authorization_wraps_network_errors(provider_module):
+    def handler(request):
+        raise urllib.error.URLError("offline")
+
+    provider = _provider(provider_module, Transport(handler))
+
+    with pytest.raises(
+        RemoteFileSystemError,
+        match=(
+            "Could not revoke Google Drive authorization: "
+            "Could not reach the OAuth server: offline"
+        ),
+    ):
+        provider.revoke_authorization()
+    assert provider._credential["refresh_token"] == "refresh-token"
 
 
 def test_search_uses_drive_query_pagination_and_filters_results(

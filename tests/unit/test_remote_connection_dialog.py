@@ -11,7 +11,12 @@ import json
 
 from PyQt6.QtWidgets import QDialog, QFileDialog, QMessageBox
 
-from app.plugin_system.api import RemoteFileSystemError
+from app.plugin_system.api import (
+    Capability,
+    RemoteAccountInfo,
+    RemoteFileSystem,
+    RemoteFileSystemError,
+)
 from app.remote.profiles import RemoteProfile, RemoteProfileStore, SETTINGS_KEY
 from app.remote.session import RemoteSessionManager
 from app.remote.vault import RemotePasswordVault
@@ -432,6 +437,30 @@ OAUTH_SCHEMA = {
 }
 
 
+class AccountFileSystem(RemoteFileSystem):
+    def __init__(self, plugin, profile, credential):
+        super().__init__(profile, credential)
+        self.plugin = plugin
+        self.credential = credential
+        self.closed = False
+
+    def _listdir(self, path):
+        return []
+
+    def capabilities(self):
+        return frozenset({Capability.REMOTE_ACCOUNT_INFO})
+
+    def account_info(self):
+        self.plugin.account_info_credentials.append(self.credential)
+        if self.plugin.account_info_error is not None:
+            raise self.plugin.account_info_error
+        return self.plugin.account_info
+
+    def close(self):
+        self.closed = True
+        self.plugin.closed_providers.append(self)
+
+
 class OAuthPlugin:
     metadata = {
         "id": "org.example.drive",
@@ -442,12 +471,27 @@ class OAuthPlugin:
         self.shared_drives = [{"id": "drive-team", "name": "Team Drive"}]
         self.shared_drive_credentials = []
         self.shared_drive_error = None
+        self.account_info = RemoteAccountInfo(
+            display_name="Alice Example",
+            email="alice@example.com",
+            permission_id="user-123",
+            storage_limit=2 * 1024 ** 3,
+            storage_usage=512 * 1024 ** 2,
+            storage_usage_in_drive=400 * 1024 ** 2,
+            storage_usage_in_drive_trash=112 * 1024 ** 2,
+        )
+        self.account_info_error = None
+        self.account_info_credentials = []
+        self.closed_providers = []
 
     def get_name(self):
         return "Google Drive"
 
     def get_auth_mode(self, scheme):
         return "oauth" if scheme == "gdrive" else "password"
+
+    def create_filesystem(self, profile, credential):
+        return AccountFileSystem(self, profile, credential)
 
     def list_shared_drives(self, credential):
         self.shared_drive_credentials.append(credential)
@@ -1043,3 +1087,157 @@ def test_load_shared_drives_reports_errors_and_keeps_the_id(
     assert len(warnings) == 1
     assert "drives unavailable" in warnings[0][2]
     assert dialog.shared_drive_edit.text() == "manual-id"
+
+
+def test_account_info_button_is_only_shown_for_gdrive(qtbot, tmp_path):
+    dialog, _settings, _store, _sessions, _vault, _plugin = _oauth_dialog(
+        qtbot, tmp_path
+    )
+
+    assert dialog.account_info_button.isHidden() is True
+    dialog.protocol_combo.setCurrentIndex(
+        dialog.protocol_combo.findData("gdrive")
+    )
+    assert dialog.account_info_button.isHidden() is False
+    dialog.protocol_combo.setCurrentIndex(
+        dialog.protocol_combo.findData("ftp")
+    )
+    assert dialog.account_info_button.isHidden() is True
+
+
+def test_account_info_uses_saved_credential_and_shows_quota(
+    qtbot, tmp_path, monkeypatch
+):
+    dialog, _settings, store, sessions, _vault, plugin = _oauth_dialog(
+        qtbot, tmp_path
+    )
+    profile = store.save(RemoteProfile("Cloud", "gdrive", "", 0))
+    sessions.remember_password(profile, "saved-credential", "master-secret")
+    infos = []
+    monkeypatch.setattr(
+        QMessageBox,
+        "information",
+        lambda *args: infos.append(args),
+    )
+    dialog.protocol_combo.setCurrentIndex(
+        dialog.protocol_combo.findData("gdrive")
+    )
+    dialog.name_edit.setText("Cloud")
+
+    dialog._load_account_info()
+
+    assert plugin.account_info_credentials == ["saved-credential"]
+    assert len(plugin.closed_providers) == 1
+    assert len(infos) == 1
+    assert infos[0][1] == translation_manager.translate(
+        "RemoteConnectionDialog", "Google Drive Account"
+    )
+    body = infos[0][2]
+    assert "Alice Example" in body
+    assert "alice@example.com" in body
+    assert "512.0 MB" in body
+    assert "2.0 GB" in body
+    assert "400.0 MB" in body
+    assert "112.0 MB" in body
+
+
+def test_account_info_authorizes_and_reuses_the_new_credential(
+    qtbot, tmp_path, monkeypatch
+):
+    dialog, _settings, _store, _sessions, _vault, plugin = _oauth_dialog(
+        qtbot, tmp_path
+    )
+    dialog.protocol_combo.setCurrentIndex(
+        dialog.protocol_combo.findData("gdrive")
+    )
+    dialog.name_edit.setText("Cloud")
+    authorize_calls = []
+    infos = []
+
+    def fake_authorize(parent, sessions, profile):
+        authorize_calls.append((profile.name, profile.protocol))
+        return "browser-credential"
+
+    monkeypatch.setattr(
+        "ui.remote_oauth_dialog.authorize_remote_profile",
+        fake_authorize,
+    )
+    monkeypatch.setattr(
+        QMessageBox, "information", lambda *args: infos.append(args)
+    )
+
+    dialog._load_account_info()
+    dialog._load_account_info()
+
+    assert authorize_calls == [("Cloud", "gdrive")]
+    assert plugin.account_info_credentials == [
+        "browser-credential",
+        "browser-credential",
+    ]
+    assert len(infos) == 2
+
+
+def test_account_info_reports_errors_and_unlimited_storage(
+    qtbot, tmp_path, monkeypatch
+):
+    dialog, _settings, store, sessions, _vault, plugin = _oauth_dialog(
+        qtbot, tmp_path
+    )
+    profile = store.save(RemoteProfile("Cloud", "gdrive", "", 0))
+    sessions.remember_password(profile, "saved-credential", "master-secret")
+    plugin.account_info_error = RemoteFileSystemError("Drive offline")
+    warnings = []
+    infos = []
+    monkeypatch.setattr(
+        QMessageBox, "warning", lambda *args: warnings.append(args)
+    )
+    monkeypatch.setattr(
+        QMessageBox, "information", lambda *args: infos.append(args)
+    )
+    dialog.protocol_combo.setCurrentIndex(
+        dialog.protocol_combo.findData("gdrive")
+    )
+    dialog.name_edit.setText("Cloud")
+
+    dialog._load_account_info()
+
+    assert len(warnings) == 1
+    assert "Drive offline" in warnings[0][2]
+    assert infos == []
+    assert len(plugin.closed_providers) == 1
+
+    plugin.account_info_error = None
+    plugin.account_info = RemoteAccountInfo(
+        email="unlimited@example.com", storage_limit=None, storage_usage=1024
+    )
+    dialog._load_account_info()
+    assert len(infos) == 1
+    assert "unlimited@example.com" in infos[0][2]
+    assert "unlimited" in infos[0][2].lower()
+
+
+def test_account_info_cancelled_authorization_shows_nothing(
+    qtbot, tmp_path, monkeypatch
+):
+    dialog, _settings, _store, _sessions, _vault, plugin = _oauth_dialog(
+        qtbot, tmp_path
+    )
+    dialog.protocol_combo.setCurrentIndex(
+        dialog.protocol_combo.findData("gdrive")
+    )
+    dialog.name_edit.setText("Cloud")
+    monkeypatch.setattr(
+        "ui.remote_oauth_dialog.authorize_remote_profile",
+        lambda *args, **kwargs: None,
+    )
+    monkeypatch.setattr(
+        QMessageBox,
+        "information",
+        lambda *args: (_ for _ in ()).throw(
+            AssertionError("account dialog should not open")
+        ),
+    )
+
+    dialog._load_account_info()
+
+    assert plugin.account_info_credentials == []

@@ -219,17 +219,36 @@ class VaultManagementDialog(QDialog):
             ),
             translation_manager.translate(
                 "VaultManagementDialog",
-                "Remove the saved password for '{profile}'?",
+                "Remove the saved password for '{profile}'? Any stored "
+                "OAuth authorization will be revoked.",
             ).format(profile=f"{protocol}://{profile_name}"),
             QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
             QMessageBox.StandardButton.No,
         )
         if answer != QMessageBox.StandardButton.Yes:
             return
+        removal = None
         try:
-            self._sessions.remove_saved_password(protocol, profile_name)
+            remover = getattr(
+                self._sessions, "remove_saved_credential", None
+            )
+            if callable(remover):
+                removal = remover(protocol, profile_name)
+            else:
+                self._sessions.remove_saved_password(
+                    protocol, profile_name
+                )
         except RemoteVaultError as error:
             self._show_warning(str(error))
+        else:
+            if removal is not None and getattr(removal, "error", ""):
+                self._show_warning(
+                    translation_manager.translate(
+                        "VaultManagementDialog",
+                        "The saved credential was removed, but the "
+                        "authorization could not be revoked: {error}",
+                    ).format(error=removal.error)
+                )
         self._refresh()
 
     def delete_vault(self):

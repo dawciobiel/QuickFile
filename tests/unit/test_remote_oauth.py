@@ -434,3 +434,83 @@ def test_authorization_flow_times_out(monkeypatch):
         run_authorization_code_flow(
             _endpoints(), timeout=1, opener=lambda url: True
         )
+
+
+def test_revoke_token_posts_the_token_as_a_form_field():
+    captured = {}
+
+    def urlopen(request, timeout=None):
+        captured["request"] = request
+        captured["timeout"] = timeout
+        return FakeResponse(b"")
+
+    oauth.revoke_token(
+        "https://oauth.example.test/revoke",
+        "token-to-revoke",
+        timeout=12,
+        urlopen=urlopen,
+    )
+
+    request = captured["request"]
+    assert request.full_url == "https://oauth.example.test/revoke"
+    assert request.get_method() == "POST"
+    assert captured["timeout"] == 12
+    form = urllib.parse.parse_qs(request.data.decode("utf-8"))
+    assert form == {"token": ["token-to-revoke"]}
+
+
+def test_revoke_token_requires_a_token():
+    with pytest.raises(OAuthError, match="token to revoke is missing"):
+        oauth.revoke_token(
+            "https://oauth.example.test/revoke", ""
+        )
+
+
+@pytest.mark.parametrize(
+    ("body", "message"),
+    [
+        (
+            json.dumps(
+                {"error": "invalid_token", "error_description": "Bad token"}
+            ),
+            "Bad token",
+        ),
+        (b"not-json", "The OAuth server rejected the request (400)."),
+    ],
+)
+def test_revoke_token_http_errors_report_the_server_message(body, message):
+    def urlopen(request, timeout=None):
+        raw = body if isinstance(body, bytes) else body.encode("utf-8")
+        raise urllib.error.HTTPError(
+            request.full_url, 400, "Bad Request", {}, io.BytesIO(raw)
+        )
+
+    with pytest.raises(OAuthError) as error_info:
+        oauth.revoke_token(
+            "https://oauth.example.test/revoke",
+            "token",
+            urlopen=urlopen,
+        )
+    assert str(error_info.value) == message
+
+
+def test_revoke_token_wraps_network_and_read_errors():
+    def url_error(request, timeout=None):
+        raise urllib.error.URLError("no route")
+
+    with pytest.raises(OAuthError, match="Could not reach the OAuth server: no route"):
+        oauth.revoke_token(
+            "https://oauth.example.test/revoke",
+            "token",
+            urlopen=url_error,
+        )
+
+    def read_error(request, timeout=None):
+        return FakeResponse(read_error=OSError("reset"))
+
+    with pytest.raises(OAuthError, match="Could not read the OAuth response: reset"):
+        oauth.revoke_token(
+            "https://oauth.example.test/revoke",
+            "token",
+            urlopen=read_error,
+        )

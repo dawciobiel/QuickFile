@@ -15,7 +15,11 @@ from __future__ import annotations
 import logging
 
 from app.plugin_settings import schema_for_plugin, secret_field_names
-from app.plugin_system.api import RemoteAuthenticationError
+from app.plugin_system.api import (
+    Capability,
+    RemoteAuthenticationError,
+    supports_capability,
+)
 from app.remote.profiles import RemoteProfile, RemoteProfileStore
 from app.remote.vault import (
     RemotePasswordVault,
@@ -27,6 +31,29 @@ from app.translation_manager import translation_manager
 
 class RemoteSessionError(RuntimeError):
     """A remote profile cannot be opened or used."""
+
+
+class SavedPasswordRemoval:
+    """Outcome of removing one credential entry from the vault.
+
+    ``removed`` tells whether the local entry was deleted. ``revoked`` is true
+    only when the provider confirmed server-side revocation of an OAuth token.
+    ``error`` carries the provider error when the local entry was removed but
+    revocation failed, so the UI can warn without restoring the entry.
+    """
+
+    __slots__ = ("removed", "revoked", "error")
+
+    def __init__(self, removed=False, revoked=False, error=""):
+        self.removed = bool(removed)
+        self.revoked = bool(revoked)
+        self.error = str(error or "")
+
+    def __repr__(self) -> str:
+        return (
+            f"SavedPasswordRemoval(removed={self.removed!r}, "
+            f"revoked={self.revoked!r}, error={self.error!r})"
+        )
 
 
 class RemoteSessionManager:
@@ -313,9 +340,35 @@ class RemoteSessionManager:
             self._keychain.forget()
 
     def destroy_vault(self) -> None:
-        self._require_vault().destroy()
+        vault = self._require_vault()
+        entries = []
+        if vault.exists() and vault.is_unlocked:
+            try:
+                for protocol, profile_name in vault.list_entries():
+                    entries.append(
+                        (
+                            protocol,
+                            profile_name,
+                            vault.get(protocol, profile_name),
+                        )
+                    )
+            except RemoteVaultError:
+                entries = []
+        vault.destroy()
         if self._keychain is not None:
             self._keychain.forget()
+        for protocol, profile_name, credential in entries:
+            if not credential:
+                continue
+            try:
+                self.revoke_credential(protocol, profile_name, credential)
+            except Exception as error:  # noqa: BLE001 - best effort on delete
+                logging.warning(
+                    "Could not revoke saved authorization for %s://%s: %s",
+                    protocol,
+                    profile_name,
+                    error,
+                )
 
     def change_vault_master_password(self, new_master_password: str) -> None:
         self._require_vault().change_master_password(new_master_password)
@@ -328,11 +381,117 @@ class RemoteSessionManager:
             return []
         return vault.list_entries()
 
-    def remove_saved_password(self, protocol: str, profile_name: str) -> bool:
+    def _temporary_filesystem(self, profile: RemoteProfile, credential: str):
+        """Creates a short-lived provider for account or revocation calls."""
+        plugin = self._plugin_for(profile.protocol)
+        try:
+            filesystem = plugin.create_filesystem(
+                profile.to_dict(), credential
+            )
+        except Exception as error:
+            raise RemoteSessionError(
+                translation_manager.translate(
+                    "RemoteSession",
+                    "Could not open remote connection '{profile}': {error}",
+                ).format(profile=profile.name, error=error)
+            ) from error
+        self._install_prompts(filesystem)
+        return filesystem
+
+    @staticmethod
+    def _close_temporary_filesystem(filesystem) -> None:
+        close = getattr(filesystem, "close", None)
+        if not callable(close):
+            return
+        try:
+            close()
+        except Exception as error:  # noqa: BLE001 - cleanup must not raise
+            logging.warning(
+                "Could not close a temporary remote connection: %s", error
+            )
+
+    def account_info(self, profile: RemoteProfile, credential: str):
+        """Returns account and quota information for a profile credential.
+
+        The provider is created only for this call and closed afterwards, so
+        the dialog can query an account without opening a browser panel.
+        """
+        if not credential:
+            raise RemoteSessionError(
+                translation_manager.translate(
+                    "RemoteSession",
+                    "No saved authorization is available for '{profile}'.",
+                ).format(profile=profile.name)
+            )
+        filesystem = self._temporary_filesystem(profile, credential)
+        try:
+            if not supports_capability(
+                filesystem, Capability.REMOTE_ACCOUNT_INFO
+            ):
+                raise RemoteSessionError(
+                    translation_manager.translate(
+                        "RemoteSession",
+                        "This remote file system does not provide account information.",
+                    )
+                )
+            return filesystem.account_info()
+        finally:
+            self._close_temporary_filesystem(filesystem)
+
+    def revoke_credential(
+        self, protocol: str, profile_name: str, credential: str
+    ) -> bool:
+        """Revokes an OAuth credential server-side; returns whether it supported it."""
+        if not credential or not self.requires_oauth(protocol):
+            return False
+        profile = self.profile_for(protocol, profile_name)
+        if profile is None:
+            profile = RemoteProfile(
+                name=profile_name, protocol=protocol, host="", port=0
+            )
+        filesystem = self._temporary_filesystem(profile, credential)
+        try:
+            if not supports_capability(filesystem, Capability.REMOTE_REVOKE):
+                return False
+            filesystem.revoke_authorization()
+            return True
+        finally:
+            self._close_temporary_filesystem(filesystem)
+
+    def remove_saved_credential(
+        self, protocol: str, profile_name: str
+    ) -> SavedPasswordRemoval:
+        """Removes a vault entry and revokes its OAuth token when supported.
+
+        The local entry is deleted first; a revocation failure never keeps a
+        stale credential in the vault and is returned in ``error`` instead.
+        """
         vault = self._require_vault()
         if not vault.exists():
-            return False
-        return vault.delete(protocol, profile_name)
+            return SavedPasswordRemoval()
+        credential = vault.get(protocol, profile_name)
+        removed = vault.delete(protocol, profile_name)
+        if not removed:
+            return SavedPasswordRemoval()
+        revoked = False
+        error = ""
+        if credential:
+            try:
+                revoked = self.revoke_credential(
+                    protocol, profile_name, credential
+                )
+            except Exception as failure:  # noqa: BLE001 - reported to the UI
+                error = str(failure)
+                logging.warning(
+                    "Could not revoke saved authorization for %s://%s: %s",
+                    protocol,
+                    profile_name,
+                    failure,
+                )
+        return SavedPasswordRemoval(True, revoked, error)
+
+    def remove_saved_password(self, protocol: str, profile_name: str) -> bool:
+        return self.remove_saved_credential(protocol, profile_name).removed
 
     def saved_password(
         self, profile: RemoteProfile, master_password: str | None = None

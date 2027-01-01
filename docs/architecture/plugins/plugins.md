@@ -175,6 +175,8 @@ albo jedno i drugie. Do tego służy `capabilities` — zamknięty słownik sta�
 | `remote.trash` | Provider zdalny ma odzyskiwalny kosz | `trash()`, `list_trash()`, `restore_from_trash()`, `delete_from_trash()`, `empty_trash()` |
 | `remote.search` | Provider zdalny wyszukuje po stronie serwera | `search()` |
 | `remote.checksum` | Provider zdalny zwraca sumy z metadanych | `checksums()` |
+| `remote.account_info` | Provider zdalny opisuje konto i limit miejsca | `account_info()` |
+| `remote.revoke` | Provider zdalny odwołuje autoryzację OAuth | `revoke_authorization()` |
 
 ```json
 "type": "archive",
@@ -197,6 +199,13 @@ Zasady:
 *   `Capability.REMOTE_CHECKSUM` wymaga `checksums(path, algorithms)` zwracającego
     słownik dostępnych algorytmów (`md5`, `sha1`, `sha256`, bez `crc32` z metadanych).
     Host pobiera tylko brakujące algorytmy strumieniem.
+*   `Capability.REMOTE_ACCOUNT_INFO` wymaga `account_info()` zwracającego
+    `RemoteAccountInfo` (e-mail, nazwa, identyfikator, opcjonalny limit i zużycie
+    miejsca w bajtach); host tworzy do zapytania tymczasowego providera i zamyka go
+    po odpowiedzi.
+*   `Capability.REMOTE_REVOKE` wymaga `revoke_authorization()` odwołującego token
+    OAuth po stronie serwera; host wywołuje je przy usuwaniu zapisanego wpisu z
+    magazynu (po lokalnym usunięciu, z ostrzeżeniem użytkownika przy błędzie).
 
 *   Lista jest **deklaracją kontraktu**, nie opisem implementacji. Deklarowane capability musi
     odpowiadać obsługiwanemu `action_id` w `create_task()`; pilnuje tego

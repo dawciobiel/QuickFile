@@ -59,6 +59,7 @@ from app.remote.ssh_config import profile_identity_file
 from app.remote.vault import RemoteVaultError, RemoteVaultLocked
 from app.translation_manager import translation_manager
 from ui.vault_password_dialog import ask_master_password
+from utils.formatters import format_size
 from utils.plugin_settings_dialog import PluginSettingsDialog
 
 
@@ -206,6 +207,14 @@ class RemoteConnectionDialog(QDialog):
             self._open_plugin_settings
         )
         layout.addWidget(self.plugin_settings_button)
+
+        self.account_info_button = QPushButton(
+            translation_manager.translate(
+                "RemoteConnectionDialog", "Account Info..."
+            )
+        )
+        self.account_info_button.clicked.connect(self._load_account_info)
+        layout.addWidget(self.account_info_button)
 
         self.hint_label = QLabel()
         self.hint_label.setWordWrap(True)
@@ -579,6 +588,111 @@ class RemoteConnectionDialog(QDialog):
         else:
             self.shared_drive_edit.setText(drive_entries[selected - 1][0])
 
+    def _show_account_info_error(self, error):
+        QMessageBox.warning(
+            self,
+            translation_manager.translate(
+                "RemoteConnectionDialog", "Remote Connection"
+            ),
+            translation_manager.translate(
+                "RemoteConnectionDialog",
+                "Could not load account information: {error}",
+            ).format(error=error),
+        )
+
+    def _format_account_info(self, info) -> str:
+        lines = []
+        display_name = str(getattr(info, "display_name", "") or "")
+        email = str(getattr(info, "email", "") or "")
+        if display_name:
+            lines.append(
+                translation_manager.translate(
+                    "RemoteConnectionDialog", "Account: {name}"
+                ).format(name=display_name)
+            )
+        if email:
+            lines.append(
+                translation_manager.translate(
+                    "RemoteConnectionDialog", "E-mail: {email}"
+                ).format(email=email)
+            )
+        usage = getattr(info, "storage_usage", 0) or 0
+        limit = getattr(info, "storage_limit", None)
+        if limit is None:
+            lines.append(
+                translation_manager.translate(
+                    "RemoteConnectionDialog",
+                    "Storage used: {usage} (unlimited)",
+                ).format(usage=format_size(usage))
+            )
+        else:
+            lines.append(
+                translation_manager.translate(
+                    "RemoteConnectionDialog",
+                    "Storage used: {usage} of {limit}",
+                ).format(
+                    usage=format_size(usage), limit=format_size(limit)
+                )
+            )
+        drive_usage = getattr(info, "storage_usage_in_drive", 0) or 0
+        if drive_usage:
+            lines.append(
+                translation_manager.translate(
+                    "RemoteConnectionDialog", "Drive usage: {usage}"
+                ).format(usage=format_size(drive_usage))
+            )
+        trash_usage = (
+            getattr(info, "storage_usage_in_drive_trash", 0) or 0
+        )
+        if trash_usage:
+            lines.append(
+                translation_manager.translate(
+                    "RemoteConnectionDialog", "Trash usage: {usage}"
+                ).format(usage=format_size(trash_usage))
+            )
+        if not lines:
+            lines.append(
+                translation_manager.translate(
+                    "RemoteConnectionDialog",
+                    "No account information is available.",
+                )
+            )
+        return "\n".join(lines)
+
+    def _load_account_info(self):
+        if self._session_manager is None:
+            return
+        profile_name = self.name_edit.text().strip() or "Google Drive"
+        profile = RemoteProfile(
+            name=profile_name, protocol=GDRIVE, host="", port=0
+        )
+        credential, may_authorize = self._resolve_oauth_credential(profile)
+        if not credential:
+            if not may_authorize:
+                return
+            from ui.remote_oauth_dialog import authorize_remote_profile
+
+            credential = authorize_remote_profile(
+                self, self._session_manager, profile
+            )
+            if not credential:
+                return
+        credential = str(credential)
+        self._oauth_credential = credential
+        self._oauth_credential_scheme = GDRIVE
+        try:
+            info = self._session_manager.account_info(profile, credential)
+        except Exception as error:  # noqa: BLE001 - shown to the user
+            self._show_account_info_error(error)
+            return
+        QMessageBox.information(
+            self,
+            translation_manager.translate(
+                "RemoteConnectionDialog", "Google Drive Account"
+            ),
+            self._format_account_info(info),
+        )
+
     def _on_protocol_changed(self):
         scheme = self._current_scheme()
         self._oauth_credential = ""
@@ -626,6 +740,11 @@ class RemoteConnectionDialog(QDialog):
             and is_oauth
             and self._session_manager is not None
             and callable(getattr(plugin, "list_shared_drives", None))
+        )
+        self.account_info_button.setVisible(
+            scheme == GDRIVE
+            and is_oauth
+            and self._session_manager is not None
         )
         if is_oauth:
             self._form.setRowVisible(self._ssh_config_row, False)
