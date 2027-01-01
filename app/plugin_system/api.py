@@ -561,9 +561,9 @@ class RemoteFileSystem(ABC):
         """Returns whether the provider exposes a recoverable trash.
 
         Providers with a trash override this to return ``True`` and implement
-        :meth:`trash`, :meth:`list_trash`, :meth:`restore_from_trash` and
-        :meth:`delete_from_trash`. Older providers keep the default ``False``
-        and continue to use permanent :meth:`remove`.
+        :meth:`trash`, :meth:`list_trash`, :meth:`restore_from_trash`,
+        :meth:`delete_from_trash` and :meth:`empty_trash`. Older providers keep
+        the default ``False`` and continue to use permanent :meth:`remove`.
         """
         return False
 
@@ -587,6 +587,12 @@ class RemoteFileSystem(ABC):
 
     def delete_from_trash(self, entry_id: str) -> None:
         """Permanently deletes one trash entry selected by its identifier."""
+        raise RemoteFileSystemError(
+            "This remote file system does not support a trash."
+        )
+
+    def empty_trash(self) -> None:
+        """Permanently deletes every entry in the provider trash."""
         raise RemoteFileSystemError(
             "This remote file system does not support a trash."
         )

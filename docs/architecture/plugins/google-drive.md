@@ -2,7 +2,7 @@
 
 ## Cel
 
-Wbudowana wtyczka `org.quickfile.google_drive` 1.10.0 integruje QuickFile z
+Wbudowana wtyczka `org.quickfile.google_drive` 1.11.0 integruje QuickFile z
 Google Drive jako **zdalny system plików** widoczny w istniejących panelach.
 Etap 1 (0.21.140) obejmował autoryzację OAuth 2.0, listowanie katalogów i
 pobieranie plików. Etap 2 (0.21.141) dodał wysyłanie plików (również wznawianie
@@ -43,6 +43,9 @@ rozszerzenie przy zmianie nazwy i walidację nadpisywania przez upload, a
 domyślnie pozostają `.docx`, `.xlsx`, `.pptx` i `.png`. Etap 11 (0.21.150)
 dodaje kosz Google Drive: miękkie przenoszenie wpisów przez `trashed=true`,
 przeglądanie zawartości kosza, przywracanie oraz trwałe usuwanie z kosza.
+Etap 12 (0.21.151) dodaje opróżnianie kosza: metodę `empty_trash()` w
+kontrakcie, implementację `files.emptyTrash` w providerze Drive (z `driveId`
+dla Shared Drive) oraz przycisk `Empty Trash` w oknie kosza z potwierdzeniem.
 
 Wtyczka używa zakresu `https://www.googleapis.com/auth/drive` i Google Drive
 REST API v3. Profil uwierzytelniony jeszcze w wersji 1.0.0 ma zapisany token
@@ -153,7 +156,7 @@ odczytywać zapis z magazynu.
 
 ## Provider
 
-`plugins/org.quickfile.google_drive/1.10.0/gdrive_provider.py`:
+`plugins/org.quickfile.google_drive/1.11.0/gdrive_provider.py`:
 
 * `listdir()` — `files.list` z `q='<folder id>' in parents and trashed = false`,
   `pageSize=1000`, obsługa `nextPageToken` z ochroną przed powtórzonym
@@ -261,7 +264,7 @@ odczytywać zapis z magazynu.
   RFC 3339 (UTC); nieprawidłowe lub niedodatnie wartości są ignorowane.
 * Kosz — `supports_trash()` zwraca `True`, a kontrakt `RemoteFileSystem`
   udostępnia `trash(path, is_dir=False)`, `list_trash()`,
-  `restore_from_trash(id)` i `delete_from_trash(id)` oraz typ
+  `restore_from_trash(id)`, `delete_from_trash(id)` i `empty_trash()` oraz typ
   `RemoteTrashEntry` (`id`, `name`, `is_dir`, `size`, `modified`,
   `modified_epoch`). `trash()` odrzuca korzeń i wykonuje `PATCH
   /drive/v3/files/{id}?supportsAllDrives=true` z `{"trashed": true}` bez
@@ -277,7 +280,9 @@ odczytywać zapis z magazynu.
   alfabetycznie z remisem po identyfikatorze. `restore_from_trash()` wykonuje
   `PATCH` z `{"trashed": false}`, a `delete_from_trash()` `DELETE
   /drive/v3/files/{id}` (oba z `supportsAllDrives=true`), odrzucają puste
-  identyfikatory i czyszczą cache.
+  identyfikatory i czyszczą cache. `empty_trash()` wykonuje `DELETE
+  /drive/v3/files/trash` (dla profilu Shared Drive z parametrem `driveId`),
+  czyści cache plików i katalogów i nie wymaga listowania kosza.
 * Import i nadpisywanie natywnych dokumentów — gdy włączono
   `convert_uploads`, nowy upload pliku `.docx`/`.xlsx`/`.pptx`/`.png` tworzy
   sesję resumable `POST /upload/drive/v3/files` z metadanymi docelowego typu
@@ -323,8 +328,10 @@ odczytywać zapis z magazynu.
   zaznaczonego adresu zdalnego, wymaga otwartej sesji i jawnego
   `supports_trash() is True`; pokazuje tabelę wpisów kosza (`Name`, `Type`,
   `Size`, `Modified`), przyciski `Restore`, `Delete Permanently` (z
-  potwierdzeniem), `Refresh` i `Close`, a po zmianie odświeża listę oraz panele
-  po zamknięciu okna. Błędy providera są wyświetlane w oknie ostrzeżenia.
+  potwierdzeniem), `Empty Trash` (z potwierdzeniem i aktywny tylko przy
+  niepustym koszu), `Refresh` i `Close`, a po zmianie odświeża listę oraz
+  panele po zamknięciu okna. Błędy providera są wyświetlane w oknie
+  ostrzeżenia.
   Usuwanie zaznaczonych elementów zdalnych w panelu (`Delete`) pyta o
   potwierdzenie przeniesienia do kosza i kolejkuje akcję `trash` tylko wtedy,
   gdy wszystkie zaznaczone ścieżki należą do tej samej sesji z koszem; w
@@ -439,10 +446,11 @@ rozdziela opcje przez `split_secret_options()` i nie zapisuje sekretów do
   wartości przy nieprawidłowej opcji), a także kosz: paginowane listowanie
   `trashed = true` z ukrywaniem wpisów niejawnie usuniętych, sortowaniem i
   polami skrótów/natywnych dokumentów, `trash()`/`restore_from_trash()`/
-  `delete_from_trash()` z czyszczeniem cache i walidacją identyfikatorów.
+  `delete_from_trash()` z czyszczeniem cache i walidacją identyfikatorów oraz
+  `empty_trash()` dla My Drive i Shared Drive (`driveId`) z czyszczeniem cache.
 * `tests/unit/test_remote_trash_dialog.py` — tabela wpisów kosza, przyciski
-  akcji, przywracanie, trwałe usuwanie z potwierdzeniem, odświeżanie i
-  raportowanie błędów providera.
+  akcji, przywracanie, trwałe usuwanie i opróżnianie kosza z potwierdzeniem,
+  odświeżanie i raportowanie błędów providera.
 * `tests/unit/test_remote_operations.py` — akcja `trash` (walidacja wsparcia,
   korzenia i istnienia wpisów przed mutacją, brak rekurencji, postęp i
   anulowanie).
