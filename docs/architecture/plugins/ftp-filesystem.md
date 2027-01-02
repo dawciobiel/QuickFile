@@ -334,8 +334,9 @@ Kontrakt połączenia (`app/plugin_system/api.py`):
   (informacje o koncie i limicie przez `account_info()`), `remote.revoke`
   (odwołanie autoryzacji OAuth przez `revoke_authorization()`),
   `remote.resumable_upload` (trwała sesja uploadu przez parametr `session`),
-  `remote.versions` (historia wersji plików) i `remote.changes` (strumień
-  zmian do odświeżania paneli). Host sprawdza je przez
+  `remote.versions` (historia wersji plików), `remote.changes` (strumień
+  zmian do odświeżania paneli) i `remote.shared_drives` (zarządzanie Shared
+  Drives i ich członkami). Host sprawdza je przez
   `supports_capability(provider, capability)` zamiast pojedynczych metod
   `supports_*`; `supports_trash()` jest wyłącznie zgodnością dla starszych
   providerów (`True` nadal oznacza `remote.trash`). Provider FTP/FTPS/SFTP nie
@@ -357,6 +358,36 @@ Kontrakt połączenia (`app/plugin_system/api.py`):
   panele tej samej sesji, których bieżąca ścieżka pasuje do zmienionej ścieżki
   (także gdy zmiana dotyczy rodzica lub gdy zmieniono `/`), a `MainWindow`
   zatrzymuje monitor przy zamykaniu,
+* `RemotePermission` oraz `RemoteFileSystem.list_permissions(path)`,
+  `create_permission()`, `update_permission()` i `delete_permission()` —
+  kontrakt uprawnień udostępniania. `RemotePermission` niesie `id`, `type`
+  (`user`/`group`/`domain`/`anyone`), `role` (`reader`/`commenter`/`writer`/
+  `owner`, a dla Shared Drives także `organizer`/`fileorganizer`),
+  `email_address`, `display_name`, `domain`, `deleted`, `pending_owner`,
+  `allow_file_discovery`, `expiration_time` (RFC 3339 lub pusty),
+  `inherited` i `inherited_from`. `create_permission()` przyjmuje opcjonalne
+  `expiration_time` (tylko `user`/`group`), a `update_permission()` —
+  `expiration_time` i `remove_expiration`. Domyślne implementacje zgłaszają
+  `RemoteFileSystemError`,
+* `RemoteFileSystem.transfer_ownership(path, email_address,
+  move_to_new_owners_root=False, send_notification_email=True)` — przenosi
+  własność wpisu na użytkownika i zwraca jego `RemotePermission` z rolą
+  `owner`; domyślna implementacja zgłasza `RemoteFileSystemError`,
+* `RemoteFileSystem.list_shared_drives()`, `create_shared_drive(name)`,
+  `rename_shared_drive(drive_id, name)`, `delete_shared_drive(drive_id)` oraz
+  `list_shared_drive_permissions(drive_id)`,
+  `create_shared_drive_permission()`, `update_shared_drive_permission()` i
+  `delete_shared_drive_permission()` — kontrakt Shared Drives (capability
+  `remote.shared_drives`). `list_shared_drives()` zwraca listę słowników z
+  `id` i `name`; `create_shared_drive()`/`rename_shared_drive()` zwracają taki
+  sam słownik, a `delete_shared_drive()` nie zwraca wartości. Operacje
+  członków używają `RemotePermission` i tych samych opcjonalnych
+  `expiration_time`/`remove_expiration` co uprawnienia plików, a
+  `create_shared_drive_permission()` przyjmuje te same argumenty co
+  `create_permission()` zamiast ścieżki. Domyślne implementacje zgłaszają
+  `RemoteFileSystemError`; host udostępnia `SharedDrivesDialog`
+  (`ui/shared_drives_dialog.py`) i okno członków oparte na
+  `RemoteShareDialog`,
 * `RemoteAccountInfo` oraz `RemoteFileSystem.account_info()` i
   `revoke_authorization()` — kontrakt informacji o koncie (nazwa, e-mail,
   identyfikator, opcjonalny limit i zużycie w bajtach) oraz odwołania tokenu
@@ -881,18 +912,36 @@ dotychczasowego kodu.
   Dla ścieżki zdalnej `DialogHandler.set_remote_sharing()` sprawdza korzeń,
   istnienie wpisu i otwartą sesję, a następnie otwiera
   `RemoteShareDialog` (`ui/remote_share_dialog.py`) z providerem sesji.
-  Dialog wyświetla tabelę uprawnień i pozwala dodać użytkownika, grupę, domenę
-  lub udostępnienie linkiem, zmienić rolę (`reader`/`commenter`/`writer`/
-  `owner`) i usunąć uprawnienie po potwierdzeniu. Pole `Sharing link:` i
-  przycisk `Copy Link` pobierają link przez `get_share_link()`, wyświetlają
-  go i kopiują do schowka. Metody
+  Dialog wyświetla tabelę uprawnień z rolą, odbiorcą, wygaśnięciem i dostępem
+  (bezpośredni lub dziedziczony z Drive) i pozwala dodać użytkownika, grupę,
+  domenę lub udostępnienie linkiem, ustawić wygaśnięcie dla użytkownika/grupy,
+  zmienić rolę (`reader`/`commenter`/`writer`/`owner`), zmienić lub usunąć
+  wygaśnięcie (`RemoteExpirationDialog`), przenieść własność po
+  potwierdzeniu i usunąć uprawnienie po potwierdzeniu; uprawnienia
+  dziedziczone są tylko do odczytu. Pole `Sharing link:` i przycisk
+  `Copy Link` pobierają link przez `get_share_link()`, wyświetlają go i
+  kopiują do schowka. Metody
   `RemoteFileSystem.list_permissions()`/`create_permission()`/
-  `update_permission()`/`delete_permission()` domyślnie kończą się błędem
-  „This remote file system does not support sharing.”, a
-  `get_share_link()` błędem „This remote file system does not support sharing
-  links.”; implementuje je provider Google Drive (Drive permissions API i
-  `webViewLink`). Dla ścieżki lokalnej akcja informuje, że udostępnianie jest
-  obsługiwane tylko dla plików zdalnych.
+  `update_permission()`/`delete_permission()`/`transfer_ownership()` domyślnie
+  kończą się błędem odpowiednio „This remote file system does not support
+  sharing.” i „This remote file system does not support transferring
+  ownership.”, a `get_share_link()` błędem „This remote file system does not
+  support sharing links.”; implementuje je provider Google Drive (Drive
+  permissions API i `webViewLink`). Dla ścieżki lokalnej akcja informuje, że
+  udostępnianie jest obsługiwane tylko dla plików zdalnych.
+* **Zarządzanie Shared Drives (Google Drive)** — przycisk `Manage Shared
+  Drives...` w dialogu połączenia (widoczny tylko dla Google Drive) tworzy
+  tymczasowy filesystem przez `configured_plugin()`/`create_filesystem()`,
+  weryfikuje capability `remote.shared_drives` i otwiera `SharedDrivesDialog`
+  (`ui/shared_drives_dialog.py`), zamykając provider w `finally`. Dialog
+  listuje Shared Drives, tworzy nowy, zmienia nazwę, usuwa po potwierdzeniu i
+  otwiera okno członków (`RemoteShareDialog` z `drive_id`/`drive_name`), które
+  korzysta z endpointów `*_shared_drive_permission()` i ról
+  `reader`/`commenter`/`writer`/`organizer`/`fileorganizer`. Metody
+  Shared Drives domyślnie kończą się błędem „This remote file system does not
+  support Shared Drives.” lub „This remote file system does not support Shared
+  Drive permissions.”; wtyczka Google Drive deklaruje capability
+  `remote.shared_drives`.
 * **Właściwości** — `show_properties_dialog()` dla ścieżki zdalnej buduje
   dane z `RemoteEntry` (rozmiar, data modyfikacji, uprawnienia, właściciel,
   grupa i cel dowiązania), bez lokalnego `os.stat`, `pwd` ani `grp`. Dla

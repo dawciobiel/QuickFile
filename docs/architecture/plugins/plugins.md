@@ -180,6 +180,7 @@ albo jedno i drugie. Do tego służy `capabilities` — zamknięty słownik sta�
 | `remote.resumable_upload` | Provider zdalny utrzymuje trwałe sesje uploadu | `upload_file(..., session=)`, `upload_stream(..., session=)` |
 | `remote.versions` | Provider zdalny udostępnia historię wersji plików | `list_revisions()`, `download_revision()`, `restore_revision()` |
 | `remote.changes` | Provider zdalny raportuje zmiany do odświeżania paneli | `changes_token()`, `list_changes()` |
+| `remote.shared_drives` | Provider zdalny zarządza Shared Drives i ich członkami | `list_shared_drives()`, `create_shared_drive()`, `rename_shared_drive()`, `delete_shared_drive()`, `list_shared_drive_permissions()`, `create_shared_drive_permission()`, `update_shared_drive_permission()`, `delete_shared_drive_permission()` |
 
 ```json
 "type": "archive",
@@ -223,6 +224,14 @@ Zasady:
     bazowy oraz `list_changes(token, checkpoint)` zwracającego `(nowy_token,
     ścieżki)`; host cyklicznie odpytuje providery w tle i odświeża pasujące
     panele, a błąd odpytania powoduje ponowne pobranie tokenu bazowego.
+*   `Capability.REMOTE_SHARED_DRIVES` wymaga `list_shared_drives()` zwracającego
+    listę słowników z `id` i `name`, operacji `create_shared_drive(name)`,
+    `rename_shared_drive(drive_id, name)` i `delete_shared_drive(drive_id)` oraz
+    operacji członków `list_shared_drive_permissions(drive_id)`,
+    `create_shared_drive_permission()`, `update_shared_drive_permission()` i
+    `delete_shared_drive_permission()` operujących na `RemotePermission`. Host
+    sprawdza capability przed otwarciem `SharedDrivesDialog` z dialogu
+    połączenia.
 
 *   Lista jest **deklaracją kontraktu**, nie opisem implementacji. Deklarowane capability musi
     odpowiadać obsługiwanemu `action_id` w `create_task()`; pilnuje tego

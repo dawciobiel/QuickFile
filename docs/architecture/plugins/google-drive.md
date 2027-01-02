@@ -2,7 +2,7 @@
 
 ## Cel
 
-Wbudowana wtyczka `org.quickfile.google_drive` 1.15.0 integruje QuickFile z
+Wbudowana wtyczka `org.quickfile.google_drive` 1.16.0 integruje QuickFile z
 Google Drive jako **zdalny system plików** widoczny w istniejących panelach.
 Etap 1 (0.21.140) obejmował autoryzację OAuth 2.0, listowanie katalogów i
 pobieranie plików. Etap 2 (0.21.141) dodał wysyłanie plików (również wznawianie
@@ -75,7 +75,20 @@ Etap 16 (0.21.155) dodaje wirtualne widoki Drive i wykrywanie zmian:
 `changes_token()` i `list_changes(token, checkpoint)`; wtyczka 1.15.0
 udostępnia ścieżki `/Starred`, `/Recent` i `/Shared with me` (tylko do odczytu)
 oraz odpytuje Drive Changes API, a host w `RemoteChangesMonitor` cyklicznie
-odświeża panele połączone ze zmienionymi ścieżkami.
+odświeża panele połączone ze zmienionymi ścieżkami. Etap 17 (0.21.156)
+rozszerza udostępnianie i zarządzanie Shared Drives: `Capability` dodaje
+`remote.shared_drives`, a `RemotePermission` pola `expiration_time`,
+`inherited` i `inherited_from`; kontrakt `RemoteFileSystem` zyskuje
+`transfer_ownership()`, `list_shared_drives()`, `create_shared_drive()`,
+`rename_shared_drive()`, `delete_shared_drive()` oraz
+`list_shared_drive_permissions()`, `create_shared_drive_permission()`,
+`update_shared_drive_permission()` i `delete_shared_drive_permission()`.
+Wtyczka 1.16.0 obsługuje wygasające uprawnienia, dziedziczenie z Drive,
+przenoszenie własności, role Shared Drive (`organizer`, `fileorganizer`) oraz
+tworzenie, zmianę nazwy i usuwanie Shared Drives. Dialog połączenia dodaje
+`Manage Shared Drives...` otwierający `SharedDrivesDialog`, a okno `Share...`
+obsługuje wygaśnięcie, dziedziczenie, transfer własności i tryb członków
+Shared Drive.
 
 Wtyczka używa zakresu `https://www.googleapis.com/auth/drive` i Google Drive
 REST API v3. Profil uwierzytelniony jeszcze w wersji 1.0.0 ma zapisany token
@@ -207,7 +220,7 @@ pliku magazynu zawsze się udaje.
 
 ## Provider
 
-`plugins/org.quickfile.google_drive/1.15.0/gdrive_provider.py`:
+`plugins/org.quickfile.google_drive/1.16.0/gdrive_provider.py`:
 
 * `listdir()` — `files.list` z `q='<folder id>' in parents and trashed = false`,
   `pageSize=1000`, obsługa `nextPageToken` z ochroną przed powtórzonym
@@ -467,28 +480,68 @@ pliku magazynu zawsze się udaje.
 * Udostępnianie — `list_permissions()` (paginacja `GET
   /drive/v3/files/{id}/permissions`, `supportsAllDrives=true`, `fields` z
   `id, type, role, emailAddress, domain, displayName, deleted, pendingOwner,
-  allowFileDiscovery`), `create_permission()` (`POST`,
+  allowFileDiscovery, expirationTime, permissionDetails(permissionType,
+  inheritedFrom, role, inherited)`), `create_permission()` (`POST`,
   `sendNotificationEmail` dla `user`/`group`, `transferOwnership=true` dla roli
-  `owner`, bez ponawiania), `update_permission()` (`PATCH` roli) i
-  `delete_permission()` (`DELETE`) zwracają/operują na `RemotePermission`.
-  Ścieżka jest rozwiązywana przez `_lookup_entry()`, skróty podążają do celu,
-  a udostępnienie korzenia profilu jest odrzucane. Walidacja typu
-  (`user`/`group`/`domain`/`anyone`), roli
-  (`reader`/`commenter`/`writer`/`owner`), adresu e-mail i domeny odbywa się
-  przed żądaniem sieciowym. `get_share_link()` rozwiązuje ścieżkę przez
+  `owner`, bez ponawiania, opcjonalne `expirationTime`), `update_permission()`
+  (`PATCH` roli i wygaśnięcia z `removeExpiration=true` przy czyszczeniu; rola
+  `owner` ustawia `transferOwnership=true`) i `delete_permission()` (`DELETE`)
+  zwracają/operują na `RemotePermission` z polami `expiration_time`,
+  `inherited` i `inherited_from` odczytanymi z `permissionDetails`. Walidacja
+  typu (`user`/`group`/`domain`/`anyone`), roli
+  (`reader`/`commenter`/`writer`/`owner`), adresu e-mail, domeny, identyfikatora
+  uprawnienia i wygaśnięcia odbywa się przed żądaniem sieciowym. Wygaśnięcie
+  musi być zgodne z RFC 3339, zawierać strefę czasową, wskazywać przyszłą datę
+  odległą o maksymalnie 365 dni i może dotyczyć wyłącznie uprawnień `user` lub
+  `group`; jednoczesne ustawianie i usuwanie wygaśnięcia jest odrzucane. Ścieżka
+  jest rozwiązywana przez `_lookup_entry()`, skróty podążają do celu, a
+  udostępnienie korzenia profilu jest odrzucane. `transfer_ownership()` wymaga
+  adresu e-mail i powiadomienia, odrzuca obecnego właściciela oraz wysyła
+  `PATCH` z `transferOwnership=true` dla istniejącego użytkownika albo `POST`
+  z `transferOwnership=true` (i opcjonalnie `moveToNewOwnersRoot=true`) bez
+  ponowień. `get_share_link()` rozwiązuje ścieżkę przez
   `_resolve_permission_target()` (skróty podążają do celu, korzeń jest
   odrzucany) i pobiera `GET /drive/v3/files/{id}?fields=id, webViewLink&supportsAllDrives=true`;
   pusty lub niebezpieczny link (schemat inny niż `http`/`https` albo brak
   hosta) kończy się `RemoteFileSystemError`.
+* Zarządzanie Shared Drives — provider 1.16.0 deklaruje
+  `Capability.REMOTE_SHARED_DRIVES` (`remote.shared_drives`) i implementuje
+  `create_shared_drive()` (`POST /drive/v3/drives` z `requestId`,
+  `fields=id, name` i bez ponowień), `rename_shared_drive()`
+  (`PATCH /drive/v3/drives/{id}`) oraz `delete_shared_drive()` (`DELETE`).
+  Nazwa i identyfikator są walidowane przed siecią. Metody
+  `list_shared_drive_permissions()`/`create_shared_drive_permission()`/
+  `update_shared_drive_permission()`/`delete_shared_drive_permission()`
+  operują na adresie `/drive/v3/files/{drive_id}/permissions` i dopuszczają
+  role `reader`/`commenter`/`writer`/`organizer`/`fileorganizer`
+  (`fileorganizer` jest wysyłane jako `fileOrganizer`), a rolę `owner`
+  odrzucają. Współdzielą walidację i obsługę wygaśnięcia z uprawnieniami
+  plików.
 * Okno `Share...` (`ui/remote_share_dialog.py`) jest otwierane z
   `Operations → Share...` dla zaznaczonego wpisu zdalnego przez
   `DialogHandler.set_remote_sharing()` i
-  `ApplicationLogicHandler.share_selected_item()`. Pokazuje tabelę uprawnień,
-  pozwala dodać odbiorcę, zmienić rolę i usunąć uprawnienie po potwierdzeniu.
-  Pole `Sharing link:` i przycisk `Copy Link` pobierają link przez
+  `ApplicationLogicHandler.share_selected_item()`. Pokazuje tabelę uprawnień
+  z rolą, odbiorcą, wygaśnięciem i dostępem (bezpośredni albo dziedziczony z
+  Drive), pozwala dodać odbiorcę (opcjonalnie z wygaśnięciem dla użytkownika
+  lub grupy), zmienić rolę, zmienić lub usunąć wygaśnięcie przez
+  `RemoteExpirationDialog`, przenieść własność do użytkownika po potwierdzeniu
+  oraz usunąć uprawnienie po potwierdzeniu. Uprawnienia dziedziczone są tylko
+  do odczytu. Pole `Sharing link:` i przycisk `Copy Link` pobierają link przez
   `get_share_link()`, wyświetlają go i kopiują do schowka systemowego; błąd
-  providera lub brak wsparcia kończy się komunikatem w oknie błędu. Wszystkie
-  teksty przechodzą przez `translation_manager.translate`.
+  providera lub brak wsparcia kończy się komunikatem w oknie błędu. W trybie
+  członków Shared Drive (parametry `drive_id`/`drive_name`) okno używa metod
+  `*_shared_drive_permission()`, ról `reader`/`commenter`/`writer`/
+  `organizer`/`fileorganizer` i ukrywa akcje linku oraz transferu własności.
+  Wszystkie teksty przechodzą przez `translation_manager.translate`.
+* Okno `Manage Shared Drives...` (`ui/shared_drives_dialog.py`) jest dostępne
+  w dialogu połączenia tylko dla profili Google Drive i otwiera
+  `SharedDrivesDialog`. Dialog listuje Shared Drives przez
+  `list_shared_drives()`, pozwala utworzyć nowy dysk (`New...`), zmienić nazwę
+  (`Rename...`), usunąć po potwierdzeniu (`Delete`), otworzyć członków
+  (`Members...`, które uruchamia `RemoteShareDialog` w trybie Shared Drive)
+  i odświeżyć listę (`Refresh`). Dialog połączenia tworzy tymczasowy
+  filesystem przez skonfigurowaną wtyczkę i zamyka go w `finally`, a przy
+  braku capability wyświetla komunikat o braku obsługi Shared Drives.
 * Okno `Trash...` (`ui/remote_trash_dialog.py`) jest otwierane z
   `Operations → Trash...` przez `DialogHandler.set_remote_trash()` i
   `ApplicationLogicHandler.open_remote_trash()`. Działa dla aktywnego lub
@@ -643,8 +696,14 @@ rozdziela opcje przez `split_secret_options()` i nie zapisuje sekretów do
   odpowiedź) oraz odwoływanie autoryzacji (refresh/access token, czyszczenie
   danych w pamięci, brak tokenu i błędy sieci), wirtualne widoki Drive
   (`/Starred`, `/Recent`, `/Shared with me`, podkatalogi, pobieranie i
-  odrzucanie mutacji) oraz Drive Changes API (token startowy, paginacja,
-  mapowanie ścieżek, walidacja parametrów i odpowiedzi, profil Shared Drive).
+  odrzucanie mutacji), Drive Changes API (token startowy, paginacja,
+  mapowanie ścieżek, walidacja parametrów i odpowiedzi, profil Shared Drive)
+  oraz rozszerzone uprawnienia i Shared Drives: wygaśnięcie (walidacja przed
+  siecią, ustawianie i usuwanie), dziedziczenie z `permissionDetails`,
+  transfer własności (promocja istniejącego członka albo nowy `POST`,
+  `moveToNewOwnersRoot`, odrzucenie obecnego właściciela), tworzenie, zmiana
+  nazwy i usuwanie Shared Drives (walidacja i brak ponowień `POST`) oraz
+  członkowie Shared Drives z rolami `organizer`/`fileorganizer`.
 * `tests/unit/test_remote_upload_state.py` — ścieżka i atomowy zapis stanu
   `remote_uploads.json` (`0600`, filtrowanie sekretów, odporność na uszkodzony
   plik), zapis/przywracanie sesji przez `RemoteTransferManager`, brak sesji
@@ -670,9 +729,14 @@ rozdziela opcje przez `split_secret_options()` i nie zapisuje sekretów do
   kontrolne z metadanych z fallbackiem i doliczaniem brakujących algorytmów
   strumieniem.
 * `tests/unit/test_remote_share_dialog.py` — walidacja odbiorcy i typu,
-  normalizacja żądania, etykiety, tabela uprawnień, dodawanie/zmiana
-  roli/usuwanie/odświeżanie, kopiowanie linku do schowka i raportowanie
-  błędów.
+  normalizacja żądania, etykiety (w tym wygaśnięcie i dostęp), tabela
+  uprawnień, dodawanie/zmiana roli/usuwanie/odświeżanie, kopiowanie linku do
+  schowka, raportowanie błędów, `RemoteExpirationDialog`, ustawianie i
+  czyszczenie wygaśnięcia, transfer własności oraz tryb członków Shared Drive
+  z rolami `organizer`/`fileorganizer`.
+* `tests/unit/test_shared_drives_dialog.py` — listowanie Shared Drives,
+  tworzenie z walidacją nazwy, zmiana nazwy, usuwanie z potwierdzeniem,
+  otwieranie okna członków i raportowanie błędów odczytu/zapisu.
 * `tests/unit/test_remote_oauth_dialog.py` — dialog postępu autoryzacji,
   anulowanie, raportowanie błędów i odblokowanie magazynu.
 * `tests/unit/test_remote_connection_dialog.py` — ukrywanie pól OAuth, przycisk
@@ -680,7 +744,10 @@ rozdziela opcje przez `split_secret_options()` i nie zapisuje sekretów do
   wczytywanie i wybór Shared Drive (zapisany credential, autoryzacja w
   przeglądarce, blokada magazynu, anulowanie, błędy i `My Drive`) oraz
   przycisk `Account Info...` (widoczność, zapisany credential, autoryzacja,
-  formatowanie konta/limitu/zużycia, brak limitu, anulowanie i błędy).
+  formatowanie konta/limitu/zużycia, brak limitu, anulowanie i błędy) oraz
+  przycisk `Manage Shared Drives...` (widoczność, użycie zapisanego
+  credentialu, jednorazowa autoryzacja, zamykanie providera, anulowanie,
+  błędy i brak capability).
 * `tests/unit/test_remote_session.py`, `tests/unit/test_remote_vault.py` —
   nasłuch otwarcia sesji dla wznawiania uploadów, konfiguracja wtyczki
   (`configured_plugin()`), cykl życia sekretów wtyczek,
