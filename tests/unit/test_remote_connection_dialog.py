@@ -448,7 +448,12 @@ class AccountFileSystem(RemoteFileSystem):
         return []
 
     def capabilities(self):
-        return frozenset({Capability.REMOTE_ACCOUNT_INFO})
+        return frozenset(
+            {
+                Capability.REMOTE_ACCOUNT_INFO,
+                Capability.REMOTE_SHARED_DRIVES,
+            }
+        )
 
     def account_info(self):
         self.plugin.account_info_credentials.append(self.credential)
@@ -1241,3 +1246,197 @@ def test_account_info_cancelled_authorization_shows_nothing(
     dialog._load_account_info()
 
     assert plugin.account_info_credentials == []
+
+
+def test_manage_shared_drives_button_is_only_shown_for_gdrive(
+    qtbot, tmp_path
+):
+    dialog, _settings, _store, _sessions, _vault, _plugin = _oauth_dialog(
+        qtbot, tmp_path
+    )
+
+    assert dialog.manage_shared_drives_button.isHidden() is True
+    dialog.protocol_combo.setCurrentIndex(
+        dialog.protocol_combo.findData("gdrive")
+    )
+    assert dialog.manage_shared_drives_button.isHidden() is False
+    dialog.protocol_combo.setCurrentIndex(
+        dialog.protocol_combo.findData("ftp")
+    )
+    assert dialog.manage_shared_drives_button.isHidden() is True
+
+
+def test_manage_shared_drives_uses_saved_credential_and_closes_provider(
+    qtbot, tmp_path, monkeypatch
+):
+    dialog, _settings, store, sessions, _vault, plugin = _oauth_dialog(
+        qtbot, tmp_path
+    )
+    profile = store.save(RemoteProfile("Team", "gdrive", "", 0))
+    sessions.remember_password(
+        profile, "saved-credential", "master-secret"
+    )
+    opened = []
+
+    class FakeSharedDrivesDialog:
+        def __init__(self, parent=None, filesystem=None):
+            self.parent = parent
+            self.filesystem = filesystem
+            self.executed = False
+            opened.append(self)
+
+        def exec(self):
+            self.executed = True
+            return QDialog.DialogCode.Accepted
+
+    monkeypatch.setattr(
+        "ui.remote_connection_dialog.SharedDrivesDialog",
+        FakeSharedDrivesDialog,
+    )
+    dialog.protocol_combo.setCurrentIndex(
+        dialog.protocol_combo.findData("gdrive")
+    )
+    dialog.name_edit.setText("Team")
+
+    assert dialog._manage_shared_drives() is True
+
+    assert len(opened) == 1
+    filesystem = opened[0].filesystem
+    assert opened[0].parent is dialog
+    assert opened[0].executed is True
+    assert filesystem.credential == "saved-credential"
+    assert filesystem.plugin is plugin
+    assert filesystem.closed is True
+    assert plugin.closed_providers == [filesystem]
+
+
+def test_manage_shared_drives_authorizes_once_and_reuses_credential(
+    qtbot, tmp_path, monkeypatch
+):
+    dialog, _settings, _store, _sessions, _vault, _plugin = _oauth_dialog(
+        qtbot, tmp_path
+    )
+    authorize_calls = []
+
+    def fake_authorize(parent, sessions, profile):
+        authorize_calls.append(profile.name)
+        return "browser-credential"
+
+    monkeypatch.setattr(
+        "ui.remote_oauth_dialog.authorize_remote_profile",
+        fake_authorize,
+    )
+    opened = []
+
+    class FakeSharedDrivesDialog:
+        def __init__(self, parent=None, filesystem=None):
+            opened.append(filesystem)
+
+        def exec(self):
+            return QDialog.DialogCode.Accepted
+
+    monkeypatch.setattr(
+        "ui.remote_connection_dialog.SharedDrivesDialog",
+        FakeSharedDrivesDialog,
+    )
+    dialog.protocol_combo.setCurrentIndex(
+        dialog.protocol_combo.findData("gdrive")
+    )
+    dialog.name_edit.setText("Cloud")
+
+    assert dialog._manage_shared_drives() is True
+    assert dialog._manage_shared_drives() is True
+    assert authorize_calls == ["Cloud"]
+    assert [fs.credential for fs in opened] == [
+        "browser-credential",
+        "browser-credential",
+    ]
+    assert all(fs.closed for fs in opened)
+
+
+def test_manage_shared_drives_cancelled_authorization_does_nothing(
+    qtbot, tmp_path, monkeypatch
+):
+    dialog, _settings, _store, _sessions, _vault, _plugin = _oauth_dialog(
+        qtbot, tmp_path
+    )
+    monkeypatch.setattr(
+        "ui.remote_oauth_dialog.authorize_remote_profile",
+        lambda *args, **kwargs: None,
+    )
+    monkeypatch.setattr(
+        "ui.remote_connection_dialog.SharedDrivesDialog",
+        lambda *args, **kwargs: (_ for _ in ()).throw(
+            AssertionError("management dialog should not open")
+        ),
+    )
+    dialog.protocol_combo.setCurrentIndex(
+        dialog.protocol_combo.findData("gdrive")
+    )
+
+    assert dialog._manage_shared_drives() is False
+
+
+def test_manage_shared_drives_reports_provider_setup_error(
+    qtbot, tmp_path, monkeypatch
+):
+    dialog, _settings, store, sessions, _vault, plugin = _oauth_dialog(
+        qtbot, tmp_path
+    )
+    profile = store.save(RemoteProfile("Team", "gdrive", "", 0))
+    sessions.remember_password(
+        profile, "saved-credential", "master-secret"
+    )
+    monkeypatch.setattr(
+        plugin,
+        "create_filesystem",
+        lambda profile, credential: (_ for _ in ()).throw(
+            RemoteFileSystemError("provider unavailable")
+        ),
+    )
+    warnings = []
+    monkeypatch.setattr(
+        QMessageBox, "warning", lambda *args: warnings.append(args)
+    )
+    dialog.protocol_combo.setCurrentIndex(
+        dialog.protocol_combo.findData("gdrive")
+    )
+    dialog.name_edit.setText("Team")
+
+    assert dialog._manage_shared_drives() is False
+    assert len(warnings) == 1
+    assert "provider unavailable" in warnings[0][2]
+
+
+def test_manage_shared_drives_reports_missing_capability(
+    qtbot, tmp_path, monkeypatch
+):
+    dialog, _settings, store, sessions, _vault, _plugin = _oauth_dialog(
+        qtbot, tmp_path
+    )
+    profile = store.save(RemoteProfile("Team", "gdrive", "", 0))
+    sessions.remember_password(
+        profile, "saved-credential", "master-secret"
+    )
+    monkeypatch.setattr(
+        "ui.remote_connection_dialog.supports_capability",
+        lambda filesystem, capability: False,
+    )
+    warnings = []
+    monkeypatch.setattr(
+        QMessageBox, "warning", lambda *args: warnings.append(args)
+    )
+    monkeypatch.setattr(
+        "ui.remote_connection_dialog.SharedDrivesDialog",
+        lambda *args, **kwargs: (_ for _ in ()).throw(
+            AssertionError("management dialog should not open")
+        ),
+    )
+    dialog.protocol_combo.setCurrentIndex(
+        dialog.protocol_combo.findData("gdrive")
+    )
+    dialog.name_edit.setText("Team")
+
+    assert dialog._manage_shared_drives() is False
+    assert len(warnings) == 1
+    assert "does not support Shared Drives" in warnings[0][2]

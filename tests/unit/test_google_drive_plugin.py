@@ -166,7 +166,7 @@ def test_metadata_and_plugin_contract(plugin_dir, plugin_module):
     plugin = plugin_module.GoogleDrivePlugin()
 
     assert metadata["id"] == "org.quickfile.google_drive"
-    assert metadata["version"] == "1.15.0"
+    assert metadata["version"] == "1.16.0"
     assert metadata["type"] == "remote_filesystem"
     assert metadata["schemes"] == ["gdrive"]
     assert metadata["sandboxed"] is False
@@ -2580,7 +2580,9 @@ def _permission_file_handler(file_id="file-1", permissions_pages=None):
         assert query["pageSize"] == ["100"]
         assert query["fields"] == [
             "nextPageToken, permissions(id, type, role, emailAddress, "
-            "domain, displayName, deleted, pendingOwner, allowFileDiscovery)"
+            "domain, displayName, deleted, pendingOwner, allowFileDiscovery, "
+            "expirationTime, permissionDetails(permissionType, "
+            "inheritedFrom, role, inherited))"
         ]
         return pages.pop(0)
 
@@ -2766,7 +2768,9 @@ def test_create_permission_posts_users_groups_domains_and_links(
         "supportsAllDrives": ["true"],
         "fields": [
             "id, type, role, emailAddress, domain, displayName, deleted, "
-            "pendingOwner, allowFileDiscovery"
+            "pendingOwner, allowFileDiscovery, expirationTime, "
+            "permissionDetails(permissionType, inheritedFrom, role, "
+            "inherited)"
         ],
         "sendNotificationEmail": ["true"],
     }
@@ -4133,6 +4137,7 @@ def test_drive_declares_remote_capabilities(provider_module):
             Capability.REMOTE_RESUMABLE_UPLOAD,
             Capability.REMOTE_VERSIONS,
             Capability.REMOTE_CHANGES,
+            Capability.REMOTE_SHARED_DRIVES,
         }
     )
     assert provider.supports(Capability.REMOTE_SEARCH) is True
@@ -5443,3 +5448,476 @@ def test_drive_changes_use_shared_drive_id(provider_module):
         "drive-token-2",
         ["/"],
     )
+
+
+def _future_expiration(seconds=86400):
+    return time.strftime(
+        "%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() + seconds)
+    )
+
+
+def test_list_permissions_maps_expiration_and_inheritance(provider_module):
+    future = _future_expiration()
+
+    def handler(request):
+        assert request.get_method() == "GET"
+        if _request_path(request) == "/drive/v3/files":
+            return _permission_file_handler()(request)
+        assert _request_path(request) == "/drive/v3/files/file-1/permissions"
+        return _json_response(
+            {
+                "permissions": [
+                    {
+                        "id": "perm-temp",
+                        "type": "user",
+                        "role": "writer",
+                        "emailAddress": "temp@example.com",
+                        "expirationTime": future,
+                        "permissionDetails": [
+                            {
+                                "permissionType": "member",
+                                "role": "reader",
+                                "inherited": True,
+                                "inheritedFrom": "drive-1",
+                            }
+                        ],
+                    },
+                    {
+                        "id": "perm-other",
+                        "type": "user",
+                        "role": "reader",
+                        "emailAddress": "direct@example.com",
+                        "permissionDetails": [
+                            {
+                                "permissionType": "file",
+                                "role": "reader",
+                                "inherited": False,
+                            }
+                        ],
+                    },
+                ]
+            }
+        )
+
+    provider = _provider(provider_module, Transport(handler))
+    temp, direct = provider.list_permissions("/file.txt")
+
+    assert temp.expiration_time == future
+    assert temp.role == "writer"
+    assert temp.inherited is True
+    assert temp.inherited_from == "drive-1"
+    assert direct.inherited is False
+    assert direct.inherited_from == ""
+    assert direct.expiration_time == ""
+
+
+def test_create_permission_supports_user_and_group_expiration(provider_module):
+    future = _future_expiration()
+    requests = []
+
+    def handler(request):
+        method = request.get_method()
+        if method == "GET":
+            return _permission_file_handler()(request)
+        requests.append(request)
+        payload = _json_body(request)
+        return _json_response(
+            {
+                "id": "perm-temp",
+                "type": payload["type"],
+                "role": payload["role"],
+                "emailAddress": payload["emailAddress"],
+                "expirationTime": payload["expirationTime"],
+            }
+        )
+
+    provider = _provider(provider_module, Transport(handler))
+    created = provider.create_permission(
+        "/file.txt",
+        "user",
+        "reader",
+        email_address="alice@example.com",
+        expiration_time=future,
+    )
+
+    assert created.expiration_time == future
+    assert _query(requests[0])["fields"] == [
+        provider_module.PERMISSION_FIELDS
+    ]
+    assert _json_body(requests[0])["expirationTime"] == future
+
+
+def test_permission_expiration_is_validated_before_network(provider_module):
+    def handler(request):
+        raise AssertionError("network must not be called")
+
+    provider = _provider(provider_module, Transport(handler))
+
+    with pytest.raises(RemoteFileSystemError, match="only be set on user or group"):
+        provider.create_permission(
+            "/file.txt", "anyone", "reader", expiration_time=_future_expiration()
+        )
+    with pytest.raises(RemoteFileSystemError, match="requires a timezone"):
+        provider.create_permission(
+            "/file.txt",
+            "user",
+            "reader",
+            email_address="a@example.com",
+            expiration_time="2099-01-01T12:00:00",
+        )
+    with pytest.raises(RemoteFileSystemError, match="must be in the future"):
+        provider.update_permission(
+            "/file.txt",
+            "perm-1",
+            "reader",
+            expiration_time="2000-01-01T00:00:00Z",
+        )
+    with pytest.raises(RemoteFileSystemError, match="more than one year"):
+        provider.update_permission(
+            "/file.txt",
+            "perm-1",
+            "reader",
+            expiration_time=_future_expiration(seconds=400 * 86400),
+        )
+    with pytest.raises(RemoteFileSystemError, match="removed at the same time"):
+        provider.update_permission(
+            "/file.txt",
+            "perm-1",
+            "reader",
+            expiration_time=_future_expiration(),
+            remove_expiration=True,
+        )
+
+
+def test_update_permission_sets_and_removes_expiration(provider_module):
+    future = _future_expiration()
+    requests = []
+
+    def handler(request):
+        method = request.get_method()
+        if method == "GET":
+            return _permission_file_handler()(request)
+        requests.append(request)
+        assert method == "PATCH"
+        payload = _json_body(request)
+        response = {
+            "id": "perm-1",
+            "type": "user",
+            "role": payload["role"],
+            "emailAddress": "alice@example.com",
+        }
+        if "expirationTime" in payload:
+            response["expirationTime"] = payload["expirationTime"]
+        return _json_response(response)
+
+    provider = _provider(provider_module, Transport(handler))
+
+    expired = provider.update_permission(
+        "/file.txt",
+        "perm-1",
+        "writer",
+        expiration_time=future,
+    )
+    cleared = provider.update_permission(
+        "/file.txt",
+        "perm-1",
+        "writer",
+        remove_expiration=True,
+    )
+
+    assert expired.expiration_time == future
+    assert _json_body(requests[0]) == {
+        "role": "writer",
+        "expirationTime": future,
+    }
+    assert "removeExpiration" not in _query(requests[0])
+    assert _json_body(requests[1]) == {"role": "writer"}
+    assert _query(requests[1])["removeExpiration"] == ["true"]
+    assert cleared.expiration_time == ""
+
+
+def test_transfer_ownership_adds_or_promotes_a_user(provider_module):
+    requests = []
+
+    def handler(request):
+        method = request.get_method()
+        path = _request_path(request)
+        if method == "GET" and path == "/drive/v3/files":
+            return _permission_file_handler()(request)
+        if method == "GET" and path == "/drive/v3/files/file-1/permissions":
+            return _json_response({"permissions": []})
+        if method == "POST" and path == "/drive/v3/files/file-1/permissions":
+            requests.append(request)
+            payload = _json_body(request)
+            return _json_response(
+                {
+                    "id": "perm-new-owner",
+                    "type": "user",
+                    "role": "owner",
+                    "emailAddress": payload["emailAddress"],
+                }
+            )
+        if method == "PATCH" and path == "/drive/v3/files/file-1/permissions/perm-owner":
+            requests.append(request)
+            return _json_response(
+                {
+                    "id": "perm-owner",
+                    "type": "user",
+                    "role": "owner",
+                    "emailAddress": "new@example.com",
+                }
+            )
+        raise AssertionError((method, path))
+
+    provider = _provider(provider_module, Transport(handler))
+    promoted = provider.transfer_ownership(
+        "/file.txt",
+        "new@example.com",
+        move_to_new_owners_root=True,
+    )
+
+    assert promoted.role == "owner"
+    post = requests[0]
+    assert _query(post)["transferOwnership"] == ["true"]
+    assert _query(post)["moveToNewOwnersRoot"] == ["true"]
+    assert _query(post)["sendNotificationEmail"] == ["true"]
+    assert _json_body(post) == {
+        "type": "user",
+        "role": "owner",
+        "emailAddress": "new@example.com",
+    }
+
+    existing_transport = Transport(handler)
+    existing_provider = _provider(provider_module, existing_transport)
+    # Replace the permissions GET for this provider with an existing editor.
+    def existing_handler(request):
+        path = _request_path(request)
+        if request.get_method() == "GET" and path == "/drive/v3/files":
+            return _permission_file_handler()(request)
+        if request.get_method() == "GET" and path == "/drive/v3/files/file-1/permissions":
+            return _json_response(
+                {
+                    "permissions": [
+                        {
+                            "id": "perm-owner",
+                            "type": "user",
+                            "role": "writer",
+                            "emailAddress": "new@example.com",
+                        }
+                    ]
+                }
+            )
+        return handler(request)
+
+    existing_transport.handler = existing_handler
+    updated = existing_provider.transfer_ownership(
+        "/file.txt", "new@example.com"
+    )
+    assert updated.email_address == "new@example.com"
+    patch = existing_transport.requests[-1]
+    assert patch.get_method() == "PATCH"
+    assert _query(patch)["transferOwnership"] == ["true"]
+    assert _json_body(patch) == {"role": "owner"}
+
+
+def test_transfer_ownership_validates_before_network(provider_module):
+    def handler(request):
+        raise AssertionError("network must not be called")
+
+    provider = _provider(provider_module, Transport(handler))
+    with pytest.raises(RemoteFileSystemError, match="email address"):
+        provider.transfer_ownership("/file.txt", "not-an-email")
+    with pytest.raises(RemoteFileSystemError, match="email notification"):
+        provider.transfer_ownership(
+            "/file.txt", "alice@example.com", send_notification_email=False
+        )
+
+
+def test_transfer_ownership_rejects_a_current_owner(provider_module):
+    def handler(request):
+        if request.get_method() == "GET" and _request_path(request) == "/drive/v3/files":
+            return _permission_file_handler()(request)
+        return _json_response(
+            {
+                "permissions": [
+                    {
+                        "id": "perm-owner",
+                        "type": "user",
+                        "role": "owner",
+                        "emailAddress": "owner@example.com",
+                    }
+                ]
+            }
+        )
+
+    provider = _provider(provider_module, Transport(handler))
+    with pytest.raises(RemoteFileSystemError, match="already held"):
+        provider.transfer_ownership("/file.txt", "owner@example.com")
+
+
+def test_shared_drive_create_rename_and_delete(provider_module):
+    requests = []
+
+    def handler(request):
+        method = request.get_method()
+        path = _request_path(request)
+        requests.append(request)
+        if method == "POST" and path == "/drive/v3/drives":
+            body = _json_body(request)
+            assert body == {"name": "Team Drive"}
+            assert _query(request)["requestId"]
+            assert _query(request)["fields"] == ["id, name"]
+            return _json_response({"id": "drive-1", "name": body["name"]})
+        if method == "PATCH" and path == "/drive/v3/drives/drive-1":
+            body = _json_body(request)
+            assert body == {"name": "Renamed"}
+            assert _query(request)["fields"] == ["id, name"]
+            return _json_response({"id": "drive-1", "name": "Renamed"})
+        if method == "DELETE" and path == "/drive/v3/drives/drive-1":
+            return FakeResponse(b"", status=204)
+        raise AssertionError((method, path))
+
+    provider = _provider(provider_module, Transport(handler))
+    created = provider.create_shared_drive("  Team Drive  ")
+    renamed = provider.rename_shared_drive("drive-1", "Renamed")
+    deleted = provider.delete_shared_drive("drive-1")
+
+    assert created == {"id": "drive-1", "name": "Team Drive"}
+    assert renamed == {"id": "drive-1", "name": "Renamed"}
+    assert deleted is None
+    assert [request.get_method() for request in requests] == [
+        "POST",
+        "PATCH",
+        "DELETE",
+    ]
+
+
+def test_shared_drive_create_is_not_retried(provider_module):
+    calls = []
+
+    def handler(request):
+        calls.append(request)
+        raise urllib.error.HTTPError(
+            request.full_url,
+            503,
+            "Service Unavailable",
+            {},
+            io.BytesIO(b"{}"),
+        )
+
+    provider = _provider(provider_module, Transport(handler))
+    with pytest.raises(RemoteFileSystemError, match="HTTP 503"):
+        provider.create_shared_drive("Team Drive")
+    assert len(calls) == 1
+
+
+def test_shared_drive_mutations_validate_before_network(provider_module):
+    def handler(request):
+        raise AssertionError("network must not be called")
+
+    provider = _provider(provider_module, Transport(handler))
+    with pytest.raises(RemoteFileSystemError, match="Shared Drive name"):
+        provider.create_shared_drive("   ")
+    with pytest.raises(RemoteFileSystemError, match="Shared Drive name"):
+        provider.rename_shared_drive("drive-1", "bad\x00name")
+    with pytest.raises(RemoteFileSystemError, match="Shared Drive ID"):
+        provider.rename_shared_drive("", "Name")
+    with pytest.raises(RemoteFileSystemError, match="Shared Drive ID"):
+        provider.delete_shared_drive("bad/id")
+
+
+def test_shared_drive_permissions_support_member_roles(provider_module):
+    requests = []
+    future = _future_expiration()
+
+    def handler(request):
+        method = request.get_method()
+        path = _request_path(request)
+        requests.append(request)
+        if method == "GET" and path == "/drive/v3/files/drive-1/permissions":
+            return _json_response(
+                {
+                    "permissions": [
+                        {
+                            "id": "member-1",
+                            "type": "user",
+                            "role": "organizer",
+                            "emailAddress": "lead@example.com",
+                        }
+                    ]
+                }
+            )
+        if method == "POST" and path == "/drive/v3/files/drive-1/permissions":
+            payload = _json_body(request)
+            assert payload == {
+                "type": "user",
+                "role": "fileOrganizer",
+                "emailAddress": "member@example.com",
+                "expirationTime": future,
+            }
+            return _json_response(
+                {
+                    "id": "member-2",
+                    "type": "user",
+                    "role": "fileOrganizer",
+                    "emailAddress": "member@example.com",
+                    "expirationTime": future,
+                }
+            )
+        if method == "PATCH" and path == "/drive/v3/files/drive-1/permissions/member-1":
+            assert _query(request)["removeExpiration"] == ["true"]
+            return _json_response(
+                {
+                    "id": "member-1",
+                    "type": "user",
+                    "role": "writer",
+                    "emailAddress": "lead@example.com",
+                }
+            )
+        if method == "DELETE" and path == "/drive/v3/files/drive-1/permissions/member-2":
+            return FakeResponse(b"", status=204)
+        raise AssertionError((method, path))
+
+    provider = _provider(provider_module, Transport(handler))
+    listed = provider.list_shared_drive_permissions("drive-1")
+    created = provider.create_shared_drive_permission(
+        "drive-1",
+        "user",
+        "fileorganizer",
+        email_address="member@example.com",
+        expiration_time=future,
+    )
+    updated = provider.update_shared_drive_permission(
+        "drive-1", "member-1", "writer", remove_expiration=True
+    )
+    provider.delete_shared_drive_permission("drive-1", "member-2")
+
+    assert listed[0].role == "organizer"
+    assert created.role == "fileorganizer"
+    assert updated.role == "writer"
+    assert _request_path(requests[0]) == (
+        "/drive/v3/files/drive-1/permissions"
+    )
+    assert _query(requests[0])["supportsAllDrives"] == ["true"]
+    assert _query(requests[0])["fields"] == [
+        provider_module.LIST_PERMISSIONS_FIELDS
+    ]
+    assert [request.get_method() for request in requests] == [
+        "GET",
+        "POST",
+        "PATCH",
+        "DELETE",
+    ]
+
+
+def test_shared_drive_permissions_reject_owner_role(provider_module):
+    def handler(request):
+        raise AssertionError("network must not be called")
+
+    provider = _provider(provider_module, Transport(handler))
+    with pytest.raises(RemoteFileSystemError, match="permission role"):
+        provider.create_shared_drive_permission(
+            "drive-1", "user", "owner", email_address="alice@example.com"
+        )
+    with pytest.raises(RemoteFileSystemError, match="Shared Drive ID"):
+        provider.list_shared_drive_permissions("/bad")

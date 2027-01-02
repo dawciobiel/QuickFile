@@ -6,13 +6,15 @@
 
 from __future__ import annotations
 
-from PyQt6.QtCore import Qt
+from PyQt6.QtCore import QDateTime, Qt
 from PyQt6.QtWidgets import (
     QAbstractItemView,
     QApplication,
     QCheckBox,
     QComboBox,
+    QDateTimeEdit,
     QDialog,
+    QDialogButtonBox,
     QFormLayout,
     QHBoxLayout,
     QHeaderView,
@@ -30,6 +32,13 @@ from app.translation_manager import translation_manager
 
 SHARE_TYPES = ("user", "group", "domain", "anyone")
 SHARE_ROLES = ("reader", "commenter", "writer", "owner")
+SHARED_DRIVE_ROLES = (
+    "organizer",
+    "fileorganizer",
+    "writer",
+    "commenter",
+    "reader",
+)
 
 
 def share_recipient_error(permission_type, recipient):
@@ -69,17 +78,22 @@ def share_recipient_error(permission_type, recipient):
 
 
 def normalize_permission_request(
-    permission_type, role, recipient="", allow_file_discovery=False
+    permission_type,
+    role,
+    recipient="",
+    allow_file_discovery=False,
+    expiration_time="",
+    roles=SHARE_ROLES,
 ):
     """Returns a ``create_permission`` argument dict, or ``None`` when invalid."""
     permission_type = str(permission_type or "").strip().lower()
     role = str(role or "").strip().lower()
     recipient = "" if recipient is None else str(recipient).strip()
-    if permission_type not in SHARE_TYPES or role not in SHARE_ROLES:
+    if permission_type not in SHARE_TYPES or role not in roles:
         return None
     if share_recipient_error(permission_type, recipient) is not None:
         return None
-    return {
+    request = {
         "permission_type": permission_type,
         "role": role,
         "email_address": (
@@ -92,6 +106,10 @@ def normalize_permission_request(
             else False
         ),
     }
+    expiration = str(expiration_time or "").strip()
+    if expiration:
+        request["expiration_time"] = expiration
+    return request
 
 
 def permission_type_label(permission_type):
@@ -125,9 +143,15 @@ def permission_role_label(role):
         "owner": translation_manager.translate(
             "RemoteShareDialog", "Owner"
         ),
+        "organizer": translation_manager.translate(
+            "RemoteShareDialog", "Organizer"
+        ),
+        "fileorganizer": translation_manager.translate(
+            "RemoteShareDialog", "File Organizer"
+        ),
     }
-    key = str(role or "")
-    return labels.get(key, key)
+    key = str(role or "").strip().lower()
+    return labels.get(key, str(role or ""))
 
 
 def permission_recipient_label(permission):
@@ -147,57 +171,180 @@ def permission_recipient_label(permission):
     return display_name or str(getattr(permission, "id", "") or "")
 
 
+def permission_expiration_label(permission):
+    """Returns the displayed expiration timestamp or a translated never."""
+    expiration = str(
+        getattr(permission, "expiration_time", "") or ""
+    ).strip()
+    if expiration:
+        return expiration
+    return translation_manager.translate("RemoteShareDialog", "Never")
+
+
+def permission_access_label(permission):
+    """Returns whether a permission is direct or inherited."""
+    if getattr(permission, "inherited", False):
+        source = str(getattr(permission, "inherited_from", "") or "").strip()
+        if source:
+            return translation_manager.translate(
+                "RemoteShareDialog", "Inherited from {source}"
+            ).format(source=source)
+        return translation_manager.translate("RemoteShareDialog", "Inherited")
+    return translation_manager.translate("RemoteShareDialog", "Direct")
+
+
+def format_expiration_time(qdatetime):
+    """Formats a QDateTime as a UTC RFC 3339 timestamp."""
+    utc = qdatetime.toUTC()
+    date_text = utc.date().toString("yyyy-MM-dd")
+    time_text = utc.time().toString("HH:mm:ss")
+    return f"{date_text}T{time_text}Z"
+
+
+class RemoteExpirationDialog(QDialog):
+    """Small dialog that sets or clears one permission's expiration."""
+
+    def __init__(self, parent=None, expiration_time=""):
+        super().__init__(parent)
+        self.setWindowTitle(
+            translation_manager.translate(
+                "RemoteShareDialog", "Change Expiration"
+            )
+        )
+        self.setModal(True)
+        initial = str(expiration_time or "").strip()
+        layout = QVBoxLayout(self)
+        self.expiration_checkbox = QCheckBox(
+            translation_manager.translate("RemoteShareDialog", "Set expiration")
+        )
+        self.expiration_checkbox.setChecked(bool(initial))
+        layout.addWidget(self.expiration_checkbox)
+
+        self.expiration_edit = QDateTimeEdit()
+        self.expiration_edit.setCalendarPopup(True)
+        self.expiration_edit.setDisplayFormat("yyyy-MM-dd HH:mm")
+        if initial:
+            parsed = QDateTime.fromString(initial, Qt.DateFormat.ISODate)
+            if parsed.isValid():
+                self.expiration_edit.setDateTime(parsed)
+            else:
+                self.expiration_edit.setDateTime(
+                    QDateTime.currentDateTime().addDays(7)
+                )
+        else:
+            self.expiration_edit.setDateTime(
+                QDateTime.currentDateTime().addDays(7)
+            )
+        self.expiration_edit.setEnabled(bool(initial))
+        layout.addWidget(self.expiration_edit)
+        self.expiration_checkbox.toggled.connect(
+            self.expiration_edit.setEnabled
+        )
+
+        buttons = QDialogButtonBox(
+            QDialogButtonBox.StandardButton.Ok
+            | QDialogButtonBox.StandardButton.Cancel
+        )
+        buttons.button(QDialogButtonBox.StandardButton.Ok).setText(
+            translation_manager.translate("Buttons", "OK")
+        )
+        buttons.button(QDialogButtonBox.StandardButton.Cancel).setText(
+            translation_manager.translate("Buttons", "Cancel")
+        )
+        buttons.accepted.connect(self.accept)
+        buttons.rejected.connect(self.reject)
+        layout.addWidget(buttons)
+
+    def get_expiration(self):
+        """Returns the selected RFC 3339 timestamp, or empty to clear it."""
+        if not self.expiration_checkbox.isChecked():
+            return ""
+        return format_expiration_time(self.expiration_edit.dateTime())
+
+
 class RemoteShareDialog(QDialog):
     """Lists sharing permissions and lets the user add, update or remove them."""
 
-    def __init__(self, parent=None, path="", filesystem=None):
+    def __init__(
+        self,
+        parent=None,
+        path="",
+        filesystem=None,
+        drive_id="",
+        drive_name="",
+    ):
         super().__init__(parent)
         self._path = str(path or "")
+        self._drive_id = str(drive_id or "")
+        self._drive_name = str(drive_name or "")
         self._filesystem = filesystem
+        self._roles = (
+            SHARED_DRIVE_ROLES if self._drive_id else SHARE_ROLES
+        )
         self._permissions = []
         self.last_error = ""
         self.last_link = ""
-        self.setWindowTitle(
-            translation_manager.translate("RemoteShareDialog", "Share...")
-        )
+        if self._drive_id:
+            title = translation_manager.translate(
+                "RemoteShareDialog", "Shared Drive Members"
+            )
+        else:
+            title = translation_manager.translate(
+                "RemoteShareDialog", "Share..."
+            )
+        self.setWindowTitle(title)
         self.setModal(True)
 
         layout = QVBoxLayout(self)
 
-        path_label = QLabel(self._path)
-        path_label.setWordWrap(True)
-        layout.addWidget(
-            QLabel(
-                translation_manager.translate(
-                    "RemoteShareDialog", "Remote path:"
-                )
+        if self._drive_id:
+            target_text = (
+                f"{self._drive_name} ({self._drive_id})"
+                if self._drive_name
+                else self._drive_id
             )
-        )
+            header_label = translation_manager.translate(
+                "RemoteShareDialog", "Shared Drive:"
+            )
+        else:
+            target_text = self._path
+            header_label = translation_manager.translate(
+                "RemoteShareDialog", "Remote path:"
+            )
+        path_label = QLabel(target_text)
+        path_label.setWordWrap(True)
+        layout.addWidget(QLabel(header_label))
         layout.addWidget(path_label)
 
-        link_label = QLabel(
-            translation_manager.translate(
-                "RemoteShareDialog", "Sharing link:"
+        if not self._drive_id:
+            link_label = QLabel(
+                translation_manager.translate(
+                    "RemoteShareDialog", "Sharing link:"
+                )
             )
-        )
-        layout.addWidget(link_label)
-        link_row = QHBoxLayout()
-        self.link_edit = QLineEdit()
-        self.link_edit.setReadOnly(True)
-        self.link_edit.setPlaceholderText(
-            translation_manager.translate(
-                "RemoteShareDialog", "No link loaded yet"
+            layout.addWidget(link_label)
+            link_row = QHBoxLayout()
+            self.link_edit = QLineEdit()
+            self.link_edit.setReadOnly(True)
+            self.link_edit.setPlaceholderText(
+                translation_manager.translate(
+                    "RemoteShareDialog", "No link loaded yet"
+                )
             )
-        )
-        link_row.addWidget(self.link_edit, 1)
-        self.copy_link_button = QPushButton(
-            translation_manager.translate(
-                "RemoteShareDialog", "Copy Link"
+            link_row.addWidget(self.link_edit, 1)
+            self.copy_link_button = QPushButton(
+                translation_manager.translate(
+                    "RemoteShareDialog", "Copy Link"
+                )
             )
-        )
-        self.copy_link_button.clicked.connect(self.copy_share_link)
-        link_row.addWidget(self.copy_link_button)
-        layout.addLayout(link_row)
+            self.copy_link_button.clicked.connect(self.copy_share_link)
+            link_row.addWidget(self.copy_link_button)
+            layout.addLayout(link_row)
+        else:
+            self.link_edit = QLineEdit()
+            self.link_edit.setVisible(False)
+            self.copy_link_button = QPushButton()
+            self.copy_link_button.setVisible(False)
 
         form = QFormLayout()
         self.type_combo = QComboBox()
@@ -224,7 +371,7 @@ class RemoteShareDialog(QDialog):
         form.addRow(self.recipient_label, self.recipient_edit)
 
         self.role_combo = QComboBox()
-        for role in SHARE_ROLES:
+        for role in self._roles:
             self.role_combo.addItem(permission_role_label(role), role)
         form.addRow(
             QLabel(translation_manager.translate("RemoteShareDialog", "Role:")),
@@ -246,6 +393,24 @@ class RemoteShareDialog(QDialog):
         self.notify_checkbox.setChecked(True)
         form.addRow("", self.notify_checkbox)
 
+        self.expiration_checkbox = QCheckBox(
+            translation_manager.translate(
+                "RemoteShareDialog", "Set expiration"
+            )
+        )
+        form.addRow("", self.expiration_checkbox)
+        self.expiration_edit = QDateTimeEdit(
+            QDateTime.currentDateTime().addDays(7)
+        )
+        self.expiration_edit.setCalendarPopup(True)
+        self.expiration_edit.setDisplayFormat("yyyy-MM-dd HH:mm")
+        form.addRow(
+            QLabel(
+                translation_manager.translate("RemoteShareDialog", "Expires:")
+            ),
+            self.expiration_edit,
+        )
+
         self.add_button = QPushButton(
             translation_manager.translate("RemoteShareDialog", "Add")
         )
@@ -259,13 +424,19 @@ class RemoteShareDialog(QDialog):
         )
         layout.addWidget(self.people_label)
 
-        self.permissions_table = QTableWidget(0, 3)
+        self.permissions_table = QTableWidget(0, 5)
         self.permissions_table.setHorizontalHeaderLabels(
             [
                 translation_manager.translate("RemoteShareDialog", "Type"),
                 translation_manager.translate("RemoteShareDialog", "Role"),
                 translation_manager.translate(
                     "RemoteShareDialog", "Recipient"
+                ),
+                translation_manager.translate(
+                    "RemoteShareDialog", "Expires"
+                ),
+                translation_manager.translate(
+                    "RemoteShareDialog", "Access"
                 ),
             ]
         )
@@ -297,10 +468,27 @@ class RemoteShareDialog(QDialog):
             )
         )
         self.change_role_button.clicked.connect(self.change_selected_role)
+        self.expiration_button = QPushButton(
+            translation_manager.translate(
+                "RemoteShareDialog", "Change Expiration..."
+            )
+        )
+        self.expiration_button.clicked.connect(
+            self.change_selected_expiration
+        )
         self.remove_button = QPushButton(
             translation_manager.translate("RemoteShareDialog", "Remove")
         )
         self.remove_button.clicked.connect(self.remove_selected)
+        self.transfer_button = QPushButton(
+            translation_manager.translate(
+                "RemoteShareDialog", "Transfer Ownership..."
+            )
+        )
+        self.transfer_button.clicked.connect(
+            self.transfer_selected_ownership
+        )
+        self.transfer_button.setVisible(not self._drive_id)
         self.refresh_button = QPushButton(
             translation_manager.translate("RemoteShareDialog", "Refresh")
         )
@@ -310,7 +498,9 @@ class RemoteShareDialog(QDialog):
         )
         self.close_button.clicked.connect(self.reject)
         actions.addWidget(self.change_role_button)
+        actions.addWidget(self.expiration_button)
         actions.addWidget(self.remove_button)
+        actions.addWidget(self.transfer_button)
         actions.addStretch(1)
         actions.addWidget(self.refresh_button)
         actions.addWidget(self.close_button)
@@ -318,6 +508,9 @@ class RemoteShareDialog(QDialog):
 
         self.type_combo.currentIndexChanged.connect(
             self._update_type_fields
+        )
+        self.expiration_checkbox.toggled.connect(
+            self._update_expiration_enabled
         )
         self.add_button.clicked.connect(self.add_permission)
         self._update_type_fields()
@@ -354,6 +547,7 @@ class RemoteShareDialog(QDialog):
     def _update_type_fields(self):
         permission_type = self.type_combo.currentData() or "user"
         needs_recipient = permission_type in ("user", "group", "domain")
+        can_expire = permission_type in ("user", "group")
         self.recipient_edit.setEnabled(needs_recipient)
         if permission_type in ("user", "group"):
             self.recipient_label.setText(
@@ -392,11 +586,36 @@ class RemoteShareDialog(QDialog):
         self.notify_checkbox.setEnabled(
             permission_type in ("user", "group")
         )
+        self.expiration_checkbox.setEnabled(can_expire)
+        if not can_expire:
+            self.expiration_checkbox.setChecked(False)
+        self.expiration_edit.setEnabled(
+            can_expire and self.expiration_checkbox.isChecked()
+        )
+
+    def _update_expiration_enabled(self, checked=False):
+        permission_type = self.type_combo.currentData() or "user"
+        self.expiration_edit.setEnabled(
+            permission_type in ("user", "group") and bool(checked)
+        )
 
     def _update_action_buttons(self):
-        selected = self._selected_permission() is not None
-        self.change_role_button.setEnabled(selected)
-        self.remove_button.setEnabled(selected)
+        permission = self._selected_permission()
+        editable = permission is not None and not bool(
+            getattr(permission, "inherited", False)
+        )
+        self.change_role_button.setEnabled(editable)
+        self.expiration_button.setEnabled(editable)
+        self.remove_button.setEnabled(editable)
+        can_transfer = (
+            editable
+            and not self._drive_id
+            and str(getattr(permission, "type", "") or "") == "user"
+            and bool(
+                str(getattr(permission, "email_address", "") or "").strip()
+            )
+        )
+        self.transfer_button.setEnabled(bool(can_transfer))
 
     def _selected_permission(self):
         row = self.permissions_table.currentRow()
@@ -404,14 +623,19 @@ class RemoteShareDialog(QDialog):
             return self._permissions[row]
         return None
 
+    def _list_provider_permissions(self):
+        if self._drive_id:
+            return self._filesystem.list_shared_drive_permissions(
+                self._drive_id
+            )
+        return self._filesystem.list_permissions(self._path)
+
     def refresh(self, checked=False, show_errors=True):
         """Reloads the permission list from the provider."""
         if self._filesystem is None:
             return False
         try:
-            permissions = list(
-                self._filesystem.list_permissions(self._path) or []
-            )
+            permissions = list(self._list_provider_permissions() or [])
         except Exception as error:  # noqa: BLE001 - shown to the user
             self.last_error = str(error)
             if show_errors:
@@ -440,6 +664,24 @@ class RemoteShareDialog(QDialog):
                 2,
                 QTableWidgetItem(permission_recipient_label(permission)),
             )
+            self.permissions_table.setItem(
+                row,
+                3,
+                QTableWidgetItem(permission_expiration_label(permission)),
+            )
+            access_item = QTableWidgetItem(
+                permission_access_label(permission)
+            )
+            inherited_from = str(
+                getattr(permission, "inherited_from", "") or ""
+            ).strip()
+            if inherited_from:
+                access_item.setToolTip(
+                    translation_manager.translate(
+                        "RemoteShareDialog", "Inherited from {source}"
+                    ).format(source=inherited_from)
+                )
+            self.permissions_table.setItem(row, 4, access_item)
         self.permissions_table.clearSelection()
         self._update_action_buttons()
         return True
@@ -485,11 +727,21 @@ class RemoteShareDialog(QDialog):
         role = self.role_combo.currentData()
         recipient = self.recipient_edit.text().strip()
         error = share_recipient_error(permission_type, recipient)
+        expiration = ""
+        if (
+            permission_type in ("user", "group")
+            and self.expiration_checkbox.isChecked()
+        ):
+            expiration = format_expiration_time(
+                self.expiration_edit.dateTime()
+            )
         request = normalize_permission_request(
             permission_type,
             role,
             recipient,
             self.discovery_checkbox.isChecked(),
+            expiration_time=expiration,
+            roles=self._roles,
         )
         if error is not None or request is None:
             QMessageBox.warning(
@@ -501,19 +753,41 @@ class RemoteShareDialog(QDialog):
             )
             return False
         try:
-            self._filesystem.create_permission(
-                self._path,
-                request["permission_type"],
-                request["role"],
-                email_address=request["email_address"],
-                domain=request["domain"],
-                allow_file_discovery=request["allow_file_discovery"],
-                send_notification_email=self.notify_checkbox.isChecked(),
-            )
+            if self._drive_id:
+                self._filesystem.create_shared_drive_permission(
+                    self._drive_id,
+                    request["permission_type"],
+                    request["role"],
+                    email_address=request["email_address"],
+                    domain=request["domain"],
+                    allow_file_discovery=request["allow_file_discovery"],
+                    send_notification_email=(
+                        self.notify_checkbox.isChecked()
+                    ),
+                    expiration_time=request.get("expiration_time", ""),
+                )
+            else:
+                options = {
+                    "email_address": request["email_address"],
+                    "domain": request["domain"],
+                    "allow_file_discovery": request["allow_file_discovery"],
+                    "send_notification_email": (
+                        self.notify_checkbox.isChecked()
+                    ),
+                }
+                if request.get("expiration_time"):
+                    options["expiration_time"] = request["expiration_time"]
+                self._filesystem.create_permission(
+                    self._path,
+                    request["permission_type"],
+                    request["role"],
+                    **options,
+                )
         except Exception as error:  # noqa: BLE001 - shown to the user
             self._show_error(str(error))
             return False
         self.recipient_edit.clear()
+        self.expiration_checkbox.setChecked(False)
         self.refresh(show_errors=False)
         return True
 
@@ -522,11 +796,11 @@ class RemoteShareDialog(QDialog):
         if self._filesystem is None:
             return False
         permission = self._selected_permission()
-        if permission is None:
+        if permission is None or getattr(permission, "inherited", False):
             return False
-        roles = list(SHARE_ROLES)
+        roles = list(self._roles)
         labels = [permission_role_label(role) for role in roles]
-        current_role = str(getattr(permission, "role", "") or "")
+        current_role = str(getattr(permission, "role", "") or "").lower()
         current_index = (
             roles.index(current_role) if current_role in roles else 0
         )
@@ -548,8 +822,107 @@ class RemoteShareDialog(QDialog):
         if role == current_role:
             return False
         try:
-            self._filesystem.update_permission(
-                self._path, permission.id, role
+            if self._drive_id:
+                self._filesystem.update_shared_drive_permission(
+                    self._drive_id, permission.id, role
+                )
+            else:
+                self._filesystem.update_permission(
+                    self._path, permission.id, role
+                )
+        except Exception as error:  # noqa: BLE001 - shown to the user
+            self._show_error(str(error))
+            return False
+        self.refresh(show_errors=False)
+        return True
+
+    def change_selected_expiration(self, checked=False):
+        """Changes or clears the expiration of the selected permission."""
+        if self._filesystem is None:
+            return False
+        permission = self._selected_permission()
+        if permission is None or getattr(permission, "inherited", False):
+            return False
+        dialog = RemoteExpirationDialog(
+            self,
+            expiration_time=getattr(permission, "expiration_time", ""),
+        )
+        if dialog.exec() != QDialog.DialogCode.Accepted:
+            return False
+        expiration = dialog.get_expiration()
+        if expiration == str(
+            getattr(permission, "expiration_time", "") or ""
+        ).strip():
+            return False
+        try:
+            if self._drive_id:
+                self._filesystem.update_shared_drive_permission(
+                    self._drive_id,
+                    permission.id,
+                    permission.role,
+                    expiration_time=expiration or None,
+                    remove_expiration=not expiration,
+                )
+            else:
+                self._filesystem.update_permission(
+                    self._path,
+                    permission.id,
+                    permission.role,
+                    expiration_time=expiration or None,
+                    remove_expiration=not expiration,
+                )
+        except Exception as error:  # noqa: BLE001 - shown to the user
+            self._show_error(str(error))
+            return False
+        self.refresh(show_errors=False)
+        return True
+
+    def transfer_selected_ownership(self, checked=False):
+        """Transfers ownership of the entry to the selected user."""
+        if self._filesystem is None or self._drive_id:
+            return False
+        permission = self._selected_permission()
+        if (
+            permission is None
+            or getattr(permission, "inherited", False)
+            or str(getattr(permission, "type", "") or "") != "user"
+        ):
+            return False
+        email = str(getattr(permission, "email_address", "") or "").strip()
+        if not email:
+            return False
+        answer = QMessageBox.question(
+            self,
+            translation_manager.translate(
+                "RemoteShareDialog", "Transfer Ownership"
+            ),
+            translation_manager.translate(
+                "RemoteShareDialog",
+                "Transfer ownership to '{email}'? The current owner will "
+                "become an editor.",
+            ).format(email=email),
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+            QMessageBox.StandardButton.No,
+        )
+        if answer != QMessageBox.StandardButton.Yes:
+            return False
+        transfer = getattr(self._filesystem, "transfer_ownership", None)
+        if not callable(transfer):
+            self._show_error(
+                translation_manager.translate(
+                    "RemoteShareDialog",
+                    "This remote file system does not support transferring "
+                    "ownership.",
+                )
+            )
+            return False
+        try:
+            transfer(
+                self._path,
+                email,
+                send_notification_email=(
+                    self.notify_checkbox.isChecked()
+                ),
             )
         except Exception as error:  # noqa: BLE001 - shown to the user
             self._show_error(str(error))
@@ -562,7 +935,7 @@ class RemoteShareDialog(QDialog):
         if self._filesystem is None:
             return False
         permission = self._selected_permission()
-        if permission is None:
+        if permission is None or getattr(permission, "inherited", False):
             return False
         recipient = permission_recipient_label(permission)
         answer = QMessageBox.question(
@@ -579,9 +952,14 @@ class RemoteShareDialog(QDialog):
         if answer != QMessageBox.StandardButton.Yes:
             return False
         try:
-            self._filesystem.delete_permission(
-                self._path, permission.id
-            )
+            if self._drive_id:
+                self._filesystem.delete_shared_drive_permission(
+                    self._drive_id, permission.id
+                )
+            else:
+                self._filesystem.delete_permission(
+                    self._path, permission.id
+                )
         except Exception as error:  # noqa: BLE001 - shown to the user
             self._show_error(str(error))
             return False

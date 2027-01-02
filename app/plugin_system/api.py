@@ -41,6 +41,8 @@ class Capability:
     REMOTE_VERSIONS = "remote.versions"
     #: Remote provider can report changes for automatic panel refresh.
     REMOTE_CHANGES = "remote.changes"
+    #: Remote provider can create, rename and delete Shared Drives.
+    REMOTE_SHARED_DRIVES = "remote.shared_drives"
 
     ALL = frozenset(
         {
@@ -54,6 +56,7 @@ class Capability:
             REMOTE_RESUMABLE_UPLOAD,
             REMOTE_VERSIONS,
             REMOTE_CHANGES,
+            REMOTE_SHARED_DRIVES,
         }
     )
 
@@ -329,9 +332,13 @@ class RemotePermission:
     snake_case shape so providers and the sharing dialog do not depend on the
     wire format. ``type`` is one of ``"user"``, ``"group"``, ``"domain"`` or
     ``"anyone"``; ``role`` is one of ``"reader"``, ``"commenter"``,
-    ``"writer"`` or ``"owner"``. ``email_address`` applies to users and
+    ``"writer"``, ``"owner"``, ``"organizer"`` or ``"fileorganizer"`` (the
+    last two apply to Shared Drives). ``email_address`` applies to users and
     groups, ``domain`` to domain permissions, and ``allow_file_discovery``
     tells whether a domain or link permission is discoverable in search.
+    ``expiration_time`` holds an RFC 3339 timestamp (empty when the permission
+    does not expire); ``inherited`` and ``inherited_from`` describe
+    permissions inherited from a Shared Drive or parent item.
     """
 
     __slots__ = (
@@ -344,6 +351,9 @@ class RemotePermission:
         "deleted",
         "pending_owner",
         "allow_file_discovery",
+        "expiration_time",
+        "inherited",
+        "inherited_from",
     )
 
     def __init__(
@@ -357,6 +367,9 @@ class RemotePermission:
         deleted: bool = False,
         pending_owner: bool = False,
         allow_file_discovery: bool = False,
+        expiration_time: str = "",
+        inherited: bool = False,
+        inherited_from: str = "",
     ):
         self.id = str(id or "")
         self.type = str(permission_type or "")
@@ -367,6 +380,9 @@ class RemotePermission:
         self.deleted = bool(deleted)
         self.pending_owner = bool(pending_owner)
         self.allow_file_discovery = bool(allow_file_discovery)
+        self.expiration_time = str(expiration_time or "")
+        self.inherited = bool(inherited)
+        self.inherited_from = str(inherited_from or "")
 
     def to_dict(self) -> Dict[str, Any]:
         return {
@@ -379,6 +395,9 @@ class RemotePermission:
             "deleted": self.deleted,
             "pending_owner": self.pending_owner,
             "allow_file_discovery": self.allow_file_discovery,
+            "expiration_time": self.expiration_time,
+            "inherited": self.inherited,
+            "inherited_from": self.inherited_from,
         }
 
     def __repr__(self) -> str:
@@ -1003,23 +1022,30 @@ class RemoteFileSystem(ABC):
         domain: str = "",
         allow_file_discovery: bool = False,
         send_notification_email: bool = True,
+        expiration_time: str = "",
     ) -> RemotePermission:
         """Grants a new sharing permission on one remote entry.
 
         ``permission_type`` is ``"user"``, ``"group"``, ``"domain"`` or
         ``"anyone"`` (link sharing). Users and groups need ``email_address``;
         domains need ``domain``. ``allow_file_discovery`` applies to domain
-        and anyone permissions. The provider returns the permission created
-        by the server.
+        and anyone permissions. ``expiration_time`` is an optional RFC 3339
+        timestamp for user and group permissions. The provider returns the
+        permission created by the server.
         """
         raise RemoteFileSystemError(
             "This remote file system does not support sharing."
         )
 
     def update_permission(
-        self, path: str, permission_id: str, role: str
+        self,
+        path: str,
+        permission_id: str,
+        role: str,
+        expiration_time: Optional[str] = None,
+        remove_expiration: bool = False,
     ) -> RemotePermission:
-        """Changes the role of an existing sharing permission."""
+        """Changes the role and/or expiration of an existing permission."""
         raise RemoteFileSystemError(
             "This remote file system does not support sharing."
         )
@@ -1028,6 +1054,96 @@ class RemoteFileSystem(ABC):
         """Revokes an existing sharing permission."""
         raise RemoteFileSystemError(
             "This remote file system does not support sharing."
+        )
+
+    def transfer_ownership(
+        self,
+        path: str,
+        email_address: str,
+        move_to_new_owners_root: bool = False,
+        send_notification_email: bool = True,
+    ) -> RemotePermission:
+        """Transfers ownership of one remote entry to a user.
+
+        Providers that can transfer ownership return the updated owner
+        permission. Providers without support keep the default error.
+        """
+        raise RemoteFileSystemError(
+            "This remote file system does not support transferring ownership."
+        )
+
+    def list_shared_drives(self) -> list[dict]:
+        """Lists Shared Drives available to the account.
+
+        Each entry is a mapping with ``id`` and ``name``. Providers declaring
+        :attr:`Capability.REMOTE_SHARED_DRIVES` implement this method together
+        with the member and lifecycle operations below.
+        """
+        raise RemoteFileSystemError(
+            "This remote file system does not support Shared Drives."
+        )
+
+    def create_shared_drive(self, name: str) -> dict:
+        """Creates a Shared Drive and returns its ``id`` and ``name``."""
+        raise RemoteFileSystemError(
+            "This remote file system does not support Shared Drives."
+        )
+
+    def rename_shared_drive(self, drive_id: str, name: str) -> dict:
+        """Renames a Shared Drive and returns its ``id`` and ``name``."""
+        raise RemoteFileSystemError(
+            "This remote file system does not support Shared Drives."
+        )
+
+    def delete_shared_drive(self, drive_id: str) -> None:
+        """Permanently deletes a Shared Drive."""
+        raise RemoteFileSystemError(
+            "This remote file system does not support Shared Drives."
+        )
+
+    def list_shared_drive_permissions(
+        self, drive_id: str
+    ) -> list[RemotePermission]:
+        """Lists the members and permissions of one Shared Drive."""
+        raise RemoteFileSystemError(
+            "This remote file system does not support Shared Drive permissions."
+        )
+
+    def create_shared_drive_permission(
+        self,
+        drive_id: str,
+        permission_type: str,
+        role: str,
+        email_address: str = "",
+        domain: str = "",
+        allow_file_discovery: bool = False,
+        send_notification_email: bool = True,
+        expiration_time: str = "",
+    ) -> RemotePermission:
+        """Grants membership in one Shared Drive."""
+        raise RemoteFileSystemError(
+            "This remote file system does not support Shared Drive permissions."
+        )
+
+    def update_shared_drive_permission(
+        self,
+        drive_id: str,
+        permission_id: str,
+        role: str,
+        expiration_time: Optional[str] = None,
+        remove_expiration: bool = False,
+    ) -> RemotePermission:
+        """Changes the role or expiration of one Shared Drive member."""
+        raise RemoteFileSystemError(
+            "This remote file system does not support Shared Drive permissions."
+        )
+
+    def delete_shared_drive_permission(
+        self, drive_id: str, permission_id: str
+    ) -> None:
+        """Removes one member or permission from a Shared Drive."""
+        raise RemoteFileSystemError(
+            "This remote file system does not support Shared Drive permissions."
         )
 
     def get_share_link(self, path: str) -> str:

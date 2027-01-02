@@ -34,6 +34,7 @@ from PyQt6.QtWidgets import (
     QVBoxLayout,
 )
 
+from app.plugin_system.api import Capability, supports_capability
 from app.plugin_settings import (
     PluginSettingsError,
     normalize_options,
@@ -58,6 +59,7 @@ from app.remote.profiles import (
 from app.remote.ssh_config import profile_identity_file
 from app.remote.vault import RemoteVaultError, RemoteVaultLocked
 from app.translation_manager import translation_manager
+from ui.shared_drives_dialog import SharedDrivesDialog
 from ui.vault_password_dialog import ask_master_password
 from utils.formatters import format_size
 from utils.plugin_settings_dialog import PluginSettingsDialog
@@ -144,10 +146,16 @@ class RemoteConnectionDialog(QDialog):
                 "RemoteConnectionDialog", "Load Shared Drives..."
             )
         )
+        self.manage_shared_drives_button = QPushButton(
+            translation_manager.translate(
+                "RemoteConnectionDialog", "Manage Shared Drives..."
+            )
+        )
         shared_drive_layout = QHBoxLayout()
         shared_drive_layout.setContentsMargins(0, 0, 0, 0)
         shared_drive_layout.addWidget(self.shared_drive_edit, 1)
         shared_drive_layout.addWidget(self.load_shared_drives_button)
+        shared_drive_layout.addWidget(self.manage_shared_drives_button)
         form.addRow(
             translation_manager.translate(
                 "RemoteConnectionDialog", "Shared Drive ID:"
@@ -246,6 +254,9 @@ class RemoteConnectionDialog(QDialog):
         self.browse_key_button.clicked.connect(self._browse_private_key)
         self.load_shared_drives_button.clicked.connect(
             self._load_shared_drives
+        )
+        self.manage_shared_drives_button.clicked.connect(
+            self._manage_shared_drives
         )
         self.use_agent_checkbox.toggled.connect(
             self._on_use_agent_toggled
@@ -588,6 +599,88 @@ class RemoteConnectionDialog(QDialog):
         else:
             self.shared_drive_edit.setText(drive_entries[selected - 1][0])
 
+    def _show_manage_shared_drives_error(self, error):
+        QMessageBox.warning(
+            self,
+            translation_manager.translate(
+                "RemoteConnectionDialog", "Remote Connection"
+            ),
+            translation_manager.translate(
+                "RemoteConnectionDialog",
+                "Could not open Shared Drive management: {error}",
+            ).format(error=error),
+        )
+
+    def _manage_shared_drives(self, checked=False):
+        """Opens the Shared Drive management dialog with the saved credential."""
+        plugin = self._plugin_for_scheme(GDRIVE)
+        if (
+            self._session_manager is None
+            or not callable(getattr(plugin, "list_shared_drives", None))
+            or not callable(getattr(plugin, "create_filesystem", None))
+        ):
+            return False
+        profile_name = self.name_edit.text().strip() or "Google Drive"
+        profile = RemoteProfile(
+            name=profile_name, protocol=GDRIVE, host="", port=0
+        )
+        credential, may_authorize = self._resolve_oauth_credential(profile)
+        if not credential:
+            if not may_authorize:
+                return False
+            from ui.remote_oauth_dialog import authorize_remote_profile
+
+            credential = authorize_remote_profile(
+                self, self._session_manager, profile
+            )
+            if not credential:
+                return False
+        credential = str(credential)
+        self._oauth_credential = credential
+        self._oauth_credential_scheme = GDRIVE
+
+        configured = plugin
+        getter = getattr(self._session_manager, "configured_plugin", None)
+        if callable(getter):
+            try:
+                configured = getter(GDRIVE)
+            except Exception as error:  # noqa: BLE001 - shown to the user
+                self._show_manage_shared_drives_error(error)
+                return False
+        factory = getattr(configured, "create_filesystem", None)
+        if not callable(factory):
+            factory = getattr(plugin, "create_filesystem", None)
+        if not callable(factory):
+            return False
+        try:
+            filesystem = factory(profile.to_dict(), credential)
+        except Exception as error:  # noqa: BLE001 - shown to the user
+            self._show_manage_shared_drives_error(error)
+            return False
+        try:
+            if not supports_capability(
+                filesystem, Capability.REMOTE_SHARED_DRIVES
+            ):
+                QMessageBox.warning(
+                    self,
+                    translation_manager.translate(
+                        "RemoteConnectionDialog", "Remote Connection"
+                    ),
+                    translation_manager.translate(
+                        "RemoteConnectionDialog",
+                        "This remote file system does not support Shared "
+                        "Drives.",
+                    ),
+                )
+                return False
+            dialog = SharedDrivesDialog(self, filesystem=filesystem)
+            dialog.exec()
+            return True
+        finally:
+            closer = getattr(filesystem, "close", None)
+            if callable(closer):
+                closer()
+
     def _show_account_info_error(self, error):
         QMessageBox.warning(
             self,
@@ -735,12 +828,20 @@ class RemoteConnectionDialog(QDialog):
         self._form.setRowVisible(
             self._shared_drive_row, scheme == GDRIVE and is_oauth
         )
+        can_manage_shared_drives = (
+            scheme == GDRIVE
+            and is_oauth
+            and self._session_manager is not None
+            and callable(getattr(plugin, "list_shared_drives", None))
+            and callable(getattr(plugin, "create_filesystem", None))
+        )
         self.load_shared_drives_button.setVisible(
             scheme == GDRIVE
             and is_oauth
             and self._session_manager is not None
             and callable(getattr(plugin, "list_shared_drives", None))
         )
+        self.manage_shared_drives_button.setVisible(can_manage_shared_drives)
         self.account_info_button.setVisible(
             scheme == GDRIVE
             and is_oauth
