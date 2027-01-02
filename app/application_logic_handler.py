@@ -994,8 +994,6 @@ class ApplicationLogicHandler(QObject):
 
     @handle_error
     def synchronize_directories(self, checked=False):
-        if self._remote_action_blocked(include_inactive_path=True):
-            return
         self.dialog_handler.synchronize_directories()
 
     @handle_error

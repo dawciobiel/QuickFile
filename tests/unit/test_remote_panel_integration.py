@@ -656,3 +656,21 @@ def test_completed_remote_compare_does_not_refresh_the_views(
     window.folder_browser.handle_task_completion(task)
 
     refresh.assert_not_called()
+
+
+def test_completed_sync_task_refreshes_the_views(main_window, mocker):
+    window, _env = main_window
+    refresh = mocker.patch.object(
+        window.folder_browser, "refresh_all_views"
+    )
+    task = Task(
+        TaskType.SYNC,
+        ["/tmp/local"],
+        "/tmp/remote",
+        {},
+    )
+    task.set_status(TaskStatus.FINISHED)
+
+    window.folder_browser.handle_task_completion(task)
+
+    refresh.assert_called_once_with()

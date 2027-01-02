@@ -1034,6 +1034,11 @@ class FolderBrowser(QWidget):
                 panel.file_view.model.update_directory_size(target_path, size)
 
     def handle_task_completion(self, task):
+        if task.type == TaskType.SYNC:
+            if task.status == TaskStatus.FINISHED:
+                self.refresh_all_views()
+            return
+
         if task.type in (TaskType.REMOTE_TRANSFER, TaskType.REMOTE_OPERATION):
             read_only = (
                 task.type == TaskType.REMOTE_OPERATION

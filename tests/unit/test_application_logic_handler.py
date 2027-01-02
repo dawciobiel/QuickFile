@@ -1190,3 +1190,19 @@ def test_open_remote_versions_rejects_local_paths(
     mock_show_info.assert_called_once()
     assert "Version History" == mock_show_info.call_args.args[1]
     assert "remote" in mock_show_info.call_args.args[2].casefold()
+
+
+@patch('app.application_logic_handler.show_info_message')
+def test_remote_panels_can_be_synchronized(mock_show_info, app_logic_handler):
+    app_logic_handler.ui_state_provider.get_selected_paths.return_value = []
+    app_logic_handler.ui_state_provider.get_active_panel_path.return_value = (
+        "ftp://Work/left"
+    )
+    app_logic_handler.ui_state_provider.get_inactive_panel_path.return_value = (
+        "ftp://Work/right"
+    )
+
+    app_logic_handler.synchronize_directories()
+
+    app_logic_handler.dialog_handler.synchronize_directories.assert_called_once_with()
+    mock_show_info.assert_not_called()
