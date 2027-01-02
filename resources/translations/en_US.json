@@ -1634,5 +1634,14 @@
     "Ui.Right to left": "Right to left",
     "Ui.Skip conflicts": "Skip conflicts",
     "Ui.e.g. *.tmp, build": "e.g. *.tmp, build",
-    "Ui.e.g. *.txt, *.jpg": "e.g. *.txt, *.jpg"
+    "Ui.e.g. *.txt, *.jpg": "e.g. *.txt, *.jpg",
+    "Ui.Favorites": "Favorites",
+    "Ui.Recent paths": "Recent paths",
+    "Ui.Clear Recent": "Clear Recent",
+    "MenuPanel.Switch Remote Profile...": "Switch Remote Profile...",
+    "DialogHandler.Switch Remote Profile": "Switch Remote Profile",
+    "DialogHandler.Select a remote connection profile:": "Select a remote connection profile:",
+    "DialogHandler.No saved remote connection profiles.": "No saved remote connection profiles.",
+    "DialogHandler.Password for '{profile}':": "Password for '{profile}':",
+    "DialogHandler.Passphrase for '{profile}':": "Passphrase for '{profile}':"
 }

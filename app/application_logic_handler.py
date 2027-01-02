@@ -789,6 +789,10 @@ class ApplicationLogicHandler(QObject):
         self.dialog_handler.open_remote_connection_dialog()
 
     @handle_error
+    def switch_remote_profile(self, checked=False):
+        self.dialog_handler.switch_remote_profile()
+
+    @handle_error
     def manage_saved_passwords(self, checked=False):
         self.dialog_handler.manage_saved_passwords()
 

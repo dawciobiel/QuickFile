@@ -37,5 +37,6 @@
   "toolbar.go_up": "Alt+Up",
   "action.calculate_size": "Alt+Enter",
   "selection.select_by_pattern": "",
-  "file.remote_connection": ""
+  "file.remote_connection": "",
+  "file.switch_profile": "Ctrl+Shift+P"
 }

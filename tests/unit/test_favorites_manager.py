@@ -22,9 +22,11 @@ def favorites_manager(mocker, mock_favorites_file):
     
     # NOW, patch the instance's file path to our temporary one
     fm.favorites_file = str(mock_favorites_file)
-    # Reset favorites list as it might have loaded from a real file
+    fm.recent_paths_file = str(mock_favorites_file.parent / "recent_paths.json")
+    # Reset lists as they might have loaded from a real file
     fm.favorites = []
-    
+    fm.recent_paths = []
+
     return fm
 
 def test_initialization_with_no_file(favorites_manager):
@@ -120,3 +122,66 @@ def test_loading_from_existing_file(mocker, mock_favorites_file):
     fm.favorites = fm.load_favorites()
     
     assert fm.get_favorites() == initial_favorites
+
+
+def test_recent_paths_are_deduplicated_and_newest_first(favorites_manager):
+    manager = favorites_manager
+    manager.add_recent_path("ftp://Work/a")
+    manager.add_recent_path("ftp://Work/b")
+    manager.add_recent_path("ftp://Work/a")
+
+    assert manager.get_recent_paths() == [
+        "ftp://Work/a",
+        "ftp://Work/b",
+    ]
+
+
+def test_recent_paths_are_limited(favorites_manager):
+    manager = favorites_manager
+    limit = FavoritesManager.MAX_RECENT_PATHS
+    for index in range(limit + 3):
+        manager.add_recent_path(f"ftp://Work/{index}")
+
+    recent = manager.get_recent_paths()
+    assert len(recent) == limit
+    assert recent[0] == f"ftp://Work/{limit + 2}"
+
+
+def test_recent_paths_are_saved_loaded_and_removed(favorites_manager, mocker):
+    manager = favorites_manager
+    manager.add_recent_path("ftp://Work/a")
+    manager.add_recent_path("sftp://Home/b")
+
+    with open(manager.recent_paths_file, "r") as handle:
+        assert json.load(handle) == [
+            "sftp://Home/b",
+            "ftp://Work/a",
+        ]
+
+    mocker.patch(
+        "favorites.favorites_manager.os.path.exists",
+        side_effect=lambda path: str(path) == manager.recent_paths_file,
+    )
+    reopened = FavoritesManager()
+    reopened.recent_paths_file = manager.recent_paths_file
+    reopened.recent_paths = reopened.load_recent_paths()
+    assert reopened.get_recent_paths() == [
+        "sftp://Home/b",
+        "ftp://Work/a",
+    ]
+
+    reopened.remove_recent_path("sftp://Home/b")
+    assert reopened.get_recent_paths() == ["ftp://Work/a"]
+
+    reopened.clear_recent_paths()
+    assert reopened.get_recent_paths() == []
+    with open(manager.recent_paths_file, "r") as handle:
+        assert json.load(handle) == []
+
+
+def test_invalid_recent_paths_file_is_ignored(favorites_manager):
+    manager = favorites_manager
+    with open(manager.recent_paths_file, "w") as handle:
+        handle.write("not json")
+
+    assert manager.load_recent_paths() == []

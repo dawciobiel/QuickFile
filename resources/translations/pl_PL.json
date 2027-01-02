@@ -1634,5 +1634,14 @@
     "Ui.Right to left": "Od prawej do lewej",
     "Ui.Skip conflicts": "Pomiń konflikty",
     "Ui.e.g. *.tmp, build": "np. *.tmp, build",
-    "Ui.e.g. *.txt, *.jpg": "np. *.txt, *.jpg"
+    "Ui.e.g. *.txt, *.jpg": "np. *.txt, *.jpg",
+    "Ui.Favorites": "Ulubione",
+    "Ui.Recent paths": "Ostatnie ścieżki",
+    "Ui.Clear Recent": "Wyczyść ostatnie",
+    "MenuPanel.Switch Remote Profile...": "Przełącz profil zdalny...",
+    "DialogHandler.Switch Remote Profile": "Przełącz profil zdalny",
+    "DialogHandler.Select a remote connection profile:": "Wybierz profil połączenia zdalnego:",
+    "DialogHandler.No saved remote connection profiles.": "Brak zapisanych profili połączeń zdalnych.",
+    "DialogHandler.Password for '{profile}':": "Hasło dla '{profile}':",
+    "DialogHandler.Passphrase for '{profile}':": "Hasło klucza dla '{profile}':"
 }

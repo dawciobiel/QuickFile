@@ -1322,6 +1322,175 @@ def test_open_favorites_cancelled_does_not_navigate(dialog_handler, mocker):
     browser.navigate_to_path.assert_not_called()
 
 
+def _profile(name="Work", protocol="ftp", start_path="/pub"):
+    from app.remote.profiles import RemoteProfile
+
+    return RemoteProfile(
+        name, protocol, "example.com", 21, "alice", start_path
+    )
+
+
+def test_switch_profile_without_profiles_shows_a_message(
+    dialog_handler, mocker
+):
+    browser = MagicMock()
+    browser.remote_profiles.list_profiles.return_value = []
+    dialog_handler.main_window.folder_browser = browser
+    info = mocker.patch("app.dialog_handler.QMessageBox.information")
+    get_item = mocker.patch("app.dialog_handler.QInputDialog.getItem")
+
+    dialog_handler.switch_remote_profile()
+
+    info.assert_called_once()
+    get_item.assert_not_called()
+
+
+def test_switch_profile_prompts_for_password_and_opens_the_profile(
+    dialog_handler, mocker
+):
+    browser = MagicMock()
+    profile = _profile()
+    browser.remote_profiles.list_profiles.return_value = [profile]
+    browser.remote_sessions.has_session.return_value = False
+    browser.remote_sessions.requires_oauth.return_value = False
+    browser.remote_sessions.saved_password.return_value = None
+    dialog_handler.main_window.folder_browser = browser
+    dialog_handler.ui_state_provider.get_active_panel_path.return_value = "/tmp"
+    mocker.patch(
+        "app.dialog_handler.QInputDialog.getItem",
+        return_value=("Work", True),
+    )
+    get_text = mocker.patch(
+        "app.dialog_handler.QInputDialog.getText",
+        return_value=("secret", True),
+    )
+
+    dialog_handler.switch_remote_profile()
+
+    get_text.assert_called_once()
+    browser.remote_sessions.open.assert_called_once_with(profile, "secret")
+    browser.open_remote_path.assert_called_once_with("ftp://Work/pub")
+
+
+def test_switch_profile_uses_a_stored_password_without_prompting(
+    dialog_handler, mocker
+):
+    browser = MagicMock()
+    profile = _profile()
+    browser.remote_profiles.list_profiles.return_value = [profile]
+    browser.remote_sessions.has_session.return_value = False
+    browser.remote_sessions.requires_oauth.return_value = False
+    browser.remote_sessions.saved_password.return_value = "stored"
+    dialog_handler.main_window.folder_browser = browser
+    mocker.patch(
+        "app.dialog_handler.QInputDialog.getItem",
+        return_value=("Work", True),
+    )
+    get_text = mocker.patch("app.dialog_handler.QInputDialog.getText")
+
+    dialog_handler.switch_remote_profile()
+
+    get_text.assert_not_called()
+    browser.remote_sessions.open.assert_called_once_with(profile, "stored")
+    browser.open_remote_path.assert_called_once_with("ftp://Work/pub")
+
+
+def test_switch_profile_keeps_the_current_folder_for_the_same_profile(
+    dialog_handler, mocker
+):
+    browser = MagicMock()
+    profile = _profile()
+    browser.remote_profiles.list_profiles.return_value = [profile]
+    browser.remote_sessions.has_session.return_value = True
+    dialog_handler.main_window.folder_browser = browser
+    dialog_handler.ui_state_provider.get_active_panel_path.return_value = (
+        "ftp://Work/docs/deep"
+    )
+    get_item = mocker.patch(
+        "app.dialog_handler.QInputDialog.getItem",
+        return_value=("Work", True),
+    )
+
+    dialog_handler.switch_remote_profile()
+
+    assert get_item.call_args.args[3] == ["Work"]
+    assert get_item.call_args.args[4] == 0
+    browser.remote_sessions.open.assert_not_called()
+    browser.open_remote_path.assert_called_once_with(
+        "ftp://Work/docs/deep"
+    )
+
+
+def test_switch_profile_cancel_does_not_open_anything(dialog_handler, mocker):
+    browser = MagicMock()
+    browser.remote_profiles.list_profiles.return_value = [_profile()]
+    dialog_handler.main_window.folder_browser = browser
+    mocker.patch(
+        "app.dialog_handler.QInputDialog.getItem",
+        return_value=("Work", False),
+    )
+
+    dialog_handler.switch_remote_profile()
+
+    browser.remote_sessions.open.assert_not_called()
+    browser.open_remote_path.assert_not_called()
+
+
+def test_switch_profile_oauth_uses_stored_credential_or_authorizes(
+    dialog_handler, mocker
+):
+    from app.remote.profiles import RemoteProfile
+
+    browser = MagicMock()
+    profile = RemoteProfile("Drive", "gdrive", "", 0)
+    browser.remote_profiles.list_profiles.return_value = [profile]
+    browser.remote_sessions.has_session.return_value = False
+    browser.remote_sessions.requires_oauth.return_value = True
+    browser.remote_sessions.saved_password.return_value = None
+    dialog_handler.main_window.folder_browser = browser
+    mocker.patch(
+        "app.dialog_handler.QInputDialog.getItem",
+        return_value=("Drive", True),
+    )
+    authorize = mocker.patch(
+        "ui.remote_oauth_dialog.authorize_remote_profile",
+        return_value="token",
+    )
+    get_text = mocker.patch("app.dialog_handler.QInputDialog.getText")
+
+    dialog_handler.switch_remote_profile()
+
+    authorize.assert_called_once_with(
+        dialog_handler.main_window, browser.remote_sessions, profile
+    )
+    get_text.assert_not_called()
+    browser.remote_sessions.open.assert_called_once_with(profile, "token")
+    browser.open_remote_path.assert_called_once_with("gdrive://Drive/")
+
+
+def test_switch_profile_reports_session_errors(dialog_handler, mocker):
+    from app.remote.session import RemoteSessionError
+
+    browser = MagicMock()
+    profile = _profile()
+    browser.remote_profiles.list_profiles.return_value = [profile]
+    browser.remote_sessions.has_session.return_value = False
+    browser.remote_sessions.requires_oauth.return_value = False
+    browser.remote_sessions.saved_password.return_value = "stored"
+    browser.remote_sessions.open.side_effect = RemoteSessionError("failed")
+    dialog_handler.main_window.folder_browser = browser
+    mocker.patch(
+        "app.dialog_handler.QInputDialog.getItem",
+        return_value=("Work", True),
+    )
+    critical = mocker.patch("app.dialog_handler.QMessageBox.critical")
+
+    dialog_handler.switch_remote_profile()
+
+    critical.assert_called_once()
+    browser.open_remote_path.assert_not_called()
+
+
 def _configure_checksum_plugins(dialog_handler):
     plugin = MagicMock()
     plugin.get_supported_algorithms.return_value = [

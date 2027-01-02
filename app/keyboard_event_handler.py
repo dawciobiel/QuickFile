@@ -83,6 +83,7 @@ class KeyboardEventManager(QObject):
             "view.close_tab": self._application_logic_handler.close_tab,
             "favorites.add": self._application_logic_handler.add_favorite,
             "favorites.manage": self._application_logic_handler.open_favorites_dialog,
+            "file.switch_profile": self._application_logic_handler.switch_remote_profile,
             "action.calculate_size": self._application_logic_handler.calculate_directory_size,
             "operations.view": self._application_logic_handler._handle_f3_key,
             "operations.edit": self._application_logic_handler._handle_f4_key,

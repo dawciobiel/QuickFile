@@ -61,6 +61,7 @@ class MenuPanel:
         return {
             "file.compare": get_resource_path(os.path.join(base_path, "join.svg")),
             "file.remote_connection": get_resource_path(os.path.join(base_path, "folder_shared.svg")),
+            "file.switch_profile": get_resource_path(os.path.join(base_path, "folder_shared.svg")),
             "file.create_archive": get_resource_path(os.path.join(base_path, "create_archive.svg")),
             "file.extract_archive": get_resource_path(os.path.join(base_path, "extract_archive.svg")),
             "file.calculate_checksum": get_resource_path(os.path.join(base_path, "checksum.svg")),
@@ -118,6 +119,7 @@ class MenuPanel:
             "file.properties": (translation_manager.translate("MenuPanel", "Properties"), self.app_logic_handler.show_properties_dialog),
             "file.compare": (translation_manager.translate("MenuPanel", "Compare"), self.app_logic_handler.compare_selected_items),
             "file.remote_connection": (translation_manager.translate("MenuPanel", "Remote Connection..."), self.app_logic_handler.open_remote_connection_dialog),
+            "file.switch_profile": (translation_manager.translate("MenuPanel", "Switch Remote Profile..."), self.app_logic_handler.switch_remote_profile),
             "file.create_archive": (translation_manager.translate("MenuPanel", "Create Archive"), self.app_logic_handler.create_archive),
             "file.extract_archive": (translation_manager.translate("MenuPanel", "Extract Archive"), self.app_logic_handler.extract_archive),
             "file.calculate_checksum": (translation_manager.translate("MenuPanel", "Calculate Checksum"),
@@ -248,6 +250,7 @@ class MenuPanel:
         self._add_action_to_menu(self.file_menu, "file.compare")
         self.file_menu.addSeparator()
         self._add_action_to_menu(self.file_menu, "file.remote_connection")
+        self._add_action_to_menu(self.file_menu, "file.switch_profile")
         self.file_menu.addSeparator()
         self._add_action_to_menu(self.file_menu, "file.create_archive")
         self._add_action_to_menu(self.file_menu, "file.extract_archive")

@@ -28,7 +28,8 @@ class UIManager:
             theme_manager=self.theme_manager,
             plugin_manager=self.plugin_manager,
             notification_manager=self.main_window.notification_manager,
-            parent=self.main_window
+            parent=self.main_window,
+            favorites_manager=self.favorites_manager,
         )
         self.main_window.browser_tab.layout().addWidget(self.folder_browser)
 

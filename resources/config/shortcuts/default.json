@@ -38,5 +38,6 @@
   "toolbar.go_up": "Backspace",
   "action.calculate_size": "Ctrl+Space",
   "selection.select_by_pattern": "+",
-  "file.remote_connection": ""
+  "file.remote_connection": "",
+  "file.switch_profile": "Ctrl+Shift+P"
 }

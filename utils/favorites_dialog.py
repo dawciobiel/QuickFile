@@ -24,12 +24,16 @@ class FavoritesDialog(QDialog):
     def _init_ui(self):
         self.filter_input.setPlaceholderText(translation_manager.translate("FavoritesDialog", "Filter favorites..."))
         self.bookmarks_list.setSelectionMode(QAbstractItemView.SelectionMode.ExtendedSelection)
+        self.recent_list.setSelectionMode(QAbstractItemView.SelectionMode.ExtendedSelection)
         
         self.filter_input.textChanged.connect(self.filter_favorites)
         self.bookmarks_list.itemDoubleClicked.connect(self.accept_selection)
         self.bookmarks_list.itemActivated.connect(self.accept_selection)
+        self.recent_list.itemDoubleClicked.connect(self.accept_selection)
+        self.recent_list.itemActivated.connect(self.accept_selection)
         self.delete_button.clicked.connect(self.delete_selected_favorites)
         self.delete_button.setText(translation_manager.translate("FavoritesDialog", "Delete"))
+        self.clear_recent_button.clicked.connect(self.clear_recent_paths)
         self.close_button.clicked.connect(self.reject)
         self.close_button.setText(translation_manager.translate("FavoritesDialog", "Close"))
 
@@ -42,6 +46,15 @@ class FavoritesDialog(QDialog):
             if filter_text.lower() in favorite.lower():
                 item = QListWidgetItem(favorite)
                 self.bookmarks_list.addItem(item)
+        self.populate_recent_paths(filter_text)
+
+    def populate_recent_paths(self, filter_text=""):
+        self.recent_list.clear()
+        for path in self.favorites_manager.get_recent_paths():
+            if filter_text.lower() in path.lower():
+                item = QListWidgetItem(path)
+                self.recent_list.addItem(item)
+        self.clear_recent_button.setEnabled(self.recent_list.count() > 0)
 
     def filter_favorites(self, text):
         self.populate_favorites(text)
@@ -59,3 +72,7 @@ class FavoritesDialog(QDialog):
             self.favorites_manager.remove_favorite(item.text())
         
         self.populate_favorites(self.filter_input.text())
+
+    def clear_recent_paths(self):
+        self.favorites_manager.clear_recent_paths()
+        self.populate_recent_paths(self.filter_input.text())
