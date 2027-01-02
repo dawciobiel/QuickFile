@@ -6,9 +6,9 @@ Wbudowana wtyczka `org.quickfile.ftp_filesystem` pozwala przeglądać katalogi
 oraz pobierać i wysyłać pliki na serwerach FTP, FTPS i SFTP w istniejących
 panelach QuickFile — bez osobnego okna przeglądarki zdalnej.
 
-Wtyczka obsługuje **przeglądanie, pobieranie, wysyłanie, kopiowanie
-i przenoszenie oraz podstawowe operacje zdalne** dla wszystkich trzech
-protokołów. Zdalny panel wyświetla katalogi i pliki, a F5/kopiowanie wykrywa
+Wtyczka obsługuje **przeglądanie, pobieranie, wysyłanie, kopiowanie,
+przenoszenie, synchronizację folderów oraz podstawowe operacje zdalne** dla
+wszystkich trzech protokołów. Zdalny panel wyświetla katalogi i pliki, a F5/kopiowanie wykrywa
 kierunek: z panelu zdalnego do lokalnego (pobieranie), z lokalnego do
 zdalnego (wysyłanie) albo między dwoma panelami zdalnymi (kopiowanie
 zdalne strumieniowe bez użycia dysku lokalnego). F6/przenoszenie korzysta
@@ -1122,6 +1122,59 @@ usunięty, ale może być skanowany przez pomiar rozmiaru, wyszukiwanie oraz
 porównywanie katalogów, a przy obliczaniu sumy kontrolnej jest odrzucany jako
 nieplik.
 
+## Synchronizacja folderów
+
+Synchronizację obsługuje wspólny silnik `app/remote/sync.py` (`SyncEngine`),
+wywoływany przez `DirectorySynchronizer` z zadania `TaskType.SYNC`
+(`DialogHandler.synchronize_directories()`). Silnik obsługuje pary
+lokalna↔lokalna, lokalna↔zdalna i zdalna↔zdalna; strona zdalna korzysta
+wyłącznie z kontraktu `RemoteFileSystem`, a adresy zdalne nigdy nie trafiają
+do `os`, `shutil`, `pwd`/`grp` ani lokalnych wtyczek. `MainWindow` przekazuje
+`DirectorySynchronizer` menedżer `FolderBrowser.remote_sessions`, a przed
+uruchomieniem synchronizacji z panelem zdalnym `DialogHandler` upewnia się,
+że sesje obu paneli są otwarte (`_ensure_compare_sessions()`).
+
+Tryby i opcje (`options` zadania, okno `SyncDialog`):
+
+* kierunek jednokierunkowy (`left_to_right`/`direction: "ltr"` albo
+  `right_to_left`/`direction: "rtl"`) lub dwukierunkowy (`two_way`),
+* `include_subdirs`, filtry `include_patterns`/`filters` (wzorce nazw lub
+  ścieżek względnych rozdzielane przecinkami), `exclude_patterns`,
+  `exclude_hidden` (pomija ukryte pliki i foldery wraz z zawartością),
+  `min_size`/`max_size` w bajtach,
+* `delete` — usuwanie elementów nieobecnych w źródle (w trybie
+  dwukierunkowym propagowanie usunięć),
+* `by_content` — porównywanie zawartości plików przez SHA-256 zamiast rozmiaru
+  i znacznika czasu (strumieniowo przez `download_stream()` dla strony
+  zdalnej),
+* `conflict_policy`: `newer` (domyślnie — wygrywa nowszy plik), `left`, `right`
+  lub `skip`.
+
+Drzewa obu stron są skanowane płasko do mapy ścieżek względnych POSIX;
+katalogi są tworzone od najpłytszych, pliki kopiowane przez pliki częściowe
+`.name.qfpart` (lokalnie) albo `path.qfpart` (zdalnie) i atomowo zastępowane,
+a usuwanie plików i katalogów odbywa się od najgłębszych. Dowiązania
+symboliczne są pomijane i nigdy nie są podążane. Usuwanie respektuje filtry:
+wykluczone elementy nie są kasowane, a niepusty katalog lokalny lub zdalny
+zostaje zachowany. Postęp, pauza i anulowanie działają przez `task_context` i
+`progress_callback`; po błędzie uwierzytelnienia sesja zdalna jest zamykana
+przez `RemoteSessionManager.close()`.
+
+W trybie dwukierunkowym z `delete` silnik korzysta z trwałego snapshotu
+`~/.config/QuickFile/sync_state.json` (`app/remote/sync_state.py`,
+`SyncStateStore`): zapis atomowy z uprawnieniami `0600`, zawiera wyłącznie
+względne ścieżki, rodzaje wpisów, rozmiary i czasy modyfikacji (bez haseł i
+innych sekretów). Brak wpisu w snapshocie oznacza nowy plik i skopiowanie go
+na drugą stronę. Jeśli plik istniał po obu stronach przy poprzedniej
+synchronizacji i zniknął z jednej strony, a druga strona jest niezmieniona,
+usunięcie jest propagowane; gdy druga strona została zmodyfikowana, powstaje
+konflikt modyfikacja–usunięcie rozstrzygany polityką `conflict_policy`
+(`newer` i preferowana strona zachowują zmodyfikowany plik, przeciwstawna
+strona usuwa go, `skip` zostawia obie strony bez zmian). Istniejący
+`DirectorySynchronizerError` i komunikat sukcesu pozostają zgodne z
+dotychczasowym kontraktem zadania, a `FolderBrowser` odświeża oba panele po
+zakończeniu `TaskType.SYNC`.
+
 ## Ulubione zdalne
 
 `ApplicationLogicHandler.add_favorite()` zapisuje bieżący adres aktywnego
@@ -1176,16 +1229,17 @@ panelu oraz — dla operacji dwupanelowych — panel nieaktywny. Gdy którakolwi
 ścieżka jest zdalna, operacja jest przerywana z komunikatem
 „Ta operacja nie jest jeszcze obsługiwana dla plików zdalnych.”
 
-Dotyczy to m.in. terminala, archiwizacji, synchronizacji oraz lokalnego
-edytora atrybutów. Dzięki
-temu `ftp://...` nigdy nie trafia do `os`, `shutil`, `pwd`/`grp` ani lokalnych
-wtyczek.
+Dotyczy to m.in. terminala, archiwizacji oraz lokalnego edytora atrybutów.
+Dzięki temu `ftp://...` nigdy nie trafia do `os`, `shutil`, `pwd`/`grp` ani
+lokalnych wtyczek.
 
-Kopiowanie i przenoszenie są wyjątkami: `copy_selected_item()` i
+Kopiowanie, przenoszenie i synchronizacja są wyjątkami: `copy_selected_item()` i
 `move_selected_item()` nie są już blokowane, ale zamiast lokalnej wtyczki
-uruchamiają `RemoteTransferManager`. Dzięki temu F5 i F6 obsługują wszystkie
-kierunki — lokalny↔zdalny oraz zdalny↔zdalny — a pozostałe operacje nadal nie
-trafiają do kodu lokalnego.
+uruchamiają `RemoteTransferManager`, a `synchronize_directories()` uruchamia
+zadanie `TaskType.SYNC` obsługiwane przez `SyncEngine`/`DirectorySynchronizer`.
+Dzięki temu F5, F6 i synchronizacja obsługują wszystkie kierunki —
+lokalny↔zdalny oraz zdalny↔zdalny — a pozostałe operacje nadal nie trafiają do
+kodu lokalnego.
 
 Tworzenie pliku, katalogu, dowiązania symbolicznego, zmiana nazwy, zmiana
 uprawnień, zmiana właściciela/grupy, pomiar rozmiaru katalogu, wyszukiwanie,
@@ -1409,6 +1463,22 @@ okien w `DialogHandler` przechodzą przez `_resolve_remote_entry_for_dialog()`,
   zdalne dowiązanie katalogowe i zastąpienie dowiązania `.qfpart`.
 * `tests/unit/test_remote_transfer_dialog.py` — typ zadania, kierunek, limit
   prędkości, znacznik czasu oraz tryb przenoszenia okna transferu.
+* `tests/unit/test_directory_synchronizer.py` — lokalna synchronizacja
+  jednokierunkowa i dwukierunkowa, filtry (wzorce, ukryte, rozmiary),
+  porównywanie treści, pomijanie dowiązań symbolicznych, usuwanie z
+  poszanowaniem filtrów, wykrywanie usunięć ze snapshotem, konflikty
+  `newer`/`left`/`right`/`skip`, konflikt modyfikacja–usunięcie, walidacja
+  korzeni i opcji, anulowanie, postęp oraz format i uprawnienia
+  `sync_state.json`.
+* `tests/unit/test_remote_sync.py` — synchronizacja przez rzeczywisty serwer
+  FTP: lokalna↔zdalna w obu kierunkach, zdalna↔zdalna, dwukierunkowa
+  aktualizacja i propagacja usunięcia ze snapshotem, brak przekazywania
+  adresów zdalnych do lokalnego systemu plików, zamykanie sesji po błędzie
+  uwierzytelnienia oraz komunikaty o niedostępnym połączeniu i synchronizacji
+  korzenia z jego podfolderem.
+* `tests/unit/test_sync_dialog.py` — domyślne opcje okna synchronizacji,
+  mapowanie kierunku, filtrów, limitów rozmiaru i polityki konfliktów oraz
+  blokowanie wyboru kierunku przy synchronizacji dwukierunkowej.
 * `tests/unit/test_remote_changes.py` — `RemoteChangesMonitor` (baseline,
   emisja zmian, przesuwanie tokenu, reset po błędzie, filtrowanie po
   capability, reakcja na otwarcie sesji, walidacja interwału) oraz odświeżanie
@@ -1464,7 +1534,8 @@ okien w `DialogHandler` przechodzą przez `_resolve_remote_entry_for_dialog()`,
   `show_comparison_result()`: sprawdzanie sesji obu paneli, walidacja typów,
   odrzucanie dowiązań i mieszanych plików/katalogów, budowanie ścieżek
   zdalnych bez `os.path`, kolejkowanie akcji `compare` i prezentacja wyniku
-  w `QMessageBox`/`CompareDialog`.
+  w `QMessageBox`/`CompareDialog`, a także sprawdzanie sesji i kolejkowanie
+  synchronizacji folderów dla paneli zdalnych.
 * `tests/unit/test_favorites_manager.py` — zapis, odczyt i deduplikacja
   ulubionego adresu zdalnego bez lokalnych sprawdzeń ścieżki.
 * `tests/unit/test_remote_view.py` — model, tło, brak pytania o hasło przy

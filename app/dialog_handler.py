@@ -1369,7 +1369,19 @@ class DialogHandler:
             raise ValueError(
                 translation_manager.translate("DialogHandler", "Both panels must have valid paths for synchronization.")
             )
-            
+        if is_remote_path(left_path) or is_remote_path(right_path):
+            browser = getattr(self.main_window, "folder_browser", None)
+            if browser is None:
+                return
+            try:
+                if not self._ensure_compare_sessions(
+                    browser, (left_path, right_path)
+                ):
+                    return
+            except RemotePathError as error:
+                self._show_remote_warning(str(error))
+                return
+
         dialog = SyncDialog(self.main_window, left_path, right_path)
         if dialog.exec() == QDialog.DialogCode.Accepted:
             options = dialog.get_options()

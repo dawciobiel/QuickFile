@@ -2425,3 +2425,71 @@ def test_set_remote_versions_rejects_missing_entries_and_non_remote_paths(
     assert dialog_handler.set_remote_versions("/tmp/report.txt") is False
     browser.remote_sessions.get.assert_not_called()
     dialog_class.assert_not_called()
+
+
+def test_synchronize_remote_folders_ensures_sessions_and_queues_sync(
+    dialog_handler, mocker
+):
+    browser = dialog_handler.main_window.folder_browser
+    active_view = browser.active_panel_widget.file_view
+    inactive_view = browser.get_inactive_panel_widget.return_value.file_view
+    left_path = "ftp://Work/left"
+    right_path = "ftp://Backup/right"
+    active_view.get_current_path.return_value = left_path
+    inactive_view.get_current_path.return_value = right_path
+    active_view.ensure_session.return_value = True
+    inactive_view.ensure_session.return_value = True
+    left_panel = (
+        dialog_handler.ui_state_provider.folder_browser
+        .get_left_panel_widget.return_value
+    )
+    right_panel = (
+        dialog_handler.ui_state_provider.folder_browser
+        .get_right_panel_widget.return_value
+    )
+    left_panel.file_view.get_current_path.return_value = left_path
+    right_panel.file_view.get_current_path.return_value = right_path
+
+    dialog_class = mocker.patch("app.dialog_handler.SyncDialog")
+    instance = dialog_class.return_value
+    instance.exec.return_value = QDialog.DialogCode.Accepted
+    options = {"two_way": True, "delete": True}
+    instance.get_options.return_value = options
+
+    dialog_handler.synchronize_directories()
+
+    active_view.ensure_session.assert_called_once_with()
+    inactive_view.ensure_session.assert_called_once_with()
+    dialog_class.assert_called_once_with(
+        dialog_handler.main_window, left_path, right_path
+    )
+    task = dialog_handler.task_queue_manager.add_task.call_args.args[0]
+    assert task.type == TaskType.SYNC
+    assert task.source_paths == [left_path]
+    assert task.destination_path == right_path
+    assert task.options == options
+
+
+def test_synchronize_remote_folders_stops_when_session_is_cancelled(
+    dialog_handler, mocker
+):
+    browser = dialog_handler.main_window.folder_browser
+    active_view = browser.active_panel_widget.file_view
+    active_view.get_current_path.return_value = "ftp://Work/left"
+    active_view.ensure_session.return_value = False
+    left_panel = (
+        dialog_handler.ui_state_provider.folder_browser
+        .get_left_panel_widget.return_value
+    )
+    right_panel = (
+        dialog_handler.ui_state_provider.folder_browser
+        .get_right_panel_widget.return_value
+    )
+    left_panel.file_view.get_current_path.return_value = "ftp://Work/left"
+    right_panel.file_view.get_current_path.return_value = "/tmp/right"
+    dialog_class = mocker.patch("app.dialog_handler.SyncDialog")
+
+    dialog_handler.synchronize_directories()
+
+    dialog_class.assert_not_called()
+    dialog_handler.task_queue_manager.add_task.assert_not_called()
