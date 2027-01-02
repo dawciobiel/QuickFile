@@ -1190,6 +1190,34 @@ a bez sesji pyta o hasło lub frazę klucza (z uwzględnieniem zapisanego hasła
 magazynu) albo zgłasza brak profilu. Adres niepoprawny składniowo trafia do
 stanu błędu panelu (czerwone pole ścieżki) zamiast wyjątku.
 
+`FavoritesManager` prowadzi równolegle listę ostatnio używanych ścieżek w
+`~/.config/QuickFile/recent_paths.json` (maksymalnie 20 wpisów, bez
+duplikatów, od najnowszego; uszkodzony plik jest ignorowany). `FolderBrowser`
+zapisuje tam wyłącznie znormalizowane adresy zdalne po udanym wczytaniu
+katalogu (`path_loaded`), więc lokalne ścieżki i nieudane próby nie trafiają do
+listy, a adresy zdalne nadal nie przechodzą przez `os`, `shutil`, `pwd`/`grp`
+ani lokalne wtyczki. Okno `FavoritesDialog` pokazuje sekcję `Recent paths`
+z tym samym filtrem tekstowym, dwuklikiem/Enter otwierającym wpis oraz
+przyciskiem `Clear Recent`; wybrana ścieżka jest otwierana tą samą ścieżką co
+ulubiona (zdalna przez `open_remote_path()`, lokalna przez
+`navigate_to_path()`).
+
+## Szybkie przełączanie profili
+
+`File → Switch Remote Profile...` (`file.switch_profile`, domyślnie
+`Ctrl+Shift+P`) oraz akcja `ApplicationLogicHandler.switch_remote_profile()`
+otwierają wybór zapisanego profilu z `RemoteProfileStore.list_profiles()`.
+Bieżący profil aktywnego panelu jest zaznaczony domyślnie. Dla już otwartej
+sesji przełączenie tylko przenosi panel na zapamiętaną ścieżkę bieżącego
+profilu albo na `start_path` wybranego profilu bez ponownej autoryzacji. Bez
+sesji profil jest otwierany przez `RemoteSessionManager`: najpierw używany jest
+zapisany sekret z odblokowanego magazynu (w razie blokady pytanie o hasło
+główne), dla OAuth zapisany credential albo autoryzacja w przeglądarce, dla
+agenta SSH lub klucza bez frazy puste hasło, a w pozostałych przypadkach
+pytanie o hasło lub frazę klucza. Brak profili, anulowanie i błąd sesji nie
+zmieniają aktywnego panelu; błąd sesji jest pokazywany w `QMessageBox` z
+przetłumaczonym tytułem.
+
 ## Panele i wątki
 
 `RemoteFileView` (`browser/remote_view.py`) implementuje ten sam interfejs co
@@ -1535,9 +1563,14 @@ okien w `DialogHandler` przechodzą przez `_resolve_remote_entry_for_dialog()`,
   odrzucanie dowiązań i mieszanych plików/katalogów, budowanie ścieżek
   zdalnych bez `os.path`, kolejkowanie akcji `compare` i prezentacja wyniku
   w `QMessageBox`/`CompareDialog`, a także sprawdzanie sesji i kolejkowanie
-  synchronizacji folderów dla paneli zdalnych.
+  synchronizacji folderów dla paneli zdalnych; sprawdza też wybór profilu w
+  `switch_remote_profile()` (brak profili, hasło z pytania i z magazynu, OAuth,
+  anulowanie, błąd sesji, zachowanie bieżącego katalogu tego samego profilu).
 * `tests/unit/test_favorites_manager.py` — zapis, odczyt i deduplikacja
-  ulubionego adresu zdalnego bez lokalnych sprawdzeń ścieżki.
+  ulubionego adresu zdalnego bez lokalnych sprawdzeń ścieżki oraz limit,
+  kolejność, usuwanie i czyszczenie ostatnich ścieżek zdalnych.
+* `tests/unit/test_favorites_dialog.py` — lista ulubionych i ostatnich ścieżek,
+  wspólny filtr, wybór wpisu i czyszczenie historii.
 * `tests/unit/test_remote_view.py` — model, tło, brak pytania o hasło przy
   przywracaniu karty, synchroniczne `ensure_session()` przed transferem,
   użycie zapisanego hasła lub frazy hasła klucza, brak pytania dla klucza bez
@@ -1551,10 +1584,11 @@ okien w `DialogHandler` przechodzą przez `_resolve_remote_entry_for_dialog()`,
   rozmiaru katalogu zdalnego i pokazanie wyniku w panelu, obliczanie sumy
   kontrolnej pliku zdalnego bez odświeżania paneli, przekazanie opcji wyniku
   lokalnej sumy kontrolnej oraz zapis adresu zdalnego w ulubionych i ponowne
-  otwarcie go z okna ulubionych, strumieniowanie wyników wyszukiwania
-  zdalnego do panelu wyników bez odświeżania paneli oraz porównywanie plików
-  i katalogów zdalnych w tle z pokazaniem `CompareDialog` i brakiem
-  odświeżania paneli.
+  otwarcie go z okna ulubionych, rejestrowanie ostatnich ścieżek tylko dla
+  udanych nawigacji zdalnych i przełączanie aktywnego panelu na inny profil,
+  strumieniowanie wyników wyszukiwania zdalnego do panelu wyników bez
+  odświeżania paneli oraz porównywanie plików i katalogów zdalnych w tle z
+  pokazaniem `CompareDialog` i brakiem odświeżania paneli.
 * `tests/unit/test_file_comparison.py` — zachowanie lokalnego porównywania
   (`FileComparator`/`CompareDialog`) oraz routingu ścieżek zdalnych i
   mieszanych do `DialogHandler.compare_paths()` bez przekazywania adresów

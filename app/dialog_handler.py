@@ -3,7 +3,7 @@ import os
 import posixpath
 import subprocess
 
-from PyQt6.QtWidgets import QDialog, QMessageBox, QInputDialog
+from PyQt6.QtWidgets import QDialog, QLineEdit, QMessageBox, QInputDialog
 
 from app.action_logger import action_logger
 from app.background_task_manager import BackgroundTaskManager
@@ -28,7 +28,9 @@ from app.remote.paths import (
     parse_remote_path,
 )
 from app.remote.session import RemoteSessionError
-from app.remote.vault import RemoteVaultError
+from app.remote.ssh_config import profile_identity_file
+from app.remote.ssh_keys import private_key_needs_passphrase
+from app.remote.vault import RemoteVaultError, RemoteVaultLocked
 from app.settings_manager import SettingsManager
 from app.task_queue_manager import TaskQueueManager, Task, TaskType
 from app.translation_manager import task_queued_message, translation_manager
@@ -60,6 +62,9 @@ from utils.shortcuts_dialog import ShortcutsDialog
 from utils.sync_dialog import SyncDialog
 from utils.update_check_dialog import check_for_updates_interactive
 from __version__ import __version__
+
+
+_PROFILE_AUTH_CANCELLED = object()
 
 
 class DialogHandler:
@@ -640,6 +645,172 @@ class DialogHandler:
             profile.protocol, profile.name, profile.start_path
         )
         browser.open_remote_path(path)
+
+    def switch_remote_profile(self, checked=False):
+        """Switches the active panel to another saved remote profile."""
+        action_logger.log_action("switch_remote_profile")
+        browser = getattr(self.main_window, "folder_browser", None)
+        if browser is None:
+            return
+
+        profiles = browser.remote_profiles.list_profiles()
+        if not profiles:
+            QMessageBox.information(
+                self.main_window,
+                translation_manager.translate("DialogHandler", "Remote Connection"),
+                translation_manager.translate(
+                    "DialogHandler", "No saved remote connection profiles."
+                ),
+            )
+            return
+
+        current_path = self.ui_state_provider.get_active_panel_path() or ""
+        current_profile = ""
+        if is_remote_path(current_path):
+            try:
+                parsed_current = parse_remote_path(current_path)
+            except ValueError:
+                parsed_current = None
+            if parsed_current is not None:
+                current_profile = parsed_current.profile.casefold()
+
+        labels = [profile.name for profile in profiles]
+        current_index = next(
+            (
+                index
+                for index, profile in enumerate(profiles)
+                if profile.name.casefold() == current_profile
+            ),
+            0,
+        )
+        choice, accepted = QInputDialog.getItem(
+            self.main_window,
+            translation_manager.translate(
+                "DialogHandler", "Switch Remote Profile"
+            ),
+            translation_manager.translate(
+                "DialogHandler", "Select a remote connection profile:"
+            ),
+            labels,
+            current_index,
+            False,
+        )
+        if not accepted:
+            return
+        try:
+            profile = profiles[labels.index(choice)]
+        except ValueError:
+            return
+
+        target_path = build_remote_path(
+            profile.protocol, profile.name, profile.start_path
+        )
+        if current_profile and current_profile == profile.name.casefold():
+            try:
+                parsed_current = parse_remote_path(current_path)
+            except ValueError:
+                parsed_current = None
+            if (
+                parsed_current is not None
+                and parsed_current.scheme == profile.protocol
+            ):
+                target_path = str(parsed_current)
+        self._open_switched_profile(browser, profile, target_path)
+
+    def _open_switched_profile(self, browser, profile, target_path):
+        sessions = browser.remote_sessions
+        if not sessions.has_session(profile.protocol, profile.name):
+            credential = self._profile_credential(sessions, profile)
+            if credential is None:
+                return
+            try:
+                sessions.open(profile, credential)
+            except RemoteSessionError as error:
+                QMessageBox.critical(
+                    self.main_window,
+                    translation_manager.translate(
+                        "DialogHandler", "Remote Connection"
+                    ),
+                    str(error),
+                )
+                return
+        browser.open_remote_path(target_path)
+
+    def _saved_profile_credential(self, sessions, profile):
+        """Returns a stored secret, ``None`` or the cancelled sentinel."""
+        try:
+            return sessions.saved_password(profile)
+        except RemoteVaultLocked:
+            from ui.vault_password_dialog import ask_master_password
+
+            master_password = ask_master_password(
+                self.main_window, creating=False
+            )
+            if master_password is None:
+                return _PROFILE_AUTH_CANCELLED
+            try:
+                return sessions.saved_password(profile, master_password)
+            except RemoteVaultError as error:
+                QMessageBox.warning(
+                    self.main_window,
+                    translation_manager.translate(
+                        "DialogHandler", "Encrypted Vault"
+                    ),
+                    str(error),
+                )
+                return _PROFILE_AUTH_CANCELLED
+        except RemoteVaultError as error:
+            QMessageBox.warning(
+                self.main_window,
+                translation_manager.translate(
+                    "DialogHandler", "Encrypted Vault"
+                ),
+                str(error),
+            )
+            return _PROFILE_AUTH_CANCELLED
+
+    def _profile_credential(self, sessions, profile):
+        """Obtains the credential needed to open a saved remote profile."""
+        if sessions.requires_oauth(profile.protocol):
+            stored = self._saved_profile_credential(sessions, profile)
+            if stored is _PROFILE_AUTH_CANCELLED:
+                return None
+            if stored is not None:
+                return stored
+            from ui.remote_oauth_dialog import authorize_remote_profile
+
+            return authorize_remote_profile(
+                self.main_window, sessions, profile
+            )
+        if getattr(profile, "use_agent", False):
+            return ""
+        identity_file = profile_identity_file(profile)
+        if identity_file and not private_key_needs_passphrase(identity_file):
+            return ""
+        stored = self._saved_profile_credential(sessions, profile)
+        if stored is _PROFILE_AUTH_CANCELLED:
+            return None
+        if stored is not None:
+            return stored
+        if identity_file:
+            prompt = translation_manager.translate(
+                "DialogHandler", "Passphrase for '{profile}':"
+            ).format(profile=profile.name)
+        else:
+            prompt = translation_manager.translate(
+                "DialogHandler", "Password for '{profile}':"
+            ).format(profile=profile.name)
+        password, accepted = QInputDialog.getText(
+            self.main_window,
+            translation_manager.translate(
+                "DialogHandler", "Remote Connection"
+            ),
+            prompt,
+            QLineEdit.EchoMode.Password,
+        )
+        if not accepted:
+            return None
+        return password
 
     def _remember_remote_password(self, browser, profile, password):
         """Stores a remote password in the encrypted vault after connecting."""

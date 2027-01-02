@@ -178,6 +178,97 @@ def test_remote_directory_size_is_measured_and_shown(
     )
 
 
+def test_remote_navigation_records_recent_paths_only_for_remote(
+    main_window, qtbot, tmp_path
+):
+    window, _env = main_window
+    browser = window.folder_browser
+    panel = browser.get_left_panel_widget()
+    browser.set_active_panel(panel)
+
+    profile = browser.remote_profiles.save(
+        RemoteProfile("Work", "ftp", "example.com", 21, "user", "/")
+    )
+    browser.remote_sessions.register(
+        "ftp", profile.name, FakeFileSystem(profile.to_dict())
+    )
+
+    browser.set_active_panel(panel)
+    browser.navigate_to_path("ftp://Work/pub")
+    qtbot.waitUntil(
+        lambda: isinstance(panel.file_view, RemoteFileView)
+        and panel.file_view.get_current_path() == "ftp://Work/pub"
+        and panel.file_view.model.rowCount() > 1,
+        timeout=3000,
+    )
+    qtbot.waitUntil(
+        lambda: window.favorites_manager.get_recent_paths()
+        == ["ftp://Work/pub"],
+        timeout=3000,
+    )
+
+    browser.set_active_panel(panel)
+    browser.navigate_to_path(str(tmp_path))
+    assert window.favorites_manager.get_recent_paths() == [
+        "ftp://Work/pub"
+    ]
+
+    browser.set_active_panel(panel)
+    browser.navigate_to_path("ftp://Work/docs")
+    qtbot.waitUntil(
+        lambda: window.favorites_manager.get_recent_paths()
+        == ["ftp://Work/docs", "ftp://Work/pub"],
+        timeout=3000,
+    )
+
+
+def test_quick_switch_changes_the_active_panel_profile(
+    main_window, qtbot, mocker
+):
+    window, _env = main_window
+    browser = window.folder_browser
+    panel = browser.get_left_panel_widget()
+    browser.set_active_panel(panel)
+
+    work = browser.remote_profiles.save(
+        RemoteProfile("Work", "ftp", "example.com", 21, "user", "/")
+    )
+    home = browser.remote_profiles.save(
+        RemoteProfile("Home", "ftp", "home.example.com", 21, "user", "/home")
+    )
+    browser.remote_sessions.register(
+        "ftp", work.name, FakeFileSystem(work.to_dict())
+    )
+    browser.remote_sessions.register(
+        "ftp", home.name, FakeFileSystem(home.to_dict())
+    )
+
+    browser.set_active_panel(panel)
+    browser.navigate_to_path("ftp://Work/pub")
+    qtbot.waitUntil(
+        lambda: isinstance(panel.file_view, RemoteFileView)
+        and panel.file_view.get_current_path() == "ftp://Work/pub"
+        and panel.file_view.model.rowCount() > 1,
+        timeout=3000,
+    )
+
+    browser.set_active_panel(panel)
+    get_item = mocker.patch(
+        "app.dialog_handler.QInputDialog.getItem",
+        return_value=("Home", True),
+    )
+    window.app_handler.switch_remote_profile()
+
+    get_item.assert_called_once()
+    qtbot.waitUntil(
+        lambda: isinstance(panel.file_view, RemoteFileView)
+        and panel.file_view.get_current_path() == "ftp://Home/home"
+        and panel.file_view.model.rowCount() > 1,
+        timeout=3000,
+    )
+    assert panel.path_edit.text() == "ftp://Home/home"
+
+
 def test_remote_path_is_stored_and_opened_from_favorites(
     main_window, qtbot, tmp_path, mocker
 ):

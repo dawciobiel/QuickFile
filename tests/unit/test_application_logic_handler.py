@@ -61,6 +61,12 @@ def test_add_favorite_no_path(app_logic_handler):
     app_logic_handler.favorites_manager.add_favorite.assert_not_called()
 
 
+def test_switch_remote_profile_delegates_to_dialog_handler(app_logic_handler):
+    app_logic_handler.switch_remote_profile()
+
+    app_logic_handler.dialog_handler.switch_remote_profile.assert_called_once_with()
+
+
 @patch('app.application_logic_handler.show_info_message')
 def test_remote_path_can_be_added_to_favorites(mock_show_info, app_logic_handler):
     """A remote panel stores its URL in favorites without local path code."""

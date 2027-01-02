@@ -103,6 +103,7 @@ class PathLineEdit(QLineEdit):
 
 class PanelWidget(QWidget):
     path_changed = pyqtSignal(str)
+    path_loaded = pyqtSignal(str)
     file_selected = pyqtSignal(str)
     file_open_requested = pyqtSignal(str)
 
@@ -218,6 +219,9 @@ class PanelWidget(QWidget):
         """Wires a local or remote view into this panel exactly once."""
         view.path_changed.connect(self.path_changed.emit)
         view.path_changed.connect(self._on_path_changed)
+        load_finished = getattr(view, "load_finished", None)
+        if load_finished is not None:
+            load_finished.connect(self.path_loaded.emit)
         view.path_error.connect(self._on_path_error)
         view.file_selected.connect(self.file_selected.emit)
         view.file_open_requested.connect(self.file_open_requested.emit)
@@ -568,7 +572,7 @@ class FolderBrowser(QWidget):
     current_directory_changed = pyqtSignal(str)
     status_message_requested = pyqtSignal(str)
 
-    def __init__(self, settings_manager: SettingsManager, theme_manager: ThemeManager, plugin_manager: PluginManager, notification_manager, keyboard_event_manager, parent=None):
+    def __init__(self, settings_manager: SettingsManager, theme_manager: ThemeManager, plugin_manager: PluginManager, notification_manager, keyboard_event_manager, parent=None, favorites_manager=None):
         super().__init__(parent)
 
         # --- Declare UI attributes for linter ---
@@ -588,6 +592,7 @@ class FolderBrowser(QWidget):
         self.plugin_manager = plugin_manager
         self.notification_manager = notification_manager
         self.keyboard_event_manager = keyboard_event_manager
+        self.favorites_manager = favorites_manager
         self.remote_profiles = RemoteProfileStore(settings_manager)
         self.remote_vault = RemotePasswordVault()
         self.remote_keychain = VaultKeychain(settings_manager)
@@ -667,6 +672,7 @@ class FolderBrowser(QWidget):
             panel.set_error_state(path)
 
         panel.path_changed.connect(lambda new_path, p=panel: self._update_tab_title(p, new_path))
+        panel.path_loaded.connect(self._remember_recent_path)
         panel.file_selected.connect(self.file_selected.emit)
         panel.file_open_requested.connect(self.file_open_requested.emit)
         panel.path_changed.connect(self.current_directory_changed.emit)
@@ -687,6 +693,18 @@ class FolderBrowser(QWidget):
         index = target_tab_widget.addTab(panel, os.path.basename(path) or path)
         target_tab_widget.setCurrentIndex(index)
         self.set_active_panel(panel)
+
+    def _remember_recent_path(self, path):
+        """Stores a successfully visited remote path without any credentials."""
+        if self.favorites_manager is None or not is_remote_path(path):
+            return
+        try:
+            parsed = parse_remote_path(path)
+        except ValueError:
+            return
+        if parsed is None:
+            return
+        self.favorites_manager.add_recent_path(str(parsed))
 
     def open_remote_path(self, path):
         """Shows a remote location in the active panel."""
